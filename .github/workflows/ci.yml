@@ -255,8 +255,15 @@ jobs:
         run: |
           if [ "${{ github.server_url }}" = "https://github.com" ]; then
             unset PIP_INDEX_URL PIP_TRUSTED_HOST
+            # The hosted checkout and setup-python tool cache may be group-writable.
+            # Normalize only the disposable checkout and private test interpreter.
+            chmod go-w .
+            chmod -R go-w scripts
+            python3 -m venv --copies "${CI_ROOT}/venv"
+            chmod go-w "${CI_ROOT}/venv/bin" "${CI_ROOT}/venv/bin"/python*
+          else
+            python3 -m venv "${CI_ROOT}/venv"
           fi
-          python3 -m venv "${CI_ROOT}/venv"
           ${CI_ROOT}/venv/bin/pip install -r requirements.txt -q
           ${CI_ROOT}/venv/bin/pip install pytest "ruff==0.16.10" "PyYAML==6.0.3" -q
 
@@ -305,7 +312,7 @@ jobs:
         run: |
           set -euo pipefail
           ${CI_ROOT}/venv/bin/python - <<'PY'
-          import json, os, subprocess, sys, tempfile
+          import json, os, re, subprocess, sys, tempfile
           from pathlib import Path
           from scripts.ci.select_affected_tests import pytest_argv
           root = Path(os.environ["CI_ROOT"])
@@ -338,7 +345,9 @@ jobs:
           failures = [line.split(" - ", 1)[0] for line in lines
                       if line.startswith(("FAILED tests/", "ERROR tests/"))]
           error_types = list(dict.fromkeys(line.split(":", 1)[0] for line in lines if line.startswith("E ")))
-          print("\n".join([*failures[:24], *error_types[:12], *lines[-3:]]))
+          frames = list(dict.fromkeys(line for line in lines
+                       if re.fullmatch(r"(?:tests|scripts)/[\w/.-]+\.py:\d+: in \w+", line)))
+          print("\n".join([*failures[:24], *frames[:16], *error_types[:12], *lines[-3:]]))
           PY
           test -s "${CI_ROOT}/pytest-native.exit" && test -s "${CI_ROOT}/pytest-output.txt"
 
