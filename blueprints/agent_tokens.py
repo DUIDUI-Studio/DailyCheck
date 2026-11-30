@@ -127,10 +127,30 @@ def create_token():
     read_paths = request.form.get("read_paths", "*").strip()
     write_paths = request.form.get("write_paths", "").strip()
     warehouses = request.form.get("warehouses", "").strip()
+    bound_raw = request.form.get("bound_actor_id", "").strip()
 
     if not name:
         flash("Token 名称必填")
         return redirect(url_for("agent_tokens.list_tokens"))
+
+    bound_actor_id = None
+    if bound_raw:
+        try:
+            bound_actor_id = int(bound_raw)
+        except ValueError:
+            flash("bound_actor_id 须为整数用户 id")
+            return redirect(url_for("agent_tokens.list_tokens"))
+        subject = get_master_db().execute(
+            "SELECT id, is_active, is_admin FROM users WHERE id=?",
+            (bound_actor_id,),
+        ).fetchone()
+        if subject is None or not subject["is_active"]:
+            flash("绑定操作者不存在或已停用")
+            return redirect(url_for("agent_tokens.list_tokens"))
+        if subject["is_admin"]:
+            flash("订单写凭据须绑定非管理员操作者")
+            return redirect(url_for("agent_tokens.list_tokens"))
+        bound_actor_id = int(subject["id"])
 
     raw_token = secrets.token_urlsafe(32)
     token_hash = generate_password_hash(raw_token, method="pbkdf2:sha256")
@@ -143,8 +163,8 @@ def create_token():
             """INSERT INTO agent_tokens
                (name, token_hash, token_prefix, encrypted_token, created_by, created_at,
                 allowed_read_paths_json, allowed_write_paths_json,
-                allowed_warehouse_codes_json)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                allowed_warehouse_codes_json, bound_actor_id)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (
                 name,
                 token_hash,
@@ -155,6 +175,7 @@ def create_token():
                 _parse_paths(read_paths),
                 _parse_paths(write_paths),
                 _parse_warehouses(warehouses),
+                bound_actor_id,
             ),
         )
         db.commit()

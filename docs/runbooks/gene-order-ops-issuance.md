@@ -23,7 +23,7 @@
 2. 将核准主体绑定到其操作仓：
    - 四门店仓：`order_ops`（获得 `order.create`；Web 建单/购物车可用）
    - 两履约仓：`order_ops`（获得 `order.approve` / `order.ship` / `transfer.create`）
-3. **发货入口口径**：Web `ship_order_route` 仍是 `require_role('staff')` 阶梯判定，`order_ops`（`rank=NULL`）**不能**从网页发货；履约仓发货走 MCP `store_order_ship`（纯函数 `assert_ship_permission` 认 `order.ship`）。审核/变更申请可走 Web 权限点或 MCP。
+3. **发货入口口径**：Web `ship_order_route` 仍是 `require_role('staff')` 阶梯判定，`order_ops`（`rank=NULL`）**不能**从网页发货；履约仓发货走 MCP `store_order_ship`（**仅**认显式 `order.ship`，不走 staff/manager 阶梯兜底）。审核/变更申请可走 Web 权限点或 MCP。
 4. 不要改用 `manager`/`admin` 包来「顺便」给订单权——会附带库存与主数据写点。
 
 ## MCP：订单范围经典 token（与只读报表凭据分离）
@@ -42,13 +42,16 @@ warehouses:  <四店 + 两履约仓 code，显式列表，禁止空=全仓>
 flask --app app create-agent-token '<descriptive-name>' \
   --read-paths '/api/v1/store-orders,/api/v1/store-orders/*' \
   --write-paths '/api/v1/store-orders,/api/v1/store-orders/*' \
-  --warehouses '<code>,<code>,...'
+  --warehouses '<code>,<code>,...' \
+  --bound-actor-id '<non-admin-user-id>'
 ```
 
 约束：
 
 - 写服务拒绝 `allowed_warehouses is None` 与策略只读令牌。
-- 每次写调用传真实 `actor_id`：须为活跃用户，且对目标仓持有对应权限点（审核=`order.approve` 全参与仓；发货=`order.ship` 或 DC staff 阶梯；门店建单=`order.create`；调货=`transfer.create`）。仅有 token、冒用他人 `actor_id` 会被拒绝。
+- **必须** `--bound-actor-id` 绑定一名活跃非管理员操作者；缺绑、停用、管理员或吊销后拒写。
+- 写调用的 `actor_id` 须与绑定主体一致（可省略则用绑定主体）。不一致 → `forbidden_actor_mismatch`。
+- 绑定主体须对目标仓持有对应权限点（审核=`order.approve` 全参与仓；发货=显式 `order.ship`——**MCP 不认 Web staff 阶梯**；门店建单=`order.create`；调货=`transfer.create`）。
 - 不把库存 / canonical / admin 路径写进该 token。
 - 明文只在签发瞬间交给核准保管方；公共渠道只记 token id / 前缀 / 范围哈希。
 

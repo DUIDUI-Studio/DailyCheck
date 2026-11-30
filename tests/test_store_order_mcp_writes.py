@@ -1,7 +1,8 @@
 """Gene 订单写工具合成矩阵（隔离环境，无生产副作用）。
 
-覆盖：审核/发货/调货创建的仓 ACL、actor 权限拒绝、状态限制、
-只读/未限定仓写拒绝、发货 op_no 幂等、状态历史 actor 审计。
+覆盖：token↔非管理员 bound_actor 绑定、审核/发货/调货创建的仓 ACL、
+无绑定/不一致/缺权拒绝、状态限制、只读/未限定仓写拒绝、发货 op_no 幂等、
+状态历史与 shipped_by 审计。MCP 发货只认 order.ship（无 staff 阶梯兜底）。
 变更申请成功路径依赖报价快照，本文件只钉路径/仓拒绝与工具登记；
 正式接受不在本授权范围。
 """
@@ -82,9 +83,10 @@ def write_env(tmp_path, monkeypatch):
         "VALUES (3, ?, 'OtherDC', ?, 'distribution_center', 1, ?)",
         (OTHER, str(other_path), TS),
     )
-    # Gene uses order_ops on DC + store; outsider has no binding.
+    # Gene uses order_ops on DC + store; outsider has no binding; staff on DC only.
     m.execute("INSERT INTO warehouse_users (user_id, warehouse_id, role) VALUES (6, 1, 'order_ops')")
     m.execute("INSERT INTO warehouse_users (user_id, warehouse_id, role) VALUES (6, 2, 'order_ops')")
+    m.execute("INSERT INTO warehouse_users (user_id, warehouse_id, role) VALUES (2, 1, 'staff')")
     m.execute("INSERT INTO warehouse_users (user_id, warehouse_id, role) VALUES (2, 2, 'staff')")
     m.execute(
         "INSERT INTO canonical_categories (code, name, description, created_at, updated_at) "
@@ -115,7 +117,6 @@ def write_env(tmp_path, monkeypatch):
         wh.commit()
         wh.close()
 
-    # Pending store order for review/ship matrix
     m.execute(
         """INSERT INTO store_orders
            (id, order_no, store_warehouse_code, dc_warehouse_code, flow_type, status,
@@ -151,7 +152,7 @@ def write_env(tmp_path, monkeypatch):
     set_current_auth(None)
 
 
-def _write_ctx(warehouses, *, writes=None, reads=None):
+def _write_ctx(warehouses, *, writes=None, reads=None, bound_actor_id=6):
     return AuthContext(
         token_id=99,
         allowed_read_paths=list(reads or ["/api/v1/store-orders", "/api/v1/store-orders/*"]),
@@ -161,6 +162,7 @@ def _write_ctx(warehouses, *, writes=None, reads=None):
         ]),
         allowed_warehouses=warehouses,
         read_only=False,
+        bound_actor_id=bound_actor_id,
     )
 
 
@@ -176,14 +178,39 @@ def test_order_ops_package_has_no_stock_or_canonical_writes():
     })
 
 
+def test_bound_actor_required_and_mismatch_rejected(write_env):
+    # Unbound write token rejected
+    set_current_auth(_write_ctx([STORE, DC], bound_actor_id=None))
+    with pytest.raises(ForbiddenError):
+        store_order_review_impl({
+            "order_id": 1, "decision": "approved", "actor_id": 6, "note": "x",
+        })
+
+    # Bound gene, but caller presents another id → mismatch
+    set_current_auth(_write_ctx([STORE, DC], bound_actor_id=6))
+    with pytest.raises(ForbiddenError):
+        store_order_review_impl({
+            "order_id": 1, "decision": "approved", "actor_id": 7, "note": "spoof",
+        })
+
+    # Admin cannot be the bound write operator
+    set_current_auth(_write_ctx([STORE, DC], bound_actor_id=1))
+    with pytest.raises(ForbiddenError):
+        store_order_review_impl({
+            "order_id": 1, "decision": "approved", "actor_id": 1, "note": "admin",
+        })
+
+
 def test_review_matrix(write_env):
-    set_current_auth(_write_ctx([STORE, DC]))
-    # Actor without order.approve on participants
+    set_current_auth(_write_ctx([STORE, DC], bound_actor_id=6))
+    # Bound outsider (no warehouse perms) rejected on permission
+    set_current_auth(_write_ctx([STORE, DC], bound_actor_id=7))
     with pytest.raises(ForbiddenError):
         store_order_review_impl({
             "order_id": 1, "decision": "approved", "actor_id": 7, "note": "outsider",
         })
 
+    set_current_auth(_write_ctx([STORE, DC], bound_actor_id=6))
     ok = store_order_review_impl({
         "order_id": 1, "decision": "approved", "actor_id": 6, "note": "gene-ok",
     })
@@ -195,12 +222,26 @@ def test_review_matrix(write_env):
     ).fetchone()
     assert hist["to_status"] == "approved" and hist["actor_id"] == 6
 
+    # Omit actor_id → uses bound subject
+    write_env["master"].execute(
+        "UPDATE store_orders SET status='pending', approved_by=NULL, approved_at=NULL WHERE id=1"
+    )
+    write_env["master"].commit()
+    ok2 = store_order_review_impl({
+        "order_id": 1, "decision": "approved", "note": "bound-default",
+    })
+    assert ok2["applied"] is True
+    hist2 = write_env["master"].execute(
+        "SELECT actor_id FROM store_order_status_history WHERE order_id=1 ORDER BY id DESC LIMIT 1"
+    ).fetchone()
+    assert hist2["actor_id"] == 6
+
     # Wrong status
     with pytest.raises(WriteError):
         store_order_review_impl({"order_id": 1, "decision": "approved", "actor_id": 6})
 
     # Missing participant warehouse on token
-    set_current_auth(_write_ctx([STORE]))
+    set_current_auth(_write_ctx([STORE], bound_actor_id=6))
     write_env["master"].execute(
         "UPDATE store_orders SET status='pending', approved_by=NULL, approved_at=NULL WHERE id=1"
     )
@@ -209,12 +250,12 @@ def test_review_matrix(write_env):
         store_order_review_impl({"order_id": 1, "decision": "approved", "actor_id": 6})
 
     # Other warehouse only → not found (no existence leak)
-    set_current_auth(_write_ctx([OTHER]))
+    set_current_auth(_write_ctx([OTHER], bound_actor_id=6))
     with pytest.raises(NotFoundError):
         store_order_review_impl({"order_id": 1, "decision": "approved", "actor_id": 6})
 
     # No write path
-    set_current_auth(_write_ctx([STORE, DC], writes=["/api/v1/outbound"]))
+    set_current_auth(_write_ctx([STORE, DC], writes=["/api/v1/outbound"], bound_actor_id=6))
     with pytest.raises(ForbiddenError):
         store_order_review_impl({"order_id": 1, "decision": "approved", "actor_id": 6})
 
@@ -222,14 +263,14 @@ def test_review_matrix(write_env):
     set_current_auth(AuthContext(
         token_id=2, allowed_read_paths=["/api/v1/store-orders"],
         allowed_write_paths=["/api/v1/store-orders/*"],
-        allowed_warehouses=[STORE, DC], read_only=True,
+        allowed_warehouses=[STORE, DC], read_only=True, bound_actor_id=6,
     ))
     with pytest.raises(ForbiddenError):
         store_order_review_impl({"order_id": 1, "decision": "approved", "actor_id": 6})
 
 
 def test_ship_matrix(write_env):
-    set_current_auth(_write_ctx([STORE, DC]))
+    set_current_auth(_write_ctx([STORE, DC], bound_actor_id=6))
     first = store_order_ship_impl({
         "order_id": 2,
         "actor_id": 6,
@@ -239,6 +280,9 @@ def test_ship_matrix(write_env):
     })
     assert first["applied"] is True and first["replayed"] is False
     assert first["order"]["status"] == "shipped"
+    assert write_env["master"].execute(
+        "SELECT shipped_by FROM store_orders WHERE id=2"
+    ).fetchone()["shipped_by"] == 6
 
     replay = store_order_ship_impl({
         "order_id": 2,
@@ -260,7 +304,7 @@ def test_ship_matrix(write_env):
         })
 
     # Operator warehouse in token but actor lacks ship right there
-    set_current_auth(_write_ctx([STORE, DC, OTHER]))
+    set_current_auth(_write_ctx([STORE, DC, OTHER], bound_actor_id=6))
     write_env["master"].execute(
         "UPDATE store_orders SET status='approved', shipped_at=NULL, shipped_by=NULL WHERE id=2"
     )
@@ -291,10 +335,28 @@ def test_ship_matrix(write_env):
             "line_qty": {"21": 1},
         })
 
+    # MCP does not accept Web staff ladder without order.ship
+    set_current_auth(_write_ctx([STORE, DC], bound_actor_id=2))
+    write_env["master"].execute(
+        "UPDATE store_orders SET status='approved', shipped_at=NULL, shipped_by=NULL WHERE id=2"
+    )
+    write_env["master"].execute(
+        "UPDATE store_order_items SET shipped_quantity=0, status='pending' WHERE id=21"
+    )
+    write_env["master"].commit()
+    with pytest.raises(ForbiddenError):
+        store_order_ship_impl({
+            "order_id": 2,
+            "actor_id": 2,
+            "operator_warehouse_code": DC,
+            "op_no": "ship-key-staff",
+            "line_qty": {"21": 1},
+        })
+
 
 def test_create_matrix(write_env):
-    set_current_auth(_write_ctx([STORE, DC, OTHER]))
-    # Actor without transfer.create
+    set_current_auth(_write_ctx([STORE, DC, OTHER], bound_actor_id=7))
+    # Bound outsider without transfer.create
     with pytest.raises(ForbiddenError):
         store_order_create_impl({
             "flow_type": "dc_transfer",
@@ -304,6 +366,7 @@ def test_create_matrix(write_env):
             "items": [{"canonical_id": 101, "quantity": 1}],
         })
 
+    set_current_auth(_write_ctx([STORE, DC, OTHER], bound_actor_id=6))
     transfer = store_order_create_impl({
         "flow_type": "dc_transfer",
         "actor_id": 6,
@@ -318,7 +381,7 @@ def test_create_matrix(write_env):
     assert transfer["order"]["requested_by"] == 6
 
     # Foreign warehouse blocked
-    set_current_auth(_write_ctx([STORE]))
+    set_current_auth(_write_ctx([STORE], bound_actor_id=6))
     with pytest.raises(ForbiddenError):
         store_order_create_impl({
             "flow_type": "dc_transfer",
@@ -331,7 +394,7 @@ def test_create_matrix(write_env):
     # Unscoped write rejected
     set_current_auth(AuthContext(
         token_id=1, allowed_read_paths=["*"], allowed_write_paths=["*"],
-        allowed_warehouses=None, read_only=False,
+        allowed_warehouses=None, read_only=False, bound_actor_id=6,
     ))
     with pytest.raises(ForbiddenError):
         store_order_create_impl({
@@ -353,7 +416,7 @@ def test_change_submit_matrix(write_env):
         "store_order_create", "store_order_change_submit",
     } <= names
 
-    set_current_auth(_write_ctx([STORE]))
+    set_current_auth(_write_ctx([STORE], bound_actor_id=6))
     with pytest.raises(ForbiddenError):
         from mcp_server.protocol.tools.store_order import store_order_change_submit_impl
         store_order_change_submit_impl({

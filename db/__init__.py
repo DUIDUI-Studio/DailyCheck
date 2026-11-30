@@ -222,7 +222,8 @@ CREATE TABLE IF NOT EXISTS agent_tokens (
     allowed_read_paths_json TEXT NOT NULL DEFAULT '[]',
     allowed_write_paths_json TEXT NOT NULL DEFAULT '[]',
     allowed_warehouse_codes_json TEXT NOT NULL DEFAULT '[]',
-    rate_limit INTEGER
+    rate_limit INTEGER,
+    bound_actor_id INTEGER REFERENCES users(id)
 );
 
 -- 企微 Bot 管理配置台（Issue #79 PR1）：键值对，UI 只写配置值。
@@ -1263,6 +1264,18 @@ def init_master_db() -> None:
                 if "permission_codes_json" not in at_cols:
                     conn.execute(
                         "ALTER TABLE agent_tokens ADD COLUMN permission_codes_json TEXT"
+                    )
+
+                # Gene order-ops：经典写 token 绑定非管理员操作者（缺绑/吊销/不一致拒写）。
+                at_cols = {
+                    r[1] for r in conn.execute(
+                        "PRAGMA table_info(agent_tokens)"
+                    ).fetchall()
+                }
+                if "bound_actor_id" not in at_cols:
+                    conn.execute(
+                        "ALTER TABLE agent_tokens ADD COLUMN bound_actor_id INTEGER "
+                        "REFERENCES users(id)"
                     )
 
                 # P0-4: login_throttle 表（登录爆破锁定，见 MASTER_SCHEMA 注释）。

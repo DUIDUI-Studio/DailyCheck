@@ -154,6 +154,11 @@
     </div>
     <small class="muted">留空 = 所有仓库</small>
 
+    <label style="margin-top:10px">绑定操作者用户 id（订单写必填；须为非管理员活跃用户）
+      <input name="bound_actor_id" type="number" min="1" step="1" placeholder="例如: 12" autocomplete="off" />
+    </label>
+    <small class="muted">只读报表凭据可留空；订单写 token 缺绑会被服务端拒写</small>
+
     <div style="background:#fef9c3;border:1px solid #eab308;border-radius:8px;padding:10px 14px;margin-top:12px;font-size:13px;color:#854d0e">
       <strong>安全提示：</strong>Token 创建后只能看到一次，无法再次查看，请立即复制并妥善保管。
     </div>

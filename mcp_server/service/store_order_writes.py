@@ -2,7 +2,8 @@
 
 不开放收货、取消、变更接受；不授予库存调整 / 主数据 / 平台管理路径。
 写操作要求 token 显式仓库白名单（``allowed_warehouses is None`` 拒绝写入），
-避免「全仓通配写」误发。
+并要求经典 token 绑定非管理员 ``bound_actor_id``；调用方 ``actor_id`` 须与之
+一致（可省略则用绑定主体）。MCP 发货只认显式 ``order.ship``，不走 Web staff 阶梯。
 """
 from __future__ import annotations
 
@@ -34,29 +35,46 @@ def _require_write_scope(ctx: AuthContext) -> list[str]:
     return list(codes)
 
 
-def _require_actor(conn, actor_id: object) -> tuple[int, int, bool]:
-    """Return ``(actor_id, tenant_id, is_admin)`` for an active user."""
+def _resolve_write_actor(ctx: AuthContext, conn, actor_id: object) -> tuple[int, int]:
+    """Return ``(actor_id, tenant_id)`` for the token-bound non-admin operator.
+
+    Binding missing / inactive / admin / mismatch with presented ``actor_id``
+    all reject the write. When ``actor_id`` is omitted, the bound subject is used.
+    """
+    bound = ctx.bound_actor_id
+    if bound is None:
+        raise ForbiddenError("forbidden_unbound_actor")
     try:
-        aid = int(actor_id)
+        bound_id = int(bound)
     except (TypeError, ValueError):
-        raise ValidationError("actor_id required") from None
-    if aid <= 0:
-        raise ValidationError("actor_id required")
+        raise ForbiddenError("forbidden_unbound_actor") from None
+    if bound_id <= 0:
+        raise ForbiddenError("forbidden_unbound_actor")
+
+    if actor_id is not None and str(actor_id).strip() != "":
+        try:
+            presented = int(actor_id)
+        except (TypeError, ValueError):
+            raise ValidationError("actor_id required") from None
+        if presented != bound_id:
+            raise ForbiddenError("forbidden_actor_mismatch")
+
     row = conn.execute(
-        "SELECT id, is_active, tenant_id, is_admin FROM users WHERE id=?", (aid,),
+        "SELECT id, is_active, tenant_id, is_admin FROM users WHERE id=?",
+        (bound_id,),
     ).fetchone()
     if row is None or not row["is_active"]:
         raise ForbiddenError("forbidden_actor")
-    return int(row["id"]), int(row["tenant_id"]), bool(row["is_admin"])
+    if bool(row["is_admin"]):
+        raise ForbiddenError("forbidden_admin_actor")
+    return int(row["id"]), int(row["tenant_id"])
 
 
 def _require_actor_permission(
-    conn, actor_id: int, tenant_id: int, is_admin: bool,
+    conn, actor_id: int, tenant_id: int,
     warehouses: list[str], permission: str,
 ) -> None:
-    """Actor must hold ``permission`` on every listed warehouse (admins bypass)."""
-    if is_admin:
-        return
+    """Bound non-admin actor must hold ``permission`` on every listed warehouse."""
     if not warehouses:
         raise ForbiddenError("forbidden_actor_permission")
     for code in warehouses:
@@ -67,6 +85,29 @@ def _require_actor_permission(
             raise ForbiddenError("forbidden_actor_permission")
         if not ocp._has_permission(conn, actor_id, code, permission, tenant_id):
             raise ForbiddenError("forbidden_actor_permission")
+
+
+def _assert_mcp_ship_permission(
+    conn, order: dict, actor_id: int, tenant_id: int, source: str,
+) -> None:
+    """MCP ship gate: explicit ``order.ship`` only (no Web staff/manager ladder)."""
+    row = conn.execute(
+        """SELECT w.tenant_id, w.warehouse_type
+           FROM warehouses w WHERE w.code=?""",
+        (source,),
+    ).fetchone()
+    if row is None or row["warehouse_type"] != "distribution_center":
+        raise ForbiddenError("forbidden_actor_permission")
+    if int(row["tenant_id"]) != tenant_id:
+        raise ForbiddenError("forbidden_actor_permission")
+    if not ocp._has_permission(conn, actor_id, source, "order.ship", tenant_id):
+        raise ForbiddenError("forbidden_actor_permission")
+    target = conn.execute(
+        "SELECT tenant_id FROM warehouses WHERE code=?",
+        (order["store_warehouse_code"],),
+    ).fetchone()
+    if target is None or int(target["tenant_id"]) != tenant_id:
+        raise ForbiddenError("forbidden_actor_permission")
 
 
 def _require_warehouses(ctx: AuthContext, *codes: str) -> None:
@@ -116,13 +157,13 @@ def review_store_order(
         raise ValidationError("order_id required") from None
 
     with master_connection(read_only=False) as conn:
-        actor, tenant_id, is_admin = _require_actor(conn, actor_id)
+        actor, tenant_id = _resolve_write_actor(ctx, conn, actor_id)
         if not _is_visible(conn, oid, ctx.allowed_warehouses):
             raise NotFoundError("not_found")
         participants = _participants(conn, oid)
         _require_all_participants(ctx, participants)
         _require_actor_permission(
-            conn, actor, tenant_id, is_admin, participants, "order.approve",
+            conn, actor, tenant_id, participants, "order.approve",
         )
         try:
             detail = sop.review_order(conn, oid, str(decision), actor, note)
@@ -170,19 +211,14 @@ def ship_store_order(
     _require_warehouses(ctx, source)
 
     with master_connection(read_only=False) as conn:
-        actor, tenant_id, is_admin = _require_actor(conn, actor_id)
+        actor, tenant_id = _resolve_write_actor(ctx, conn, actor_id)
         if not _is_visible(conn, oid, ctx.allowed_warehouses):
             raise NotFoundError("not_found")
-        # Prefer explicit order.ship; ladder staff/manager/admin still accepted
-        # inside assert_ship_permission for Web-compatible DC operators.
-        if not is_admin:
-            order = sop.get_order_detail(conn, oid)
-            if order is None:
-                raise NotFoundError("not_found")
-            try:
-                ocp.assert_ship_permission(conn, order, actor, source)
-            except ValueError as exc:
-                raise ForbiddenError("forbidden_actor_permission") from exc
+        order = sop.get_order_detail(conn, oid)
+        if order is None:
+            raise NotFoundError("not_found")
+        # MCP boundary: explicit order.ship only; Web ladder stays in assert_ship_permission.
+        _assert_mcp_ship_permission(conn, order, actor, tenant_id, source)
         before = ocp.get_claim(conn, key)
         try:
             detail = sop.ship_partial(
@@ -232,7 +268,7 @@ def create_store_order(
         raise ValidationError("items required")
 
     with master_connection(read_only=False) as conn:
-        actor, tenant_id, is_admin = _require_actor(conn, actor_id)
+        actor, tenant_id = _resolve_write_actor(ctx, conn, actor_id)
         if flow == "dc_transfer":
             source = str(from_warehouse_code or "").strip()
             target = str(to_warehouse_code or "").strip()
@@ -240,7 +276,7 @@ def create_store_order(
                 raise ValidationError("from_warehouse_code and to_warehouse_code required")
             _require_warehouses(ctx, source, target)
             _require_actor_permission(
-                conn, actor, tenant_id, is_admin, [source], "transfer.create",
+                conn, actor, tenant_id, [source], "transfer.create",
             )
             try:
                 detail = dtp.create_transfer_order(
@@ -261,7 +297,7 @@ def create_store_order(
             raise ValidationError("store_warehouse_code required")
         _require_warehouses(ctx, store)
         _require_actor_permission(
-            conn, actor, tenant_id, is_admin, [store], "order.create",
+            conn, actor, tenant_id, [store], "order.create",
         )
         dc = str(dc_warehouse_code or "").strip() or None
         if dc:
@@ -329,11 +365,11 @@ def submit_store_order_change(
     _require_warehouses(ctx, warehouse)
 
     with master_connection(read_only=False) as conn:
-        actor, _tenant_id, _is_admin = _require_actor(conn, actor_id)
+        actor, _tenant_id = _resolve_write_actor(ctx, conn, actor_id)
         if not _is_visible(conn, oid, ctx.allowed_warehouses):
             raise NotFoundError("not_found")
         _require_all_participants(ctx, _participants(conn, oid))
-        # can_propose enforces joint-DC order.approve for the real actor.
+        # can_propose enforces joint-DC order.approve for the bound actor.
         prior = conn.execute(
             "SELECT proposal_id, result_json FROM store_order_change_commands WHERE request_key=?",
             (key,),

@@ -1099,10 +1099,11 @@ REGISTRY = (
             title="Review Store Order",
             description=(
                 "Approve or reject a pending store order / transfer. Token must cover "
-                "EVERY participating warehouse; actor_id must be an active user who holds "
-                "order.approve on all those warehouses (admins bypass) and is recorded in "
-                "status history. Returns applied/replayed plus the store_order_detail "
-                "envelope. Does not accept change proposals, ship, receive, or cancel."
+                "EVERY participating warehouse and bind a non-admin operator "
+                "(bound_actor_id); actor_id must match that binding (or be omitted) and "
+                "hold order.approve on all those warehouses. Returns applied/replayed "
+                "plus the store_order_detail envelope. Does not accept change proposals, "
+                "ship, receive, or cancel."
             ),
             inputSchema={
                 "type": "object",
@@ -1140,9 +1141,10 @@ REGISTRY = (
             title="Ship Store Order Lines",
             description=(
                 "Ship outstanding quantities for one source warehouse on an approved "
-                "order. operator_warehouse_code must match each line's frozen source; "
-                "op_no is the idempotency key (identical replay returns replayed=true). "
-                "Stock checks and claim fencing reuse Web ship_partial rules."
+                "order. Token must bind a non-admin operator; actor_id must match and "
+                "hold explicit order.ship (MCP does not use Web staff ladder). "
+                "operator_warehouse_code must match each line's frozen source; op_no is "
+                "the idempotency key (identical replay returns replayed=true)."
             ),
             inputSchema={
                 "type": "object",
@@ -1186,12 +1188,11 @@ REGISTRY = (
             name="store_order_create",
             title="Create Store Order or Transfer",
             description=(
-                "Create a store_order (cart submit) or dc_transfer document. "
-                "flow_type=store_order requires store_warehouse_code and items "
-                "[{canonical_id, quantity, unit?}] plus actor order.create on the store; "
-                "flow_type=dc_transfer requires from/to warehouses and actor "
-                "transfer.create on the source DC. Reuses Web routing, multiples, pause "
-                "and transfer validation. Does not grant inventory or canonical writes."
+                "Create a store_order (cart submit) or dc_transfer document. Token must "
+                "bind a non-admin operator; actor_id must match. flow_type=store_order "
+                "requires store_warehouse_code and items plus bound actor order.create; "
+                "flow_type=dc_transfer requires from/to warehouses and transfer.create "
+                "on the source DC. Does not grant inventory or canonical writes."
             ),
             inputSchema={
                 "type": "object",
@@ -1240,9 +1241,9 @@ REGISTRY = (
             description=(
                 "Submit a whole-order change proposal (application only). Does NOT "
                 "accept or reject the proposal — accept remains a separate Web "
-                "decision. request_key is idempotent. Actor must hold order.approve "
-                "on all joint DCs (order_ops or manager ladder); token must cover "
-                "all participating warehouses."
+                "decision. request_key is idempotent. Token must bind a non-admin "
+                "operator; actor_id must match and hold order.approve on all joint "
+                "DCs; token must cover all participating warehouses."
             ),
             inputSchema={
                 "type": "object",

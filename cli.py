@@ -486,11 +486,20 @@ def mcp_cmd(port: int) -> None:
 @click.option("--read-paths", default="*", help="Allowed read paths (comma-separated, * = all)")
 @click.option("--write-paths", default="", help="Allowed write paths (comma-separated, * = all)")
 @click.option("--warehouses", default="", help="Allowed warehouse codes (comma-separated, empty = all)")
-def create_agent_token_cmd(name: str, read_paths: str, write_paths: str, warehouses: str) -> None:
+@click.option(
+    "--bound-actor-id",
+    type=int,
+    default=None,
+    help="Bind a non-admin user id for order-write tools (required for store-order writes)",
+)
+def create_agent_token_cmd(
+    name: str, read_paths: str, write_paths: str, warehouses: str, bound_actor_id: int | None,
+) -> None:
     """Create an agent token and print the raw secret.
 
     Store the printed secret as DAILYCHECK_MCP_TOKEN in your environment.
     Example: flask --app app create-agent-token my-agent --read-paths "*"
+    Order-write tokens must pass --bound-actor-id <non-admin user id>.
     """
     import secrets
 
@@ -519,11 +528,28 @@ def create_agent_token_cmd(name: str, read_paths: str, write_paths: str, warehou
         ).fetchone()
         created_by = row["id"] if row else 1
 
+        bound = None
+        if bound_actor_id is not None:
+            subject = conn.execute(
+                "SELECT id, is_active, is_admin FROM users WHERE id=?",
+                (bound_actor_id,),
+            ).fetchone()
+            if subject is None or not subject["is_active"]:
+                raise click.ClickException(
+                    f"bound actor {bound_actor_id} missing or inactive"
+                )
+            if subject["is_admin"]:
+                raise click.ClickException(
+                    "bound actor must be a non-admin operator"
+                )
+            bound = int(subject["id"])
+
         conn.execute(
             """INSERT INTO agent_tokens
                (name, token_hash, token_prefix, created_by, created_at,
-                allowed_read_paths_json, allowed_write_paths_json, allowed_warehouse_codes_json)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                allowed_read_paths_json, allowed_write_paths_json,
+                allowed_warehouse_codes_json, bound_actor_id)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (
                 name,
                 token_hash,
@@ -533,6 +559,7 @@ def create_agent_token_cmd(name: str, read_paths: str, write_paths: str, warehou
                 _parse_paths(read_paths),
                 _parse_paths(write_paths),
                 _parse_warehouses(warehouses),
+                bound,
             ),
         )
         conn.commit()

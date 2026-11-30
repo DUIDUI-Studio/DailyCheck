@@ -404,6 +404,16 @@ def test_agent_tokens_permission_codes_json_column_added(tmp_path, monkeypatch):
     conn.close()
 
 
+def test_agent_tokens_bound_actor_id_column_added(tmp_path, monkeypatch):
+    """订单写绑定列：init 后 agent_tokens 含 bound_actor_id。"""
+    import sqlite3
+    master = _init_empty(tmp_path, monkeypatch)
+    conn = sqlite3.connect(master)
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(agent_tokens)").fetchall()}
+    assert "bound_actor_id" in cols
+    conn.close()
+
+
 def test_verify_builtin_packages_detects_empty(tmp_path, monkeypatch):
     """清空任一包（含旁支 viewer）→ 返回「空包」告警。"""
     import sqlite3

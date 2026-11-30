@@ -23,7 +23,8 @@ TOKEN_PREFIX_LEN = 8
 
 _SELECT_COLS = (
     "SELECT id, token_hash, revoked_at, allowed_read_paths_json, "
-    "allowed_write_paths_json, allowed_warehouse_codes_json, rate_limit "
+    "allowed_write_paths_json, allowed_warehouse_codes_json, rate_limit, "
+    "bound_actor_id "
     "FROM agent_tokens "
 )
 _BY_PREFIX = _SELECT_COLS + "WHERE token_prefix = ? AND revoked_at IS NULL"
@@ -49,6 +50,7 @@ class AuthContext:
     read_only: bool = False  # Explicit bot query connection boundary.
     warehouse_base_dir: str | None = None  # Bot data root, independent of code/CWD.
     policy: BoundPolicy | None = None
+    bound_actor_id: int | None = None  # Classic write tokens: non-admin operator.
 
 
 def _authenticate_policy(raw: str) -> AuthContext | None:
@@ -65,7 +67,10 @@ def _authenticate_policy(raw: str) -> AuthContext | None:
         policy = load_binding(conn, row["id"])
         if policy is None:
             return None
-        return AuthContext(row["id"], [], [], [], row["rate_limit"], read_only=True, policy=policy)
+        return AuthContext(
+            row["id"], [], [], [], row["rate_limit"],
+            read_only=True, policy=policy, bound_actor_id=None,
+        )
 
 
 def authenticate(authorization_header: str, *, allow_policy: bool = False) -> AuthContext | None:
@@ -104,12 +109,20 @@ def authenticate(authorization_header: str, *, allow_policy: bool = False) -> Au
                 wh_codes = json.loads(row["allowed_warehouse_codes_json"] or "null")
             except (ValueError, TypeError):
                 continue
+            bound_raw = row["bound_actor_id"]
+            try:
+                bound_actor = int(bound_raw) if bound_raw is not None else None
+            except (TypeError, ValueError):
+                bound_actor = None
+            if bound_actor is not None and bound_actor <= 0:
+                bound_actor = None
             return AuthContext(
                 token_id=row["id"],
                 allowed_read_paths=read_paths,
                 allowed_write_paths=write_paths,
                 allowed_warehouses=wh_codes,
                 rate_limit=row["rate_limit"],
+                bound_actor_id=bound_actor,
             )
     return None
 

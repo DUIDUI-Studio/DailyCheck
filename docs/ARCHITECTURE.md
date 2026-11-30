@@ -2890,7 +2890,7 @@ fanout目标无token仓过滤等现状均显式注明，不把元数据当成新
 | `store_order_create` | `POST /api/v1/store-orders` | store/from/to ∈ token | `store_order` 走购物车提交；`dc_transfer` 走 `create_transfer_order` |
 | `store_order_change_submit` | `POST /api/v1/store-orders/<id>/changes` | 全部参与仓 ∈ token；actor 持联合仓 `order.approve` | 仅创建 proposal；`request_key` 幂等 |
 
-写服务（`mcp_server/service/store_order_writes.py`）拒绝 `read_only` 与 `allowed_warehouses is None` 的通配写；`actor_id` 必须是活跃用户，且对目标仓持有对应权限点（审核全参与仓 `order.approve`；发货经 `assert_ship_permission`；门店建单 `order.create`；调货 `transfer.create`），冒用他人 actor 会被拒绝。既有门店只读策略令牌与报表凭据保持 `[]` 写路径，不受影响。运营侧：Web 绑定旁支角色 `order_ops`（四店 + 两履约仓），MCP 另发仅含 `/api/v1/store-orders` 读写路径的经典 agent token；管理步骤见 `docs/runbooks/gene-order-ops-issuance.md`。
+写服务（`mcp_server/service/store_order_writes.py`）拒绝 `read_only` 与 `allowed_warehouses is None` 的通配写；经典写 token 必须带 `agent_tokens.bound_actor_id`（活跃非管理员），调用方 `actor_id` 须与之一致（可省略则用绑定主体）；缺绑 / 停用 / 管理员 / 不一致一律拒写。绑定主体对目标仓持有对应权限点（审核全参与仓 `order.approve`；MCP 发货**仅**显式 `order.ship`，不走 Web staff 阶梯；门店建单 `order.create`；调货 `transfer.create`）。既有门店只读策略令牌与报表凭据保持 `[]` 写路径且无绑定要求，不受影响。运营侧：Web 绑定旁支角色 `order_ops`（四店 + 两履约仓），MCP 另发仅含 `/api/v1/store-orders` 读写路径并绑定操作者的经典 agent token；管理步骤见 `docs/runbooks/gene-order-ops-issuance.md`。
 
 | 项 | 契约 |
 |---|------|
