@@ -5,6 +5,7 @@
 > 2. [`docs/DEV_ENV.md`](docs/DEV_ENV.md) — 记录了当前 dev 环境的部署方式(wdg-systemd 容器)、入口、调试命令和已知坑。错误的部署模型会导致走错方向(例如以为有独立 Dockerfile)。
 > 3. [`docs/agent-framework/workflow.md`](docs/agent-framework/workflow.md) — **Dev/Prod/Owner 三方协作工作流（权威口径）**：角色分工、push/merge 政策、PR 模板与门禁、蓝绿部署、应急。任何提交代码 / 提 PR / 部署动作前必须对齐。
 > 4. 全局执行政策 `~/.agents/AGENTS.md` 与模型策略 `~/.agents/skills/orca-model-routing/{SKILL.md,routing.json}`；项目不再维护独立模型编排文档。
+> 5. [`docs/runbook-dr.md`](docs/runbook-dr.md) — 生产备份、迁移互斥与灾难恢复。
 
 ## 协作工作流速记（细节以 workflow.md 为准）
 

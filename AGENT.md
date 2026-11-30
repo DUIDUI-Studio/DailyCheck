@@ -9,6 +9,7 @@
   - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)（**项目技术架构图**，必读）
   - [`docs/DEV_ENV.md`](docs/DEV_ENV.md)（dev 环境）
   - [`docs/mcp-configuration.md`](docs/mcp-configuration.md)（MCP 配置）
+  - [`docs/runbook-dr.md`](docs/runbook-dr.md)（生产备份、迁移互斥与灾难恢复）
   - 本文件（AGENT.md）为精简开发指南
 
 ## 运行方式

@@ -158,7 +158,7 @@ flowchart LR
 | **Flask reload** | `--debug` 自动 reload | 无 |
 | **MCP 进程** | systemd unit | **未部署**（MCP 只在 dev 跑） |
 | **部署方式** | mount + edit | **Prod Agent 蓝绿部署**（§3.4：`deploy_pipeline.sh` → up/verify/promote/switch/观察窗；2026-10-25 起 deploy-first：验证通过后 FF-only merge）。`scripts/deploy_vps.sh` 保留为**应急手动路径**（sqlite 热备 + rsync + migrate + 重启 + 探活 + 失败回滚），CI 不再调用（`f293746` 移除 deploy job）。**db/ Python 包必须进代码备份**（2026-10-10 dev 演练踩坑）。**凭据类文件（`vps_key`/`*.pem`）双向排除**：打包与 rsync 两侧各自再排除一次，切换前显式 `rm -f $APP_DIR/vps_key` 清历史残留——rsync `--delete` 不处理排除项（Issue #9，2026-10-24） |
-| **备份/DR** | 无 | `scripts/backup_all.sh`（cron 每日，integrity_check + tar + 可选异地）+ `scripts/verify_restore.sh`（每周还原演练）+ `docs/runbook-dr.md`（RPO=24h/RTO=1h） |
+| **备份/DR** | 无 | [DR 运行手册](runbook-dr.md)记录受控部署入口、共用物理锁和恢复边界。正式原脚本摘要钉在受 `site_sha256` 认证的 root 私有站点记录（`payload_sha256`），不进入仓内 `deploy/backup/manifest.json`；缺项或与实读字节不符 fail-closed。一次性入口使用独立 claim，生成备份与隔离克隆，不接调度。独立的每日候选保留上海 03:00 唯一 cron，按当次主库登记与受保护物理身份读源，持迁移锁逐库复制和验证，只在独立根发布完整 `latest`。只读发布预检校验当日已发布回执，保留 `source_identity` 差异码，不以缺跑阻断发布；每日检查另区分缺跑、失败和补跑。安装 authority 的 `entry.TOOL_FILES` 薄闭包须覆盖 `relay_pipeline` 为 `database_identity` 引入的顶层模块（含 `routing_writer_fence.py` 与 `scripts/check_routing_web_rollback.py`），缺项或篡改在导入/摘要阶段拒绝；全树 archive 测试不能代替薄闭包。候选未现场采用。 |
 | **入口端口** | :8080 / :5100 | :8090（仅 Flask） |
 
 ### 3.4 蓝绿部署（Phase 1 实装，2026-10-13 起）
@@ -3066,7 +3066,10 @@ CLI裸入口默认stdio，HTTP默认bind `127.0.0.1:5100`；仓内systemd明确�
 
 生产暂停与恢复在 SQLite 事务外层持主机路由写入共享锁。受保护 relay 持同一 inode 的
 独占锁并要求持久 disabled，随后核对配置绑定的实际 master 身份和 v10 暂停状态与审计，
-然后才运行阶段脚本，锁随 helper 继承。旧 Web 无法保留暂停时，活动或未知状态均拒绝，
+然后才运行阶段脚本，锁随 helper 继承。`RelayPipeline._run_stage` 始终把 attempt FD
+传给蓝绿子进程；适用时附加 routing FD，启用 `backup_governance` 时再附加 backup FD，
+三类描述符按物理 inode 继承；父进程关闭自有 routing/backup FD 后，子进程仍独占持锁直至退出。
+旧 Web 无法保留暂停时，活动或未知状态均拒绝，
 回切阻断保存原尝试，结果由发布控制面验证。此门禁需要单独更新受保护 relay，独立于应用
 源码包。写者围栏和受控恢复参见 [单品停订运行手册](mcp-routing-stockout.md)。
 

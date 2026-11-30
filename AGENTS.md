@@ -4,6 +4,8 @@ Read `~/.agents/AGENTS.md` for the owner-approved global execution policy.
 Before changing code, read `AGENT.md`, `CLAUDE.md`, `docs/ARCHITECTURE.md`,
 `docs/DEV_ENV.md`, and `docs/agent-framework/workflow.md`.
 
+Production backup, migration locking and recovery follow the [DR runbook](docs/runbook-dr.md).
+
 `workflow.md` is authoritative for issue intake, branch naming, PR gates, merge
 responsibility, deployment, and owner red lines. Model selection follows only
 `~/.agents/skills/orca-model-routing/{SKILL.md,routing.json}`; the project model

@@ -590,7 +590,12 @@ class RelayPipeline(ProtectedPipeline):
             verify_dir = self.server.work / "verification"
             verify_dir.mkdir(mode=0o700)
             env.update(REPORT_DIR=str(verify_dir), DC_NATIVE_LOG_DIR=str(verify_dir))
-        inherited = (ds.process_lock_fd(),) if routing_fd is None else (ds.process_lock_fd(), routing_fd)
+        inherited = (ds.process_lock_fd(),)
+        if routing_fd is not None:
+            inherited += (routing_fd,)
+        backup_fd = getattr(self.server, "backup_lock_fd", None)
+        if backup_fd is not None:
+            inherited += (backup_fd,)
         with log.open("xb") as stream:
             with subprocess.Popen(
                 ["/bin/bash", str(self.policy.authority / "scripts/blue_green" / script), *argv],

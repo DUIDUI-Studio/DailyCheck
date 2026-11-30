@@ -1,0 +1,19 @@
+{
+  "schema": 1,
+  "cron": "/etc/cron.d/dailycheck-db-backup",
+  "schedule": ["0", "3", "*", "*", "*"],
+  "principal": "root",
+  "timezone": "Asia/Shanghai",
+  "cron_unit": "cron.service",
+  "cron_executable": "/usr/sbin/cron",
+  "guard": "/usr/local/sbin/dailycheck-backup-guard",
+  "payload": "/usr/local/bin/dailycheck-db-backup.sh",
+  "lock": "/var/lib/dailycheck-stage-c/backup.lock",
+  "stage_c_armed": "/var/lib/dailycheck-stage-c/armed",
+  "stage_c_guard": "/usr/local/sbin/dailycheck-stage-c-backup",
+  "stage_c_cron": "/etc/cron.d/dailycheck-stage-c-backup",
+  "cron_inventory": ["/etc/cron.d", "/etc/crontab", "/var/spool/cron/crontabs", "/var/spool/cron"],
+  "site": "/etc/dailycheck-relay/backup.json",
+  "preimage": "/etc/dailycheck-relay/backup-cron.before",
+  "staging": "/etc/dailycheck-relay/backup-staging"
+}

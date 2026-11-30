@@ -1,0 +1,5 @@
+#!/bin/sh
+# DailyCheck registered daily backup authority $release
+set -eu
+[ "$$#" -eq 0 ] || exit 64
+exec /usr/bin/env -i /usr/bin/python3 -I -S -B "$entry" daily-run --approval-sha256 "$pin"

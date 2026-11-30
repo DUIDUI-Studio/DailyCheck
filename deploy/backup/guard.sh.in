@@ -1,0 +1,16 @@
+#!/bin/sh
+# DailyCheck backup authority $release
+set -eu
+reject() {
+    printf 'dailycheck_backup: %s\n' "$$1" >&2
+    exit 75
+}
+exec 9<"$lock"
+# Keep the inherited descriptor open through the original payload's exit.
+/usr/bin/flock -n 9 || reject lock_busy
+[ "$$(/usr/bin/stat -Lc %d:%i /proc/$$$$/fd/9)" = "$lock_identity" ] || reject lock_identity
+[ "$$(LC_ALL=C /usr/bin/stat -c %u:%g:%a:%h:%F "$payload")" = '0:0:755:1:regular file' ] || reject payload_file
+[ ! -e "$armed" ] && [ ! -L "$armed" ] || reject stage_c_active
+digest=$$(/usr/bin/sha256sum "$payload")
+[ "$${digest%% *}" = "$payload_sha256" ] || reject payload_digest
+exec "$payload"

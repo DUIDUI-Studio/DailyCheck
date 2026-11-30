@@ -11,6 +11,7 @@ import signal
 import subprocess
 import sys
 import time
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 from scripts.blue_green import deploy_state as ds
@@ -219,6 +220,8 @@ class Server:
                     "previous_last_attempt": state["last_attempt"],
                     "phase": "staging", "journal": [], "admitted_at": now,
                 }
+                if "backup_governance" in self.profile:
+                    state["worker_relay"]["backup_authority"] = digest(self.profile["backup_governance"])
                 ds.save_state(self.directory, state)
             args = [sys.executable, "-I", "-B", "-c", ENTRY, str(self.authority),
                     "scripts.prod_agent.relay_vps", "stage", "--fd", str(fd)]
@@ -296,8 +299,39 @@ class Server:
         row, _ = self.owned(self.state())
         require(row["phase"] == "staging" and row["journal"] == [], "stage replay")
         self._set(stage_pid=os.getpid(), stage_started_at=ds.now_epoch())
+        with ExitStack() as backup:
+            self._run_stages(fd, backup)
+
+    @contextmanager
+    def backup_guard(self, row, *, rollback=False):
+        pinned = row.get("backup_authority")
+        current = (digest(self.profile["backup_governance"])
+                   if "backup_governance" in self.profile else None)
+        if pinned != current:
+            self.backup_difference("release_authority")
+            raise ValueError("backup authority changed")
+        if pinned is None:
+            yield
+            return
+        from deploy.backup.governance import release_guard
+
+        with release_guard(self.profile, self.expected, self._set, rollback=rollback) as fd:
+            self.backup_lock_fd = fd
+            try:
+                yield
+            finally:
+                self.backup_lock_fd = None
+
+    def backup_difference(self, code):
+        from deploy.backup.governance import result
+
+        self._set(backup_check=result([code]))
+
+    def _run_stages(self, fd, backup):
+        row, _ = self.owned(self.state())
         try:
             repo = self._select_objects(row["bundle"])
+            backup.enter_context(self.backup_guard(row))
             previous = self.runtime("previous")
             rollback_route = self.runtime("standby")
             self.stage_preflight(repo)
@@ -319,6 +353,11 @@ class Server:
                 self._set(journal=journal)
                 if stage == "switch" and not self.fixture:
                     self.observe_green("candidate-standby")
+                    if getattr(self, "backup_lock_fd", None) is not None:
+                        deadline = self.profile["backup_governance"]["window"][1]
+                        if time.time() + self.minimum >= deadline:
+                            self.backup_difference("release_window")
+                            raise StageFailure("remaining backup-safe observation window too short")
                 self.stage(stage)
                 journal[-1]["completed_at"] = ds.now_epoch()
                 self._set(journal=journal)
@@ -420,6 +459,7 @@ class Server:
             public = dict(row)
             public.pop("previous_deployed")
             public.pop("previous_last_attempt")
+            public.pop("backup_authority", None)
         phase = row["phase"]
         if phase in {"settled", "rolled_back"}:
             report = relay_publication.projection(state, self.expected, row)
@@ -501,14 +541,16 @@ class Server:
             elif op == "abort":
                 require(row["phase"] == "verified" and unchanged_remote(self.expected, envelope["remote"]),
                         "rollback after write intent denied or remote changed")
-                self.rollback("preflight", fd)
+                with self.backup_guard(row, rollback=True):
+                    self.rollback("preflight", fd)
             elif op == "reject":
                 require(row["phase"] == "armed" and envelope["intent"] == row["intent"]
                         and envelope["reason"] in {"local_no_post", "http_401"}
                         and unchanged_remote(self.expected, envelope["remote"]),
                         "definitive no-write proof missing")
-                self.rollback("finalize-denied", fd, rejection={
-                    "reason": envelope["reason"], "remote": envelope["remote"]})
+                with self.backup_guard(row, rollback=True):
+                    self.rollback("finalize-denied", fd, rejection={
+                        "reason": envelope["reason"], "remote": envelope["remote"]})
             elif op == "settle":
                 facts = envelope["remote"]
                 require(row["phase"] == "armed" and envelope["intent"] == row["intent"]
