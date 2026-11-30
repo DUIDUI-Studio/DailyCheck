@@ -7,15 +7,11 @@ tests/test_procurement_pure.py.
 from __future__ import annotations
 
 import csv
-import io
 import os
 import tempfile
-from datetime import datetime, timedelta
-
-import pytest
+from datetime import datetime
 
 from tests.conftest import _seed_item, _seed_outbound
-
 
 # ---------------------------------------------------------------------------
 # /procurement/store
@@ -87,7 +83,6 @@ def test_procurement_store_uses_cover_days_config(monkeypatch, logged_client):
     # Set cover_days=30 → safety=30*avg → much higher → still suggested
     from db import init_master_db
     init_master_db()
-    import sqlite3 as _sqlite3
     from config import MASTER_DB
     # Use the on-disk path (init_master_db respects it).
     monkeypatch.setattr("config.MASTER_DB", MASTER_DB)
@@ -274,9 +269,11 @@ def test_mark_procurement_invalid_sets_flag(logged_client):
 
 
 def test_procurement_store_staff_can_access_own_warehouse(staff_client):
+    """GET /procurement/store 现为平台级；staff 即使本仓也应 403。
+
+    不放宽权限。门店采购建议页按 permissions_manifest 维持 PLATFORM。
+    """
     client, wh_path = staff_client
     _seed_item(wh_path, "staffOk", qty=10, unit_cost=5)
-    # Staff's session is bound to warehouse 1 (wh_test); their request
-    # without explicit warehouse_code defaults to the session warehouse.
     resp = client.get("/procurement/store")
-    assert resp.status_code == 200
+    assert resp.status_code == 403

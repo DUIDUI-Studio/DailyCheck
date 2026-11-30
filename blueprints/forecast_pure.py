@@ -12,7 +12,6 @@ from __future__ import annotations
 from datetime import datetime
 from decimal import Decimal
 
-
 # How many days back the weighted average looks. PRD §2.1.2 says "过去 30 天".
 WINDOW_DAYS = 30
 
@@ -22,7 +21,11 @@ LOW_MAX = 13            # 7..13 → low
 MEDIUM_MAX = 29         # 14..29 → medium; ≥ 30 → high
 
 
-def compute_daily_avg(movements: list[tuple[datetime, float]]) -> float:
+def compute_daily_avg(
+    movements: list[tuple[datetime, float]],
+    *,
+    now: datetime | None = None,
+) -> float:
     """Linear-decay weighted average over the last WINDOW_DAYS days.
 
     Each (ts, qty) pair is bucketed by days-ago (today = 0, yesterday = 1,
@@ -30,11 +33,14 @@ def compute_daily_avg(movements: list[tuple[datetime, float]]) -> float:
     the window are dropped before the calculation. Returns 0.0 for an
     empty list. Result is quantized to 2 decimal places to match the
     display precision used elsewhere in the system.
+
+    ``now`` injects the reference clock for tests; production callers omit it
+    and use ``datetime.now()``.
     """
     if not movements:
         return 0.0
 
-    today = datetime.now()
+    today = now if now is not None else datetime.now()
     weighted_sum = 0.0
     weight_sum = 0
     for ts, qty in movements:

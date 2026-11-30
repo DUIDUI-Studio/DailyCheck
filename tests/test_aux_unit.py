@@ -233,18 +233,27 @@ def test_edit_item_switches_from_gram_ok_if_no_bom(logged_client):
 
 
 def test_create_item_with_game_syncs_gram_per_unit(logged_client):
-    """新建 item aux_unit='克' 同步写 gram_per_unit。"""
-    client, wh_path = logged_client
-    from tests.conftest import _wh
+    """未纳管品项编辑 aux_unit='克' 同步写 gram_per_unit。
 
-    client.post("/items", data={
+    POST /items 建品已退役（统一走主数据），本断言改走现行
+    /items/<id>/edit 入口，覆盖克辅单位 → gram_per_unit 同步。
+    """
+    client, wh_path = logged_client
+    from tests.conftest import _seed_item, _wh
+
+    item_id, _ = _seed_item(wh_path, "牛乳1L", qty=10, unit_cost=100)
+    resp = client.post(f"/items/{item_id}/edit", data={
         "name": "牛乳1L", "category_id": "1",
-        "quantity": "10", "safety_stock": "2", "unit_cost": "100",
+        "safety_stock": "2", "unit_cost": "100",
         "unit": "箱", "aux_unit": "克", "aux_rate": "1000",
     }, follow_redirects=True)
+    assert resp.status_code == 200
 
     conn = _wh(wh_path)
-    r = conn.execute("SELECT aux_unit, aux_rate, gram_per_unit FROM items WHERE name='牛乳1L'").fetchone()
+    r = conn.execute(
+        "SELECT aux_unit, aux_rate, gram_per_unit FROM items WHERE id=?",
+        (item_id,),
+    ).fetchone()
     assert r["aux_unit"] == "克"
     assert r["aux_rate"] == 1000
     assert r["gram_per_unit"] == 1000
@@ -252,18 +261,26 @@ def test_create_item_with_game_syncs_gram_per_unit(logged_client):
 
 
 def test_create_item_no_aux_unit(logged_client):
-    """新建 item 不填 aux_unit → aux_unit=NULL, aux_rate=0。"""
-    client, wh_path = logged_client
-    from tests.conftest import _wh
+    """未纳管品项编辑不填 aux_unit → aux_unit=NULL, aux_rate=0。
 
-    client.post("/items", data={
+    POST /items 建品已退役；本断言改走 /items/<id>/edit。
+    """
+    client, wh_path = logged_client
+    from tests.conftest import _seed_item, _wh
+
+    item_id, _ = _seed_item(wh_path, "无辅品项", qty=5, unit_cost=50)
+    resp = client.post(f"/items/{item_id}/edit", data={
         "name": "无辅品项", "category_id": "1",
-        "quantity": "5", "safety_stock": "0", "unit_cost": "50",
+        "safety_stock": "0", "unit_cost": "50",
         "unit": "包", "aux_unit": "", "aux_rate": "0",
     }, follow_redirects=True)
+    assert resp.status_code == 200
 
     conn = _wh(wh_path)
-    r = conn.execute("SELECT aux_unit, aux_rate, gram_per_unit FROM items WHERE name='无辅品项'").fetchone()
+    r = conn.execute(
+        "SELECT aux_unit, aux_rate, gram_per_unit FROM items WHERE id=?",
+        (item_id,),
+    ).fetchone()
     assert r["aux_unit"] is None
     assert r["aux_rate"] == 0
     assert r["gram_per_unit"] == 0

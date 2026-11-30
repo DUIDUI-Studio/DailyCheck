@@ -4125,9 +4125,11 @@ flowchart TB
 
 **外部通知基线（2026-10-16，`feat/store-order-wecom-notify`，基于 `1aa9cbc`）**：14 failed / 1156 passed（CI 口径 `pytest tests/ --ignore=tests/mcp_server`，`--basetemp=/tmp/pytest-dc`）。失败集与 `known_failures.txt` 逐行一致（14/16，`mcp_server` 两条在该口径下不收集），`scripts/check_known_failures.py` exit 0，零新增。新增 `test_wecom_notify_pure.py` 44 用例 + `test_wecom_notify_hook.py` 4 用例，全部 **monkeypatch `urllib.request.urlopen`、不透网**，夹具 webhook 为运行期拼接的假地址（不含真实 key）。
 
+**known_failures 清零（2026-11-30，Issue #21）**：历史 14 条豁免全部消除并收缩清单为 0 行——`forecast_pure.compute_daily_avg` 增加可注入 `now` 时钟；辅单位/售价/负克重断言迁到现行 `/items/<id>/edit`（建品 POST 已退役）；`/items` 与 `/procurement/store` 权限断言对齐 PLATFORM 契约（manager/staff 期望 403，不放宽权限）。零新增失败门禁仍要求失败集 ⊆ 空清单。
+
 ⚠️ **历史基线数字必须写明口径**（以下为 #103 之前，两套历史数字不能混用；当前 CI/本地均全量含 MCP）：
-- **CI 口径** = `pytest tests/ --ignore=tests/mcp_server`：**以本文件最近一条基线为准**（2026-10-16：14 failed / 1156 passed）。CI 以此为准，`known_failures.txt` 的 `mcp_server` 两行在 CI 里永不触发（属超集）。
-- **本地全量** = `pytest tests/`（本地 python3.12 能跑 mcp 测试：2 failed / 78 passed）：失败数 = CI 口径 + 2（2026-10-15 实测 16 failed / 1006 passed；passed 数随新增用例变化，引用旧值须换算）。
+- **CI 口径** = `pytest tests/ --ignore=tests/mcp_server`：**以本文件最近一条基线为准**（2026-11-30：Issue #21 后 known_failures=0）。CI 以此为准。
+- **本地全量** = `pytest tests/`（本地 python3.12 能跑 mcp 测试）：失败数按失败集逐行比对，不以 passed 总数跨环境对比。
 - 「零新增对比法」比对的是**失败集逐行**，不是 passed 总数；引用总数时必须带口径，否则跨环境对比会误判。
 
 **CI 门禁（2026-10-10 起，`.github/workflows/ci.yml`；2026-10-22 起由 hub1 上的 Gitea Actions 执行）**：
@@ -4149,9 +4151,9 @@ flowchart TB
 
 **同族新增**：`tests/test_blue_green_promote_guard.py` 在 `_base_env()` 里统一注入同一套隔离（状态目录指向不存在的 tmp 路径、`DAILYCHECK_BG_LOCK_HELD=1`、`SYSTEMCTL_BIN` / `CURL_BIN` / fake `ss` 全部落 fakebin），故 `promote.sh` 与 `up.sh` 的 live 用例在 dev / CI / prod 三处同解。
 
-**Pre-existing 16 failed 分布**（2026-10-13 起）：
-- `mcp_server×2 / aux_unit×2 / forecast_pure×8 / items_route×2 / procurement_route×1 / recipe_cost_route×1`
-- （`nav_integration×2` 已于 2026-10-13 随导航模块化修复并移除）
+**Pre-existing 失败分布**：
+- 2026-10-13 起曾为 16 条：`mcp_server×2 / aux_unit×2 / forecast_pure×8 / items_route×2 / procurement_route×1 / recipe_cost_route×1`（`nav_integration×2` 已移除）。
+- 2026-11-30（Issue #21）：上述非 mcp 的 14 条豁免已清零；`tests/known_failures.txt` 现为 0 行业务失败条目。
 
 **门店订单 MCP 只读工具（Issue #73）**：`tests/test_store_order_mcp.py`（24 用例，真实 `master.db` 种子，覆盖「一单 6 行明细、2 次发货、0 次收货」验收种子 + ACL 三件套 + `tools/list` 注册一致性）与 `tests/mcp_server/test_service/test_store_order.py`（18 用例，mock 层，钉住 OR 可见性 → AND 过滤器的展开规则与返回形状）。前者落在 `tests/` 根目录；Issue #103 起 CI 同时收集根目录与 MCP 服务层目录。
 

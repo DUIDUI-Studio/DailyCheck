@@ -31,13 +31,22 @@ def _seed_master_user(master_path, *, is_admin=True, role="manager", wh_db_path=
     m.close()
 
 
-def test_staff_gets_403_on_items(tmp_path, monkeypatch):
+def _patch_temp_dbs(monkeypatch, master_path, wh_dir):
+    """Patch db + config DB paths so create_app/scheduler use the temp master."""
+    import config as config_module
     import db as db_module
+
+    monkeypatch.setattr(db_module, "MASTER_DB", master_path)
+    monkeypatch.setattr(db_module, "WAREHOUSE_DB_DIR", wh_dir)
+    monkeypatch.setattr(config_module, "MASTER_DB", master_path)
+    monkeypatch.setattr(config_module, "WAREHOUSE_DB_DIR", wh_dir)
+
+
+def test_staff_gets_403_on_items(tmp_path, monkeypatch):
     from db import init_master_db, init_warehouse_db
     master_path = tmp_path / "master.db"
     wh_path = tmp_path / "wh.db"
-    monkeypatch.setattr(db_module, "MASTER_DB", master_path)
-    monkeypatch.setattr(db_module, "WAREHOUSE_DB_DIR", tmp_path)
+    _patch_temp_dbs(monkeypatch, master_path, tmp_path)
     init_master_db()
     init_warehouse_db(wh_path)
     _seed_master_user(master_path, is_admin=False, role="staff", wh_db_path=str(wh_path))
@@ -55,12 +64,14 @@ def test_staff_gets_403_on_items(tmp_path, monkeypatch):
 
 
 def test_manager_can_view_items(tmp_path, monkeypatch):
-    import db as db_module
+    """GET /items 现为平台级；仓库 manager 应 403（不放宽权限）。
+
+    库存只读另有 /inventory（LOGIN）；本断言钉住品项管理页的平台级边界。
+    """
     from db import init_master_db, init_warehouse_db
     master_path = tmp_path / "master.db"
     wh_path = tmp_path / "wh.db"
-    monkeypatch.setattr(db_module, "MASTER_DB", master_path)
-    monkeypatch.setattr(db_module, "WAREHOUSE_DB_DIR", tmp_path)
+    _patch_temp_dbs(monkeypatch, master_path, tmp_path)
     init_master_db()
     init_warehouse_db(wh_path)
     _seed_master_user(master_path, is_admin=False, role="manager", wh_db_path=str(wh_path))
@@ -74,19 +85,30 @@ def test_manager_can_view_items(tmp_path, monkeypatch):
         s["warehouse_id"] = 1
 
     resp = client.get("/items")
-    assert resp.status_code == 200
+    assert resp.status_code == 403
 
 
 def test_negative_gram_per_unit_rejected(tmp_path, monkeypatch):
-    import db as db_module
+    """负辅单位换算率经现行编辑入口拒绝，不写入 gram_per_unit。
+
+    POST /items 建品已退役；gram_per_unit 由 aux_unit='克' + aux_rate 推导，
+    负值校验落在 aux_rate < 0。
+    """
     from db import init_master_db, init_warehouse_db
     master_path = tmp_path / "master.db"
     wh_path = tmp_path / "wh.db"
-    monkeypatch.setattr(db_module, "MASTER_DB", master_path)
-    monkeypatch.setattr(db_module, "WAREHOUSE_DB_DIR", tmp_path)
+    _patch_temp_dbs(monkeypatch, master_path, tmp_path)
     init_master_db()
     init_warehouse_db(wh_path)
-    _seed_master_user(master_path, is_admin=False, role="manager", wh_db_path=str(wh_path))
+    # _seed_master_user(is_admin=True) 不写 warehouses；编辑路由仍需绑定仓。
+    _seed_master_user(master_path, is_admin=True, role="admin", wh_db_path=str(wh_path))
+    ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    m = sqlite3.connect(master_path)
+    m.execute(
+        "INSERT INTO warehouses (id, code, name, db_path, created_at) "
+        "VALUES (1, 'wh_t', 'T', ?, ?)", (str(wh_path), ts))
+    m.commit()
+    m.close()
 
     from app import create_app
     app = create_app()
@@ -97,21 +119,35 @@ def test_negative_gram_per_unit_rejected(tmp_path, monkeypatch):
         s["warehouse_id"] = 1
 
     conn = sqlite3.connect(wh_path)
+    conn.row_factory = sqlite3.Row
     cat_id = conn.execute("SELECT id FROM categories ORDER BY id LIMIT 1").fetchone()[0]
+    cur = conn.execute(
+        "INSERT INTO items (sku, name, category_id, quantity, safety_stock, unit_cost, unit, "
+        "gram_per_unit, updated_at) VALUES (?, ?, ?, 0, 0, 0, '件', 0, ?)",
+        ("T-test", "test", cat_id, ts),
+    )
+    item_id = cur.lastrowid
+    conn.commit()
     conn.close()
 
-    resp = client.post("/items", data={
+    resp = client.post(f"/items/{item_id}/edit", data={
         "name": "test",
         "category_id": str(cat_id),
-        "quantity": "0",
         "safety_stock": "0",
         "unit_cost": "0",
         "unit": "件",
-        "gram_per_unit": "-5",
+        "aux_unit": "克",
+        "aux_rate": "-5",
     }, follow_redirects=False)
     assert resp.status_code in (302, 303)
 
     conn = sqlite3.connect(wh_path)
-    cnt = conn.execute("SELECT COUNT(*) FROM items WHERE name='test'").fetchone()[0]
+    conn.row_factory = sqlite3.Row
+    row = conn.execute(
+        "SELECT aux_unit, aux_rate, gram_per_unit FROM items WHERE id=?",
+        (item_id,),
+    ).fetchone()
     conn.close()
-    assert cnt == 0
+    assert row["aux_unit"] is None or row["aux_unit"] == ""
+    assert float(row["aux_rate"] or 0) == 0
+    assert float(row["gram_per_unit"] or 0) == 0
