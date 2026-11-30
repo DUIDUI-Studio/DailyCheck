@@ -3820,6 +3820,10 @@ flowchart LR
 
 ## 12. 测试架构
 
+`tests/test_backup_tool_closure.py` 薄闭包缺件判定用普通 unittest 循环与断言消息
+覆盖两处必选路由模块缺失；不用 `unittest.subTest`，避免 hosted native evidence
+的 pytest footer 出现 `N subtests passed` 而无法通过固定 raw-summary 正则。
+
 `test_external_warehouse_paths.py` 以真实 SQLite 验证相对注册的替换候选、预览及
 持久方案快照均取配置价 7（代码根诱饵价 99 保持不变）。独立子进程覆盖默认
 `code/db`、嵌套 `code/db/custom-data`、不同名子目录与外部根的 create/clone/

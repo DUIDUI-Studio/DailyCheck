@@ -69,14 +69,15 @@ class ToolClosureImport(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_missing_declared_module_rejects_import(self):
+        # Plain loop (no unittest.subTest): hosted evidence footer rejects
+        # "N subtests passed" counts from subTest runs.
         for missing in REQUIRED:
-            with self.subTest(missing=missing):
-                shutil.rmtree(self.authority, ignore_errors=True)
-                files = [name for name in self.files if name != missing]
-                _materialize(self.authority, files)
-                result = _import_probe(self.authority)
-                self.assertNotEqual(result.returncode, 0)
-                self.assertTrue(result.stderr)
+            shutil.rmtree(self.authority, ignore_errors=True)
+            files = [name for name in self.files if name != missing]
+            _materialize(self.authority, files)
+            result = _import_probe(self.authority)
+            self.assertNotEqual(result.returncode, 0, f"missing={missing} rc={result.returncode}")
+            self.assertTrue(result.stderr, f"missing={missing} expected stderr")
 
     def test_tampered_declared_module_still_imports_but_changes_digest_inputs(self):
         _materialize(self.authority, self.files)
