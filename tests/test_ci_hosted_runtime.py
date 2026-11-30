@@ -949,9 +949,9 @@ def test_native_steps_use_literal_pins_sudo_and_affected_pytest():
     assert "--require-ok" in select_step["run"]
     pytest_step = next(step for step in workflow["jobs"]["test"]["steps"]
                        if step["name"] == "Pytest (selected affected suite, including MCP when selected)")
-    assert "-m pytest" in pytest_step["run"]
-    assert "--basetemp=${CI_ROOT}/pytest-dc" in pytest_step["run"]
-    assert "DOCS_ONLY" in pytest_step["run"]
+    assert '"-m", "pytest", *paths' in pytest_step["run"]
+    assert "--basetemp={root / 'pytest-dc'}" in pytest_step["run"]
+    assert "docs_only: 0 selected" in pytest_step["run"]
     assert "suite_mode" in pytest_step["run"]
     for forbidden in ("-k ", "--deselect", "--ignore"):
         assert forbidden not in pytest_step["run"]

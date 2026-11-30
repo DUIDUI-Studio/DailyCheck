@@ -304,49 +304,36 @@ jobs:
         if: env.CI_NATIVE_PRODUCER != 'true'
         run: |
           set -euo pipefail
-          TEST_DB_DIR="$(mktemp -d)"
-          python3 -c 'import os; from pathlib import Path; [Path(os.environ["CI_ROOT"], p).unlink(missing_ok=True) for p in ["pytest-session.json", "pytest-native.exit", "pytest-evidence.json", "pytest-args.txt"]]'
           ${CI_ROOT}/venv/bin/python - <<'PY'
-          import json, os
+          import json, os, subprocess, sys, tempfile
           from pathlib import Path
           from scripts.ci.select_affected_tests import pytest_argv
           root = Path(os.environ["CI_ROOT"])
+          session_path = root / "pytest-session.json"
+          output_path = root / "pytest-output.txt"
           selection = json.loads((root / "selection.json").read_text(encoding="utf-8"))
           paths = pytest_argv(selection)
           if paths is None:
-              (root / "pytest-args.txt").write_text("DOCS_ONLY\n", encoding="utf-8")
+              session = {
+                  "schema_version": 1, "pytest_exit": 0, "selected": 0, "selected_unique": 0,
+                  "completed": 0, "uncompleted": [], "unexpected": [],
+                  "counts": {"passed": 0, "failed": 0, "skipped": 0, "xfailed": 0, "xpassed": 0, "error": 0},
+                  "failed_nodeids": [], "error_nodeids": [], "suite_mode": "docs_only",
+              }
+              session_path.write_text(json.dumps(session, sort_keys=True), encoding="utf-8")
+              output_path.write_text("docs_only: 0 selected; no pytest\n0 passed in 0.00s\n", encoding="utf-8")
+              native_exit = 0
           else:
-              (root / "pytest-args.txt").write_text("\0".join(paths) + "\0", encoding="utf-8")
+              command = [sys.executable, "-m", "pytest", *paths, f"--basetemp={root / 'pytest-dc'}",
+                         "-q", "--tb=no", "-rfE", "--color=no", "-p", "scripts.ci.pytest_evidence",
+                         f"--dc-evidence={session_path}"]
+              with tempfile.TemporaryDirectory(dir=root, prefix="pytest-db-") as db, output_path.open("wb") as output:
+                  native_exit = subprocess.run(command, env={**os.environ, "DAILYCHECK_DB_DIR": db},
+                                               stdout=output, stderr=subprocess.STDOUT, check=False).returncode
+          (root / "pytest-native.exit").write_text(f"{native_exit}\n", encoding="utf-8")
+          print("\n".join(output_path.read_text(encoding="utf-8", errors="replace").splitlines()[-3:]))
           PY
-          MODE=$(head -c 9 "${CI_ROOT}/pytest-args.txt" || true)
-          if [ "$MODE" = "DOCS_ONLY" ]; then
-            python3 - <<'PY'
-          import json, os
-          from pathlib import Path
-          root = Path(os.environ["CI_ROOT"])
-          session = {
-              "schema_version": 1, "pytest_exit": 0, "selected": 0, "selected_unique": 0,
-              "completed": 0, "uncompleted": [], "unexpected": [],
-              "counts": {"passed": 0, "failed": 0, "skipped": 0, "xfailed": 0, "xpassed": 0, "error": 0},
-              "failed_nodeids": [], "error_nodeids": [], "suite_mode": "docs_only",
-          }
-          (root / "pytest-session.json").write_text(json.dumps(session, sort_keys=True), encoding="utf-8")
-          (root / "pytest-output.txt").write_text("docs_only: 0 selected; no pytest\n0 passed in 0.00s\n", encoding="utf-8")
-          (root / "pytest-native.exit").write_text("0\n", encoding="utf-8")
-          print("docs_only: pytest not executed")
-          PY
-          else:
-            mapfile -d '' -t PYTEST_PATHS < "${CI_ROOT}/pytest-args.txt"
-            set +e
-            DAILYCHECK_DB_DIR="${TEST_DB_DIR}" \
-              ${CI_ROOT}/venv/bin/python -m pytest "${PYTEST_PATHS[@]}" --basetemp=${CI_ROOT}/pytest-dc -q --tb=no -rfE --color=no \
-              -p scripts.ci.pytest_evidence --dc-evidence=${CI_ROOT}/pytest-session.json \
-              > ${CI_ROOT}/pytest-output.txt 2>&1
-            PYTEST_EXIT=$?
-            set -e
-            printf '%s\n' "${PYTEST_EXIT}" > ${CI_ROOT}/pytest-native.exit
-            tail -3 ${CI_ROOT}/pytest-output.txt
-          fi
+          test -s "${CI_ROOT}/pytest-native.exit" && test -s "${CI_ROOT}/pytest-output.txt"
 
       - name: Zero-new-failure gate
         if: env.CI_NATIVE_PRODUCER != 'true'
