@@ -967,7 +967,11 @@ def update_selling_price(item_id: int):
 @bp.route("/recipe-cost/api/cost/<kind>/<int:rid>", methods=["GET"])
 @require_permission("report.cost.view")
 def api_cost(kind: str, rid: int):
-    """Trace current costs or an exact approved snapshot."""
+    """Trace current costs or an exact approved snapshot.
+
+    Default JSON remains for API/export. Pass ``view=page`` for a readable
+    HTML page that labels purchase vs store-supply and the freeze timestamp.
+    """
     from decimal import Decimal
 
     from blueprints.publish_recipe_pure import RECIPE_TYPES
@@ -987,6 +991,7 @@ def api_cost(kind: str, rid: int):
         db = get_warehouse_db()
         db.execute("BEGIN")
         snapshot = _cost_snapshot(db, kind, rid, approved=request.args.get("live") != "1")
+        version = None
     if snapshot is None:
         return {"error": "not_found"}, 404
     cost = traced_recipe_cost(snapshot)
@@ -995,7 +1000,7 @@ def api_cost(kind: str, rid: int):
          for key, value in line.items()}
         for line in cost.pop("lines")
     ]
-    return {
+    payload = {
         **{key: (round(float(value), 4) if isinstance(value, Decimal) else value)
            for key, value in cost.items()},
         "cost_purchase": round(float(cost["cost_purchase"]), 2)
@@ -1004,6 +1009,32 @@ def api_cost(kind: str, rid: int):
         if cost["cost_selling"] is not None else None,
         "lines": lines,
     }
+    if request.args.get("view") == "page":
+        freeze = snapshot.get("cost_freeze") or {}
+        name = (snapshot.get("head") or {}).get("name") or f"{kind}#{rid}"
+        version_row = dict(version) if version is not None else {}
+        page_cost = {
+            **payload,
+            "version": version_row.get("version") or freeze.get("version"),
+            "version_id": version_row.get("id") or request.args.get("version_id"),
+            "price_at": (
+                freeze.get("price_at") or freeze.get("frozen_at")
+                or freeze.get("approved_at") or freeze.get("at")
+            ),
+            "cost_mode": freeze.get("cost_mode") or payload.get("cost_mode"),
+            "completeness": payload.get("completeness"),
+            "usable_yield_g": payload.get("usable_yield_g"),
+            "batch_cost_purchase": payload.get("batch_cost_purchase"),
+            "batch_cost_supply": payload.get("batch_cost_supply"),
+            "unit_cost_per_kg_purchase": payload.get("unit_cost_per_kg_purchase"),
+            "unit_cost_per_kg_supply": payload.get("unit_cost_per_kg_supply"),
+            "missing": payload.get("missing") or [],
+        }
+        return render_template(
+            "recipe_cost/frozen_cost.html",
+            kind=kind, rid=rid, name=name, cost=page_cost,
+        )
+    return payload
 
 
 # ---------------------------------------------------------------------------
@@ -1573,7 +1604,11 @@ def recipe_publish_preview(recipe_type, recipe_id, version_id):
 @bp.route("/recipe-cost/<recipe_type>/<int:recipe_id>/store-versions", methods=["GET"])
 @require_permission("recipe.rd.edit")
 def recipe_store_versions(recipe_type, recipe_id):
-    """Read back applied store versions for granted storefronts (not business adoption)."""
+    """Read back applied store versions for granted storefronts (not business adoption).
+
+    HTML is the Carl-facing acceptance surface; ``format=json`` keeps the prior
+    machine contract for engineering scripts.
+    """
     from blueprints.publish_recipe_pure import RECIPE_TYPES, validate_publish_targets
 
     source = _rd_source()
@@ -1584,15 +1619,36 @@ def recipe_store_versions(recipe_type, recipe_id):
         codes = validate_publish_targets(master, request.args.getlist("warehouse_codes"))
     except ValueError as exc:
         return {"error": str(exc)}, 400
-    allowed = {warehouse["code"] for warehouse in _list_storefront_warehouses()}
+    allowed_rows = _list_storefront_warehouses()
+    allowed = {warehouse["code"] for warehouse in allowed_rows}
+    names = {warehouse["code"]: warehouse["name"] for warehouse in allowed_rows}
     if g.user["is_admin"]:
         allowed |= set(codes)
+        for code in codes:
+            names.setdefault(code, code)
     if not set(codes) <= allowed:
         abort(403)
-    return {
-        "stores": [_store_readback(master, code, source, recipe_type, recipe_id) for code in codes],
-        "business_adoption": "unverified",
-    }
+    stores = []
+    for code in codes:
+        row = _store_readback(master, code, source, recipe_type, recipe_id)
+        stores.append({**row, "name": names.get(code) or row.get("name") or code})
+    payload = {"stores": stores, "business_adoption": "unverified"}
+    if request.args.get("format") == "json":
+        return payload
+    wh_db = get_warehouse_db()
+    table = "ic_recipes" if recipe_type == "ic_recipe" else "recipes"
+    head = wh_db.execute(
+        f"SELECT id, name FROM {table} WHERE id = ?", (recipe_id,),
+    ).fetchone()
+    if head is None:
+        abort(404)
+    return render_template(
+        "recipe_cost/store_versions.html",
+        recipe_type=recipe_type,
+        recipe=head,
+        stores=stores,
+        business_adoption=payload["business_adoption"],
+    )
 
 
 def _handle_recipe_publish(recipe_type: str, recipe_id: int):

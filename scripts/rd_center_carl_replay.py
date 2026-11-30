@@ -127,8 +127,11 @@ def run_replay(root, override):
             return conn.execute(f"SELECT * FROM {table} ORDER BY id DESC LIMIT 1").fetchone()
 
     def readback():
-        response = platform.get(f"{prefix}/store-versions",
-                              query_string=[("warehouse_codes", code) for code in STORES])
+        response = platform.get(
+            f"{prefix}/store-versions",
+            query_string=[("warehouse_codes", code) for code in STORES]
+            + [("format", "json")],
+        )
         assert response.status_code == 200
         data = response.get_json()
         assert data["business_adoption"] == "unverified"
@@ -265,7 +268,7 @@ def run_replay(root, override):
         assert tuple(conn.execute("SELECT unit_cost, selling_price FROM items").fetchone()) == (0, 0)
     stores = platform.get(f"{prefix}/store-versions", query_string=[
         ("warehouse_codes", code) for code in STORES
-    ]).get_json()["stores"]
+    ] + [("format", "json")]).get_json()["stores"]
     new_price_state, old_price_state = [store["item_price_states"][0] for store in stores[:2]]
     assert (new_price_state["unit_cost"], new_price_state["selling_price"]) == ("pending", "configured_zero")
     assert (old_price_state["unit_cost"], old_price_state["selling_price"]) == ("unknown", "unknown")
@@ -368,8 +371,10 @@ def run_replay(root, override):
     assert cost_reader.get(cost, query_string={"version_id": version1}).get_json() == frozen
     with database(paths[STORES[0]]) as conn:
         conn.execute("UPDATE ic_recipe_items SET qty_per_unit=999")
-    drift = platform.get(f"{prefix}/store-versions",
-                       query_string={"warehouse_codes": STORES[0]}).get_json()["stores"][0]
+    drift = platform.get(
+        f"{prefix}/store-versions",
+        query_string={"warehouse_codes": STORES[0], "format": "json"},
+    ).get_json()["stores"][0]
     assert drift["status"] == "changed_locally"
     assert "version_id" not in drift
     # The serving recipe uses the same traced path for a frozen base-reference BOM.

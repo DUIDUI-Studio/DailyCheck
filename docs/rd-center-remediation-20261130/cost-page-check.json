@@ -1,0 +1,24 @@
+{
+  "v1": {
+    "status": 200,
+    "purchase": true,
+    "supply": true,
+    "freeze": true,
+    "expects": {
+      "50": true,
+      "70": true
+    },
+    "snip": "库存管理\n\n总览\n\n总览\n汇总\n\n生产管理\n\n配方成本\n\n通知\n\n通知中心\n提交问题\n我提交过的\n\n管理员\n\n品项主数据\n合成研发仓 (mock_rd)\n切换\ncarl_cost_viewer[finance]\n反馈\n注销\n成本总览\n冰激凌配方\n出品配方\n冻结成本 · 合成基料验收样例\n← 返回版本历史\n项目\t值\n配方版本\tV1（id 1）\n取价/冻结时点\t2026-11-30 15:29:07\n成本模式\tfrozen\n完整度\tcomplete\n可用出成（克）\t800.0\n采购批成本（元）\t40.0\n门店供货批成本（元）\t56.0\n采购单位成本（元/kg）\t50.0\n门店供货单位成本（元/kg）\t70.0\n缺项\t无\n\n采购口径对应品项 unit_cost；门店供货口径对应 selling_p"
+  },
+  "v2": {
+    "status": 200,
+    "purchase": true,
+    "supply": true,
+    "freeze": true,
+    "expects": {
+      "60": true,
+      "84": true
+    },
+    "snip": "库存管理\n\n总览\n\n总览\n汇总\n\n生产管理\n\n配方成本\n\n通知\n\n通知中心\n提交问题\n我提交过的\n\n管理员\n\n品项主数据\n合成研发仓 (mock_rd)\n切换\ncarl_cost_viewer[finance]\n反馈\n注销\n研发中心无库存盘点功能\n成本总览\n冰激凌配方\n出品配方\n冻结成本 · 合成基料验收样例\n← 返回版本历史\n项目\t值\n配方版本\tV2（id 2）\n取价/冻结时点\t2026-11-30 15:29:07\n成本模式\tfrozen\n完整度\tcomplete\n可用出成（克）\t800.0\n采购批成本（元）\t48.0\n门店供货批成本（元）\t67.2\n采购单位成本（元/kg）\t60.0\n门店供货单位成本（元/kg）\t84.0\n缺项\t无\n\n采购口径对应品项 unit_cost；门店供货口径"
+  }
+}

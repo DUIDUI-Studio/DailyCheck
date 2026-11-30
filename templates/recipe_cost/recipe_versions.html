@@ -35,7 +35,7 @@
     {% if can_edit or can_approve or view_cost %}
     <td>
       {% if v.frozen and view_cost %}
-      <a href="{{ url_for('recipe_cost.api_cost', kind=recipe_type, rid=recipe.id, version_id=v.id) }}">冻结成本</a>
+      <a href="{{ url_for('recipe_cost.api_cost', kind=recipe_type, rid=recipe.id, version_id=v.id, view='page') }}">冻结成本</a>
       {% endif %}
       {% if can_edit and v.status == 'draft' and v.draft_token and not v.submitted %}
       <form method="post" action="{{ url_for('recipe_cost.recipe_submit', recipe_type=recipe_type, recipe_id=recipe.id, version_id=v.id) }}">
@@ -67,17 +67,18 @@
 </table>
 {% endif %}
 
-{% if is_admin %}
+{% if can_edit and available_warehouses %}
 <h3>门店应用版本</h3>
-<p class="muted">应用版本来自门店数据库。门店实际采用、SOP 和培训签收待验证。</p>
+<p class="muted">从获授模拟门店库回读写入版本。仅证明配置生效；业务采用 / SOP / 培训签收仍待 P1。</p>
 <form method="get" action="{{ url_for('recipe_cost.recipe_store_versions', recipe_type=recipe_type, recipe_id=recipe.id) }}">
   {% for w in available_warehouses %}
-  <label><input type="checkbox" name="warehouse_codes" value="{{ w.code }}"> {{ w.name }}</label>
+  <label><input type="checkbox" name="warehouse_codes" value="{{ w.code }}" checked> {{ w.name }}</label>
   {% endfor %}
-  <button class="btn" type="submit">回读版本</button>
+  <button class="btn" type="submit">回读门店版本</button>
 </form>
+{% endif %}
 
-{% if events %}
+{% if is_admin and events %}
 <h3>发布历史</h3>
 <table>
   <tr><th>事件</th><th>版本</th><th>状态</th><th>门店结果</th><th>操作</th></tr>
@@ -105,6 +106,5 @@
   </tr>
   {% endfor %}
 </table>
-{% endif %}
 {% endif %}
 {% endblock %}

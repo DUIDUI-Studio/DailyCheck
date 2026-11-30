@@ -232,7 +232,7 @@ def seed(db_dir: Path, envelope: Path) -> dict:
 
     store_versions = platform.get(
         f"/recipe-cost/ic_recipe/{recipe_id}/store-versions",
-        query_string=[("warehouse_codes", c) for c in STORES],
+        query_string=[("warehouse_codes", c) for c in STORES] + [("format", "json")],
     ).get_json()
     assert [row["version"] for row in store_versions["stores"]] == [2, 2, 1]
 
