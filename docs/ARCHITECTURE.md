@@ -1740,7 +1740,7 @@ report/MCP/preview helpers、`select_affected_tests.py` 及未修改的 hosting 
 `selection_sha256`；仅 `explicit_full` 可写 `full_suite=True`。`test` 与
 `agent-framework-reports` 检查名不变并复用同一选择证据。蓝绿 `verify.sh` check1 仍为部署时
 全量集成测试，与 CI 选测分工不同。生产 `InstalledPolicy` 必须同时刷新 `workflow_blob_sha`
-与 `producer_manifest_blob_sha` 后才能消费新证据形状。依赖清单与 `docs/integrations/dailycheck-mcp/*` 机器契约优先于文档后缀启发式，避免 `requirements.txt` / `tools.json` 被误判为 docs_only。详见
+与 `producer_manifest_blob_sha` 后才能消费新证据形状。依赖清单与 `docs/integrations/dailycheck-mcp/*` 机器契约优先于文档后缀启发式，避免 `requirements.txt` / `tools.json` 被误判为 docs_only。 闭包脚本保持 Ruff 干净以便 native lint-gate 通过。详见
 `docs/agent-framework/ci-affected-tests-adoption.md`。
 
 native H/G 在 read-only、nonroot、无网络/

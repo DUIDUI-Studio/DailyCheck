@@ -69,6 +69,7 @@ def synthetic_proof():
                "counts": {"passed": 2, "failed": 0, "skipped": 0, "xfailed": 0, "xpassed": 0, "error": 0}}
     raw = b".. [100%]\n2 passed in 0.01s\n"
     import hashlib
+
     from scripts.ci.select_affected_tests import digest as selection_digest
 
     selection_body = {

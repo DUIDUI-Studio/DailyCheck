@@ -229,7 +229,7 @@ def map_scripts(repo: Path, path: str) -> list[str] | None:
         hits = list(special.get(stem, []))
         hits.extend(str(p.relative_to(repo)) for p in repo.glob(f"tests/test_{stem}*.py"))
         hits.extend(str(p.relative_to(repo)) for p in repo.glob(f"tests/test_*{stem}*.py"))
-        hits.extend(str(p.relative_to(repo)) for p in repo.glob(f"tests/test_native_*.py"))
+        hits.extend(str(p.relative_to(repo)) for p in repo.glob("tests/test_native_*.py"))
         return sorted(set(hits)) or None
     if path.startswith("scripts/blue_green/"):
         # Deploy/prod scripts keep broad related suites when named tests exist.
