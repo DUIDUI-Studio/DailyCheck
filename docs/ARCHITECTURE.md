@@ -3297,16 +3297,15 @@ primary code 判断，无错误元数据时仅对 DatabaseError/OperationalError
 只能随订单流程处理，不能从 `/outbound` 单独回退。门店人工出库的数据源和操作不变。
 回归由 `tests/test_store_ordering_dc_route.py` 中两个 Issue #64 用例锁定。
 
-**订货目录显示本店库存（Issue #67，2026-10-27）**：`list_available_dc_items()` 仍以
-DC 品项决定目录可订范围、价格与起订倍数，但在返回行上按 `canonical_id` 附带当前门店
-全部绑定行的 `SUM(items.quantity)`（`store_quantity`）及绑定状态（`store_bound`）。
-门店本地无绑定行时 `store_quantity=0`，**绝不能回退到 DC 的 `items.quantity`**；
-后者继续只服务发货校验。门店启停过滤保持原语义：同一 canonical 的任一行已停用，
-该品项仍从目录排除。
+**订货目录显示本店库存（Issue #67，2026-10-27；门店可见性收敛 Issue #69）**：
+`list_available_dc_items()` 仍以 DC 品项决定价格与起订倍数，但在有门店上下文时先要求
+该店已绑定且门店 `is_orderable=1`（未发布 / 下架品不进目录），再按 `canonical_id`
+汇总本店全部绑定行 `SUM(items.quantity)`（`store_quantity`）与 `store_bound`。
+**绝不能回退到 DC 的 `items.quantity`**；后者继续只服务发货校验。门店启停过滤保持原语义：
+同一 canonical 任一行 `is_active=0` 仍从目录排除；下架只改 `is_orderable`，不改 `is_active`。
 卡片和选品弹窗统一显示 `门店库存`，并把同一个 `store_quantity` 写入前端 `data-stock`。
-这与既有提交语义一致：本店库存仅作参考，**提交订单仍不锁库存、不拦截 DC 库存不足**；
-真正校验和扣减发生在 DC 发货。回归由
-`test_catalog_displays_store_stock_not_dc_stock` 与
+本店库存仅作参考，**提交订单仍不锁库存、不拦截 DC 库存不足**；真正校验和扣减发生在 DC 发货。
+回归由 `test_catalog_displays_store_stock_not_dc_stock`（#69：未绑定品不出现）与
 `test_catalog_sums_duplicate_store_bindings` 锁定。
 
 ```mermaid
@@ -4416,7 +4415,7 @@ with app.test_client() as c, c.session_transaction() as s:
 | 风险 | 严重度 | 状态 | 处理 |
 |------|--------|------|------|
 | 14 条已知失败（全量含 MCP，Issue #103 起） | 中 | 清单未扩张；MCP 采购降级、默认 DB 环境依赖及测试库隔离已修复，CI/verify/reports 恢复完整收集 | 商业化前必须归零 |
-| 订货目录把 DC 库存误作门店库存 | 中 | **已修复（Issue #67，2026-10-27）** | `list_available_dc_items()` 按 `canonical_id` 汇总本店全部绑定行 `SUM(items.quantity)`；重复绑定不再只取首行，未绑定行固定为 0，卡片/弹窗/`data-stock` 均不回退 DC 库存 |
+| 订货目录把 DC 库存误作门店库存 | 中 | **已修复（Issue #67，2026-10-27；#69 收敛）** | `list_available_dc_items()` 按 `canonical_id` 汇总本店全部绑定行 `SUM(items.quantity)`；重复绑定不再只取首行；有门店上下文时未绑定 / 门店不可订直接不进目录，卡片/弹窗/`data-stock` 均不回退 DC 库存 |
 | 时区不一致 | **高** | pre-existing（`render_ops` 一处已修，2026-10-18） | 多租户改造前必修。已修的一处：`render_ops._render_kpis` 的「今日」判据曾用 `time.strftime`（进程本地时区）→ 在 UTC 环境（CI / dev 容器）与 `_cst_day()`（显式 +8h）错位，UTC 16:00–24:00 窗口内「今日部署 / 今日合并 PR」恒显 0；改为 `datetime.now(CST)` 与三处 +8 同源（§13.3）。**其余站点仍是 pre-existing**：全仓 `datetime.now()` / SQL `datetime('now')` 混用未收敛 |
 | **测试隐式依赖本机端口 / 环境** | 中 | pre-existing（2026-10-18 CI 实 hit） | `deploy_pipeline.sh` 的观察窗会真探 `http://127.0.0.1:8080/`。**本机 dev 容器在听该端口（返 302）→ 观察窗放行 → 用例通过；CI runner 无监听 → curl 得 000 → 触发「观察窗异常」→ 回滚 → exit 24**，表现为「本地全绿、CI 判红」。凡跑编排/部署脚本的测试必须注入 fake 外部命令（既有 `_observe_tools()` 提供 fake curl / journalctl；`blue_green_testenv.py` 提供 fake systemctl），不得依赖本机恰好有服务在跑。**新增这类用例前先看同文件既有测试怎么脱真环境**——本次就是漏抄了既有模式 |
 | 配方成本 qty 语义不一致 | **高** | **已修复（2026-10-16，`feat/recipe-rd-upgrade`）** | ic_recipe 引用行 qty 统一为**克**（`_save_recipe` output_qty 累计 / pure 成本层 / 前端 JS / BOM CSV 四处对齐，旧「份」语义废弃）。两库 recipes 表均 0 行，无存量迁移。详见 `docs/2026-10-16-recipe-rd-upgrade.md` §D1 |

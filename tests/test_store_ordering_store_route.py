@@ -140,7 +140,7 @@ def test_catalog_with_dc(store_env):
 
 
 def test_catalog_displays_store_stock_not_dc_stock(store_env):
-    """Issue #67: ordering cards and modal show the current store's stock."""
+    """Issue #67 + #69: store stock on cards; unbound SKUs stay out of catalog."""
     resp = store_env["client"].get("/store-ordering/catalog?dc=dc_test")
     assert resp.status_code == 200
     body = resp.data.decode()
@@ -160,7 +160,9 @@ def test_catalog_displays_store_stock_not_dc_stock(store_env):
         re.DOTALL,
     )
     assert card_101 and card_101.group(1) == "7"
-    assert card_102 and card_102.group(1) == "0"
+    # #69: fixture leaves 102 unbound at the store — must not appear in catalog.
+    assert card_102 is None
+    assert "测试包材B" not in body
     assert re.search(
         r'<span class="metric-label">门店库存</span>\s*'
         r'<span class="metric-value small">7 件</span>',
