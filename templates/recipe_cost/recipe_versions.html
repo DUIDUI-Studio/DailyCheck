@@ -10,7 +10,7 @@
 
 {% if not versions %}
 <p class="muted">暂无历史版本。</p>
-{% if is_admin %}
+{% if can_edit %}
 <form method="post" action="{{ url_for('recipe_cost.recipe_capture_draft', recipe_type=recipe_type, recipe_id=recipe.id) }}">
   <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
   <button class="btn" type="submit">建立草稿</button>
@@ -18,26 +18,41 @@
 {% endif %}
 {% else %}
 <table>
-  <tr><th>版本</th><th>状态</th><th>保存时间</th><th>发布时间</th>{% if is_admin or view_cost %}<th>操作</th>{% endif %}</tr>
+  <tr><th>版本</th><th>状态</th><th>保存时间</th><th>发布时间</th>{% if can_edit or can_approve or view_cost %}<th>操作</th>{% endif %}</tr>
   {% for v in versions %}
   <tr>
-    <td>V{{ v.version }}</td>
-    <td>{{ {'draft': '草稿', 'approved': '已批准', 'published': '已发布', 'superseded': '已被取代'}.get(v.status, v.status) }}</td>
+    <td>V{{ v.version }}
+      <details><summary>用料与出成</summary>
+        {% for line in v.lines %}<div>{{ line.name }} · {{ line.qty | fmt_qty }} g</div>{% endfor %}
+        {% if v.submitted %}<div>可用出成 {{ v.submitted.usable_yield_g if v.submitted.usable_yield_g is not none else '沿用配方出品量' }}</div>{% endif %}
+        <div>编辑者 #{{ v.created_by or '—' }} · {{ v.created_at }}</div>
+        {% if v.approval %}<div>批准者 #{{ v.approval.by }} · {{ v.approval.at }}</div>{% endif %}
+      </details>
+    </td>
+    <td>{{ {'draft': '草稿', 'approved': '已批准', 'published': '已发布', 'superseded': '已被取代'}.get(v.status, v.status) }}{% if v.status == 'draft' and v.submitted %} · 待批准{% endif %}</td>
     <td>{{ v.created_at }}</td>
     <td>{{ v.published_at or '—' }}</td>
-    {% if is_admin or view_cost %}
+    {% if can_edit or can_approve or view_cost %}
     <td>
       {% if v.frozen and view_cost %}
       <a href="{{ url_for('recipe_cost.api_cost', kind=recipe_type, rid=recipe.id, version_id=v.id) }}">冻结成本</a>
       {% endif %}
-      {% if is_admin and v.status == 'draft' %}
-      <form method="post" action="{{ url_for('recipe_cost.recipe_approve', recipe_type=recipe_type, recipe_id=recipe.id, version_id=v.id) }}">
+      {% if can_edit and v.status == 'draft' and v.draft_token and not v.submitted %}
+      <form method="post" action="{{ url_for('recipe_cost.recipe_submit', recipe_type=recipe_type, recipe_id=recipe.id, version_id=v.id) }}">
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
         <input type="hidden" name="draft_token" value="{{ v.draft_token }}">
         <label>可用出成（克） <input name="usable_yield_g" type="number" min="0" step="any" placeholder="留空使用配方出品量"></label>
+        <button type="submit" class="btn">提交审批</button>
+      </form>
+      {% endif %}
+      {% if v.status == 'draft' and v.can_approve %}
+      <form method="post" action="{{ url_for('recipe_cost.recipe_approve', recipe_type=recipe_type, recipe_id=recipe.id, version_id=v.id) }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <input type="hidden" name="draft_token" value="{{ v.draft_token }}">
         <button type="submit" class="btn">批准并冻结</button>
       </form>
-      {% elif is_admin and v.status == 'approved' %}
+      {% endif %}
+      {% if can_edit and available_warehouses and v.status in ('draft', 'approved') %}
       <form method="get" action="{{ url_for('recipe_cost.recipe_publish_preview', recipe_type=recipe_type, recipe_id=recipe.id, version_id=v.id) }}">
         {% for w in available_warehouses %}
         <label><input type="checkbox" name="warehouse_codes" value="{{ w.code }}"> {{ w.name }}</label>

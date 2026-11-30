@@ -2403,9 +2403,13 @@ flowchart TB
 **约定**：`xxx.py`（蓝图，含 Flask 视图）和 `xxx_pure.py`（纯函数/类，便于测试和复用）成对出现。改业务规则时**优先改 pure**，再让蓝图调它。
 
 **研发中心配方**：配方列表与版本历史允许研发仓登录成员查看结构，金额走
-`report.cost.view`。平台管理员在研发仓保存草稿、批准、预览并发布，批准和发布通过
-两个 Web 动作完成。已批准版本含批准时的 BOM、采购价、供货价、换算与可用出成。
-总览、总览 CSV 和成本 API 从同一结构复算，成本 API 可指向指定冻结版本。
+`report.cost.view`。`recipe.rd.edit` 可在授予的研发仓保存草稿、记录用料及出成、
+提交审批，并预览有同租户仓库绑定的门店。`recipe.rd.approve` 可批准当前已提交的草稿，
+服务端拒绝该版本的编辑者，包括拥有全部权限的平台管理员。发布、重试和撤回保留平台
+权限。新发布要求有独立批准凭据的冻结版本。已批准版本含批准时的 BOM、采购价、
+供货价、换算、提交的可用出成、编辑者与批准者及其时间。卡片、总览、CSV 和成本 API
+用同一追踪计算，呈现版本、取价时点与完整度。BOM CSV 与 API 均可指定冻结版本。
+平台管理员可从编辑页的历史价格试算入口访问旧试算口径。
 
 Issue #107 的 DC 调货接收沿用现有蓝图与模板：`dc_transfer` 提供本仓发送/收货列表，
 `store_ordering` 按单据目标仓决定收货视角及收货动作；不新增库存写入口。
@@ -2499,10 +2503,14 @@ flowchart LR
   `master.db.store_orders` 给订单发货流水补订单链接。
 - `recipe_cost` 用 `recipe_cost_pure.traced_recipe_cost` 计算双价及已知小计，
   用 `publish_recipe_pure` 维护研发仓来源、版本和目标范围。保存使用来源库写锁与
-  内容令牌防陈旧覆盖。批准以同一锁复核草稿结构，并在 master 固化取价。
-  发布先在 master 固化目标，门店再在同一事务更新配方、BOM 及门店审计凭据。
-  回读核对门店本地配方及 BOM 摘要，失败重试和撤回复用同一事件及门店范围。
-  既有门店品项字段继续使用 `keep` 语义；同名未登记配方保留为冲突。
+  含来源仓的内容令牌防陈旧覆盖。提交与批准以同一锁复核草稿结构和版本令牌，
+  编辑使提交失效。批准在 master 固化取价及两位操作者凭据。发布先在 master 固化目标，
+  门店再在同一事务更新配方、BOM 及门店审计凭据。回读核对门店配方及 BOM 摘要，
+  并标注门店品项缺价及无法归因的零价。失败重试和撤回复用同一事件及门店范围。
+  已有门店品项继续使用 `keep` 语义。门店新建品项仅采纳明确配置的主数据价格，
+  未配置的价在 SQLite 既有 NOT NULL 列中以空字符串表示待补价。汇总估值跳过待补价项，
+  MCP 单品周转在采购价待补时保留数量并输出空金额。未登记的同名门店配方保留为冲突。
+  库内应用回读与业务采用、同版 SOP、过敏原和培训签收需要各自取证。
 - `wecom_notify_pure` 是**唯一对外通道**：只读 `config` + 标准库 `urllib`，不碰 DB、不碰 Flask 上下文；蓝图把订单字典传进去，它负责渲染 + POST。任何新事件接入都走 `WEBHOOK_EVENT_MAP`（§3.9），不要在蓝图里自己拼 HTTP 请求。
 
 ---
@@ -2807,7 +2815,7 @@ flowchart TB
 
 ### 8.7 权限点（RBAC）精细化管理（2026-10-13 起）
 
-**模型**：角色 = **权限点集合**。25 个权限点目录（order 5 / stock 6 / item 6 / report 3 / admin 5）定义于 `permissions_manifest.py::PERMISSION_CATALOG`；6 个内置角色包（`ROLE_PACKAGES`）——阶梯包 `staff(10) ⊆ manager(18) ⊆ admin(19)`，旁支包 `viewer(3)` / `finance(4)` / `order_ops(4)`（`rank=NULL`，不参与阶梯）。`order_ops` 仅含 `order.create` / `order.approve` / `order.ship` / `transfer.create`，用于订单专属主体（如 Gene），不附带库存调整或主数据写权。发货纯函数 `assert_ship_permission` 在历史 staff/manager/admin 阶梯之外，也接受显式 `order.ship` 授权。**单一事实来源** `permissions_manifest.py` 被守卫 / 管理 UI / 测试四方共用（守卫用 `@require_permission`，测试用 `tests/test_route_permission_matrix.py` 校验覆盖与不变式）。
+**模型**：角色 = **权限点集合**。28 个权限点目录（order 6 / stock 6 / item 6 / report 3 / recipe 2 / admin 5）定义于 `permissions_manifest.py::PERMISSION_CATALOG`；8 个内置角色包（`ROLE_PACKAGES`）——阶梯包 `staff(10) ⊆ manager(18) ⊆ admin(19)`，旁支包 `viewer(3)` / `finance(4)` / `order_ops(4)` / `rd_research(1)` / `rd_approver(1)`（`rank=NULL`，不参与阶梯）。`order_ops` 仅含 `order.create` / `order.approve` / `order.ship` / `transfer.create`，用于订单专属主体（如 Gene），不附带库存调整或主数据写权。发货纯函数 `assert_ship_permission` 在历史 staff/manager/admin 阶梯之外，也接受显式 `order.ship` 授权。`rd_research` / `rd_approver` 分别承载研发草稿编辑与独立批准冻结。**单一事实来源** `permissions_manifest.py` 被守卫 / 管理 UI / 测试四方共用（守卫用 `@require_permission`，测试用 `tests/test_route_permission_matrix.py` 校验覆盖与不变式）。
 
 **解析（`permissions.py::current_permissions()`）**：每请求一次 JOIN 查 master.db（`warehouse_users → roles → role_permissions`），结果缓存到 `g.perm_set`——**禁进程级缓存**（gunicorn 多 worker 会各自漂移）；**fail-closed**：任何异常 → 空集 → 403 + 日志；`is_admin=1` 返回全目录哨兵（超管直通）。未知角色 code（JOIN 空集）→ 403。
 
@@ -2831,7 +2839,7 @@ SQL 工具无 Flask 上下文依赖，供后续列表、报表与 MCP 统一复�
 
 **兼容层**：`require_role` 阶梯与权限点**并存**——本期未迁移的路由（canonical 管理、import_items、stocktake CSV、forecast 非 index、procurement、store_ordering DC list/ship、reports 营业额写）保持 `require_role`/`require_platform_admin`，语义零变化。回归：`tests/test_route_permission_matrix.py`（49 用例）+ `tests/test_master_db_migrate.py`（RBAC 7 用例）。设计见 `docs/2026-10-12-permission-spec.md` / `-architecture.md` / `-implementation-plan.md`。
 
-**管理 UI（阶段 1）**：`users.list_users` 向 `templates/users.html` 注入 `role_options`（`[{code,label}]`，**来源 `permissions_manifest`，顺序 = `BUILTIN_ROLE_CODES`**（staff→manager→admin→viewer→finance→order_ops），`label` 取自 `ROLE_META`）；模板的角色选项与标签**一律渲染 `role_options`**——模板不得硬编码角色名单/中文名。**绑定校验与展示同源**：`blueprints/users.py::VALID_ROLES = set(BUILTIN_ROLE_CODES)`（6 包，取代旧 `ROLE_RANK` 仅 3 阶梯包）——管理员可把用户绑定到旁支角色 `viewer`/`finance`/`order_ops`；未知角色 code 由 `_parse_binding` 在绑定层先拒（与运行时 JOIN 空集 fail-closed 呼应）。角色标签样式见 `static/role-tags.css`（语义：实心=可写 / 描边=只读；`viewer` 虚线、`finance` teal 描边、平台管理员琥珀）。阶段 2 的 `/admin/permissions` 权限矩阵视图见 Spec §7。
+**管理 UI（阶段 1）**：`users.list_users` 向 `templates/users.html` 注入 `role_options`（`[{code,label}]`，**来源 `permissions_manifest`，顺序 = `BUILTIN_ROLE_CODES`**（staff→manager→admin→viewer→finance→order_ops→rd_research→rd_approver），`label` 取自 `ROLE_META`）；模板的角色选项与标签**一律渲染 `role_options`**——模板不得硬编码角色名单/中文名。**绑定校验与展示同源**：`blueprints/users.py::VALID_ROLES = set(BUILTIN_ROLE_CODES)`（8 包，取代旧 `ROLE_RANK` 仅 3 阶梯包）——管理员可把用户绑定到旁支角色 `viewer`/`finance`/`order_ops`/`rd_research`/`rd_approver`；未知角色 code 由 `_parse_binding` 在绑定层先拒（与运行时 JOIN 空集 fail-closed 呼应）。角色标签样式见 `static/role-tags.css`（语义：实心=可写 / 描边=只读；`viewer` 虚线、`finance` teal 描边、平台管理员琥珀）。阶段 2 的 `/admin/permissions` 权限矩阵视图见 Spec §7。
 
 ---
 

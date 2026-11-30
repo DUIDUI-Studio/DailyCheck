@@ -59,7 +59,9 @@
         <a href="{{ url_for('recipe_cost.recipe_edit', recipe_id=r['id']) }}">{{ r['name'] }}</a>
         {% endif %}
         {% if r['missing'] %}<div class="muted">{{ r['missing'] | join(', ') }}</div>{% endif %}
-        {% if r['frozen_at'] %}<small>取价冻结 {{ r['frozen_at'] }}</small>{% endif %}
+        <small>{{ 'V' ~ r.version if r.version is not none else '无保存版本' }}
+          · {{ '冻结取价' if r.cost_mode == 'frozen' else '实时取价' }} {{ r.price_at }}
+          · {{ '完整' if r.completeness == 'complete' else '有缺项' }}</small>
       </td>
       <td class="num">
         {{ r['output_qty'] | fmt_qty }}

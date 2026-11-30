@@ -9,13 +9,13 @@ import pytest
 
 from blueprints.publish_recipe_pure import (
     approve_version,
-    draft_token,
     get_version,
     publish_version,
     upsert_draft_version,
 )
 from blueprints.recipe_cost_pure import traced_recipe_cost
 from db import MASTER_SCHEMA
+from tests.rd_recipe_helpers import submit_draft
 
 
 def _base(lines, output=800):
@@ -34,7 +34,7 @@ def _ingredient(**values):
 
 
 def test_incomplete_cost_propagates_known_subtotals_through_base_reference():
-    base = _base([_ingredient(), _ingredient(unit_cost=None, selling_price=0)])
+    base = _base([_ingredient(), _ingredient(unit_cost=None, selling_price=0, price_state={"selling_price": "configured_zero"})])
     outer = {
         "head": {"output_qty": 400, "output_unit": "g"},
         "lines": [{"source_type": "ic_recipe", "ic_recipe_id": 1, "qty_per_unit": 400}],
@@ -64,19 +64,20 @@ def _draft(path):
             [(code, code) for code in ("A", "B", "C")],
         )
         version = upsert_draft_version(conn, "ic_recipe", 1, "rd", snapshot, user_id=1)
-    return version, snapshot
+        token = submit_draft(conn, version, snapshot)
+    return version, snapshot, token
 
 
 def test_concurrent_approval_has_one_winner(tmp_path):
     path = tmp_path / "master.db"
-    version, snapshot = _draft(path)
+    version, snapshot, token = _draft(path)
     barrier = Barrier(2)
 
     def approve(actor):
         with closing(sqlite3.connect(path)) as conn, conn:
             barrier.wait(timeout=5)
             try:
-                approve_version(conn, version, expected_token=draft_token(snapshot),
+                approve_version(conn, version, expected_token=token,
                                 snapshot=snapshot, user_id=actor)
                 return actor
             except ValueError:
@@ -91,7 +92,7 @@ def test_concurrent_approval_has_one_winner(tmp_path):
 
 def test_interrupted_publish_keeps_original_scope(tmp_path):
     path = tmp_path / "master.db"
-    version, snapshot = _draft(path)
+    version, snapshot, token = _draft(path)
     attempted = []
 
     def interrupted(_conn, code, _snapshot):
@@ -100,7 +101,7 @@ def test_interrupted_publish_keeps_original_scope(tmp_path):
             raise KeyboardInterrupt
 
     with closing(sqlite3.connect(path)) as conn, conn:
-        approve_version(conn, version, expected_token=draft_token(snapshot),
+        approve_version(conn, version, expected_token=token,
                         snapshot=snapshot, user_id=2)
 
     with (

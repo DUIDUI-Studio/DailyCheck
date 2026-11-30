@@ -26,7 +26,12 @@ from flask import (
 from blueprints._helpers import now, parse_qty
 from blueprints.auth import audit
 from db import get_master_db, get_warehouse_db
-from permissions import has_permission, require_login, require_permission, require_platform_admin
+from permissions import (
+    has_permission,
+    require_login,
+    require_permission,
+    require_platform_admin,
+)
 
 bp = Blueprint("recipe_cost", __name__)
 
@@ -105,20 +110,30 @@ def _view_recipe_cost():
     return has_permission("report.cost.view")
 
 
-def _cost_snapshot(db, kind, rid, *, approved=True):
-    from blueprints.publish_recipe_pure import snapshot_recipe
+def _versioned_cost_snapshot(version):
+    return {
+        **json.loads(version["snapshot_json"]),
+        "cost_version": {"version_id": version["id"], "version": version["version"]},
+    }
 
-    if approved and g.get("warehouse"):
-        version = get_master_db().execute(
-            "SELECT status, snapshot_json FROM recipe_versions "
-            "WHERE recipe_type=? AND recipe_id=? AND source_warehouse_code=? "
-            "ORDER BY version DESC LIMIT 1", (kind, rid, g.warehouse["code"]),
-        ).fetchone()
-        if version and version["status"] in ("approved", "published"):
-            frozen = json.loads(version["snapshot_json"])
-            if "cost_freeze" in frozen:
-                return frozen
-    return snapshot_recipe(db, kind, rid)
+
+def _cost_snapshot(db, kind, rid, *, approved=True):
+    from blueprints.publish_recipe_pure import draft_token, snapshot_recipe
+
+    version = get_master_db().execute(
+        "SELECT * FROM recipe_versions "
+        "WHERE recipe_type=? AND recipe_id=? AND source_warehouse_code=? "
+        "ORDER BY version DESC LIMIT 1", (kind, rid, g.warehouse["code"]),
+    ).fetchone()
+    saved = _versioned_cost_snapshot(version) if version else None
+    if approved and saved and version["status"] in ("approved", "published") and saved.get("cost_freeze"):
+        return saved
+    live = snapshot_recipe(db, kind, rid)
+    if live is not None:
+        live["price_at"] = now()
+        if saved and "head" in saved and version["status"] == "draft" and draft_token(live) == draft_token(saved):
+            live["cost_version"] = saved["cost_version"]
+    return live
 
 
 def _overview_cost_rows(db, kind):
@@ -208,6 +223,10 @@ def overview_export_csv():
         "供货元/kg": r["unit_cost_per_kg_supply"],
         "缺项": ", ".join(r["missing"]),
         "冻结时间": r["frozen_at"],
+        "版本ID": r["version_id"],
+        "版本": r["version"],
+        "取价时间": r["price_at"],
+        "完整度": r["completeness"],
     } for r in rows]
     return _csv_response(out, f"recipe_overview_{_stamp()}.csv")
 
@@ -227,147 +246,57 @@ def _load_items_for_bom() -> list:
     ).fetchall()
 
 
-def _build_ic_card_lines(db, lines):
-    """把 ic_recipe_cost 返回的纯成本行补全为卡片展示行（带品项名 + 单位）。
-
-    pure 函数的 lines 只有 item_id / 用量 / 成本，没有可读名称；这里一次性
-    JOIN items+categories 取名称与单位标签（克 / 库存单位），避免逐行查询。
-    """
-    meta = {}
-    for r in db.execute(
-        "SELECT i.id, i.name AS item_name, i.unit AS item_unit, "
-        "i.gram_per_unit, c.name AS category_name "
-        "FROM items i JOIN categories c ON c.id = i.category_id"
-    ).fetchall():
-        gpu = float(r["gram_per_unit"] or 0)
-        meta[r["id"]] = {
-            "name": f"{r['category_name']} / {r['item_name']}",
-            "unit": "克" if gpu > 0 else (r["item_unit"] or ""),
-        }
-    out = []
-    for ln in lines:
-        m = meta.get(ln["item_id"], {"name": f"原料#{ln['item_id']}", "unit": ""})
-        out.append({
-            "name": m["name"],
-            "qty": float(ln["qty_per_unit"]),
-            "unit": m["unit"],
-            "cost_purchase": float(ln["cost_purchase"]),
-            "cost_selling": float(ln["cost_selling"]),
-        })
-    return out
-
-
-def _build_recipe_card_lines(db, lines):
-    """把 recipe_cost 返回的 lines（含 item / ic_recipe 两种类型）补全为卡片展示行。"""
-    # 品项元数据
-    item_meta = {}
-    for r in db.execute(
-        "SELECT i.id, i.name AS item_name, i.unit AS item_unit, "
-        "i.gram_per_unit, c.name AS category_name "
-        "FROM items i JOIN categories c ON c.id = i.category_id"
-    ).fetchall():
-        gpu = float(r["gram_per_unit"] or 0)
-        item_meta[r["id"]] = {
-            "name": f"{r['category_name']} / {r['item_name']}",
-            "unit": "克" if gpu > 0 else (r["item_unit"] or ""),
-        }
-    # 冰激凌配方元数据
-    ic_meta = {}
-    for r in db.execute("SELECT id, name FROM ic_recipes").fetchall():
-        ic_meta[r["id"]] = r["name"]
-    out = []
-    for ln in lines:
-        if ln.get("line_type") == "ic_recipe":
-            name = ic_meta.get(ln.get("ic_recipe_id"), f"冰激凌配方#{ln.get('ic_recipe_id')}")
-            out.append({
-                "name": name,
-                "qty": float(ln.get("qty_per_unit", 0)),
-                # D1：ic_recipe 引用行 qty 语义 = 克（与成本计算口径一致）
-                "unit": "克",
-                "cost_purchase": float(ln["cost_purchase"]),
-                "cost_selling": float(ln["cost_selling"]),
-            })
-        else:
-            m = item_meta.get(ln.get("item_id"), {"name": f"原料#{ln.get('item_id')}", "unit": ""})
-            out.append({
-                "name": m["name"],
-                "qty": float(ln.get("qty_per_unit", 0)),
-                "unit": m["unit"],
-                "cost_purchase": float(ln["cost_purchase"]),
-                "cost_selling": float(ln["cost_selling"]),
-            })
-    return out
-
-
-def _limited_recipe_list(db, kind, rows):
+def _cost_card(db, kind, row, view_cost):
     from blueprints.publish_recipe_pure import snapshot_recipe
+    from blueprints.recipe_cost_pure import traced_recipe_cost
 
-    cards = []
-    for row in rows:
-        snapshot = snapshot_recipe(db, kind, row["id"])
-        lines = [{
+    rid = row["id"]
+    snapshot = _cost_snapshot(db, kind, rid) if view_cost else snapshot_recipe(db, kind, rid)
+    cost = traced_recipe_cost(snapshot) if view_cost else {}
+    head = snapshot["head"]
+    lines = [
+        {
             "name": line.get("ic_recipe_name") or line["item_name"],
             "qty": line["qty_per_unit"], "unit": "克",
-        } for line in snapshot["lines"]]
-        cards.append({
-            "id": row["id"], "name": row["name"], "output_unit": row["output_unit"],
-            "output_qty": row["output_qty"], "item_count": len(lines), "lines": lines,
-        })
-    table = "ic_recipes" if kind == "ic_recipe" else "recipes"
-    return render_template(f"recipe_cost/{table}.html", **{table: cards}, view_cost=False)
+            **{key: line[key] for key in ("cost_purchase", "cost_selling") if key in line},
+        }
+        for line in cost.get("lines", snapshot["lines"])
+    ]
+    return {**head, **cost, "item_count": len(lines), "lines": lines}
+
+
+def _recipe_cards(kind, table):
+    db = get_warehouse_db()
+    db.execute("BEGIN")
+    view_cost = _view_recipe_cost()
+    rows = db.execute(f"SELECT id FROM {table} ORDER BY id DESC").fetchall()
+    cards = [_cost_card(db, kind, row, view_cost) for row in rows]
+    return render_template(
+        f"recipe_cost/{table}.html", **{table: cards}, view_cost=view_cost,
+        can_edit=has_permission("recipe.rd.edit"),
+    )
 
 
 @bp.route("/recipe-cost/ic-recipes", methods=["GET"])
 @require_login
 def ic_recipes_list():
-    db = get_warehouse_db()
-    from blueprints.recipe_cost_pure import ic_recipe_cost
-    rows = db.execute(
-        "SELECT id, name, output_unit, output_qty, sale_price, created_at "
-        "FROM ic_recipes ORDER BY id DESC"
-    ).fetchall()
-    if not _view_recipe_cost():
-        return _limited_recipe_list(db, "ic_recipe", rows)
-    enriched = []
-    for r in rows:
-        c = ic_recipe_cost(db, int(r["id"]))
-        sale_price = float(r["sale_price"] or 0)
-        cp = float(c["cost_purchase"])
-        cs = float(c["cost_selling"])
-        # 三套口径（与编辑页 footer 对齐）：
-        #   采购毛利 = 售价 − 采购成本；销售毛利 = 售价 − 销售小计；利润 = 销售小计 − 采购成本
-        margin_purchase_amt = round(sale_price - cp, 2)
-        margin_selling_amt = round(sale_price - cs, 2)
-        profit = round(cs - cp, 2)
-        enriched.append({
-            **dict(r),
-            "cost_purchase": cp,
-            "cost_selling": cs,
-            "margin_purchase": c["margin_purchase"],
-            "margin_selling": c.get("margin_selling"),
-            "margin_purchase_amt": margin_purchase_amt,
-            "margin_selling_amt": margin_selling_amt,
-            "margin_selling_pct": (
-                round((sale_price - cs) / sale_price, 4) if sale_price > 0 else None
-            ),
-            "profit": profit,
-            "item_count": len(c["lines"]),
-            "lines": _build_ic_card_lines(db, c["lines"]),
-        })
-    return render_template(
-        "recipe_cost/ic_recipes.html",
-        ic_recipes=enriched,
-        view_cost=True,
-    )
+    return _recipe_cards("ic_recipe", "ic_recipes")
+
+
+def _draft_editor_template(kind):
+    if g.user["is_admin"] and request.args.get("historical") == "1":
+        return f"recipe_cost/{kind}_edit.html"
+    return "recipe_cost/rd_draft_edit.html"
 
 
 @bp.route("/recipe-cost/ic-recipes/new", methods=["GET", "POST"])
-@require_platform_admin
+@require_permission("recipe.rd.edit")
 def ic_recipe_new():
     if request.method == "POST":
         return _save_ic_recipe(None)
     return render_template(
-        "recipe_cost/ic_recipe_edit.html",
+        _draft_editor_template("ic_recipe"),
+        recipe_type="ic_recipe", view_cost=_view_recipe_cost(),
         recipe=None,
         bom_rows=[],
         items=_load_items_for_bom(),
@@ -375,7 +304,7 @@ def ic_recipe_new():
 
 
 @bp.route("/recipe-cost/ic-recipes/<int:ic_recipe_id>/edit", methods=["GET", "POST"])
-@require_platform_admin
+@require_permission("recipe.rd.edit")
 def ic_recipe_edit(ic_recipe_id: int):
     if request.method == "POST":
         return _save_ic_recipe(ic_recipe_id)
@@ -396,7 +325,8 @@ def ic_recipe_edit(ic_recipe_id: int):
         (ic_recipe_id,),
     ).fetchall()
     return render_template(
-        "recipe_cost/ic_recipe_edit.html",
+        _draft_editor_template("ic_recipe"),
+        recipe_type="ic_recipe", view_cost=_view_recipe_cost(),
         recipe=recipe,
         edit_token=_edit_token(db, "ic_recipe", ic_recipe_id),
         bom_rows=bom_rows,
@@ -427,7 +357,7 @@ def ic_recipe_delete(ic_recipe_id: int):
     "/recipe-cost/ic-recipes/<int:ic_recipe_id>/bom/<int:bom_id>/delete",
     methods=["POST"],
 )
-@require_platform_admin
+@require_permission("recipe.rd.edit")
 def ic_recipe_bom_row_delete(ic_recipe_id: int, bom_id: int):
     """删除冰激凌配方中的一行原料（行内按钮，点击即落库）。
 
@@ -438,6 +368,8 @@ def ic_recipe_bom_row_delete(ic_recipe_id: int, bom_id: int):
     """
     db = get_warehouse_db()
     db.execute("BEGIN IMMEDIATE")
+    if not g.user["is_admin"]:
+        _check_edit_token(db, "ic_recipe", ic_recipe_id)
     row = db.execute(
         """SELECT ri.id, ri.item_id, i.name AS item_name
            FROM ic_recipe_items ri LEFT JOIN items i ON i.id = ri.item_id
@@ -478,7 +410,7 @@ def _save_ic_recipe(ic_recipe_id: int | None):
     name = request.form.get("name", "").strip()
     note = request.form.get("note", "").strip()
     output_unit = "g"  # hard-coded: 冰激凌配方 always grams
-    sale_price = float(request.form.get("sale_price", "0") or 0)
+    sale_price = float(request.form.get("sale_price", "0") or 0) if g.user["is_admin"] else 0
 
     if not name:
         flash("配方名称为必填", "error")
@@ -492,6 +424,8 @@ def _save_ic_recipe(ic_recipe_id: int | None):
     db.execute("BEGIN IMMEDIATE")
     if ic_recipe_id is not None:
         _check_edit_token(db, "ic_recipe", ic_recipe_id)
+        if not g.user["is_admin"]:
+            sale_price = db.execute("SELECT sale_price FROM ic_recipes WHERE id=?", (ic_recipe_id,)).fetchone()[0]
     created = False
     if ic_recipe_id is None:
         try:
@@ -574,6 +508,8 @@ def _save_ic_recipe(ic_recipe_id: int | None):
         return redirect(url_for("recipe_cost.ic_recipe_edit", ic_recipe_id=target_id))
 
     # 将调整后的原料销售单价持久化到品项表（items.selling_price）
+    if item_price_updates and not g.user["is_admin"]:
+        abort(403)
     if item_price_updates:
         _ts = now()
         for iid, sp in item_price_updates.items():
@@ -642,7 +578,10 @@ def _edit_token(db, recipe_type, recipe_id):
     from blueprints.publish_recipe_pure import draft_token, snapshot_recipe
 
     snapshot = snapshot_recipe(db, recipe_type, recipe_id)
-    return draft_token(snapshot) if snapshot else None
+    if snapshot is None:
+        return None
+    # The same warehouse-local recipe ID and BOM may exist in another RD warehouse.
+    return draft_token({**snapshot, "head": {**snapshot["head"], "source": g.warehouse["code"]}})
 
 
 def _check_edit_token(db, recipe_type, recipe_id):
@@ -679,39 +618,7 @@ def _upsert_recipe_draft(recipe_type: str, recipe_id: int, user_id: int | None):
 @bp.route("/recipe-cost/recipes", methods=["GET"])
 @require_login
 def recipes_list():
-    db = get_warehouse_db()
-    from blueprints.recipe_cost_pure import recipe_cost
-    rows = db.execute(
-        "SELECT id, name, output_unit, output_qty, sale_price, created_at "
-        "FROM recipes ORDER BY id DESC"
-    ).fetchall()
-    if not _view_recipe_cost():
-        return _limited_recipe_list(db, "recipe", rows)
-    enriched = []
-    for r in rows:
-        c = recipe_cost(db, int(r["id"]))
-        sale_price = float(r["sale_price"] or 0)
-        cp = float(c["cost_purchase"])
-        cs = float(c["cost_selling"])
-        margin_purchase_amt = round(sale_price - cp, 2)
-        margin_selling_amt = round(sale_price - cs, 2)
-        profit = round(cs - cp, 2)
-        enriched.append({
-            **dict(r),
-            "cost_purchase": cp,
-            "cost_selling": cs,
-            "margin_purchase": c["margin_purchase"],
-            "margin_selling": c.get("margin_selling"),
-            "margin_purchase_amt": margin_purchase_amt,
-            "margin_selling_amt": margin_selling_amt,
-            "margin_selling_pct": (
-                round((sale_price - cs) / sale_price, 4) if sale_price > 0 else None
-            ),
-            "profit": profit,
-            "item_count": len(c["lines"]),
-            "lines": _build_recipe_card_lines(db, c["lines"]),
-        })
-    return render_template("recipe_cost/recipes.html", recipes=enriched, view_cost=True)
+    return _recipe_cards("recipe", "recipes")
 
 
 def _load_ic_recipes_for_picker() -> list:
@@ -732,22 +639,28 @@ def _load_ic_recipes_for_picker() -> list:
     return enriched
 
 
+def _draft_reference_choices():
+    return get_warehouse_db().execute("SELECT id, name FROM ic_recipes ORDER BY name").fetchall()
+
+
 @bp.route("/recipe-cost/recipes/new", methods=["GET", "POST"])
-@require_platform_admin
+@require_permission("recipe.rd.edit")
 def recipe_new():
     if request.method == "POST":
         return _save_recipe(None)
     return render_template(
-        "recipe_cost/recipe_edit.html",
+        _draft_editor_template("recipe"),
+        recipe_type="recipe", view_cost=_view_recipe_cost(),
         recipe=None,
         bom_rows=[],
         items=_load_items_for_bom(),
-        ic_recipes=_load_ic_recipes_for_picker(),
+        ic_recipes=_load_ic_recipes_for_picker() if request.args.get("historical") == "1" and g.user["is_admin"]
+        else _draft_reference_choices(),
     )
 
 
 @bp.route("/recipe-cost/recipes/<int:recipe_id>/edit", methods=["GET", "POST"])
-@require_platform_admin
+@require_permission("recipe.rd.edit")
 def recipe_edit(recipe_id: int):
     if request.method == "POST":
         return _save_recipe(recipe_id)
@@ -769,12 +682,14 @@ def recipe_edit(recipe_id: int):
         (recipe_id,),
     ).fetchall()
     return render_template(
-        "recipe_cost/recipe_edit.html",
+        _draft_editor_template("recipe"),
+        recipe_type="recipe", view_cost=_view_recipe_cost(),
         recipe=recipe,
         edit_token=_edit_token(db, "recipe", recipe_id),
         bom_rows=bom_rows,
         items=_load_items_for_bom(),
-        ic_recipes=_load_ic_recipes_for_picker(),
+        ic_recipes=_load_ic_recipes_for_picker() if request.args.get("historical") == "1" and g.user["is_admin"]
+        else _draft_reference_choices(),
     )
 
 
@@ -793,7 +708,7 @@ def recipe_delete(recipe_id: int):
     "/recipe-cost/recipes/<int:recipe_id>/bom/<int:bom_id>/delete",
     methods=["POST"],
 )
-@require_platform_admin
+@require_permission("recipe.rd.edit")
 def recipe_bom_row_delete(recipe_id: int, bom_id: int):
     """删除出品配方中的一行原料（行内按钮，点击即落库）。
 
@@ -804,6 +719,8 @@ def recipe_bom_row_delete(recipe_id: int, bom_id: int):
     """
     db = get_warehouse_db()
     db.execute("BEGIN IMMEDIATE")
+    if not g.user["is_admin"]:
+        _check_edit_token(db, "recipe", recipe_id)
     row = db.execute(
         """SELECT ri.id, ri.source_type, ri.item_id, ri.ic_recipe_id,
                   i.name AS item_name, ic.name AS ic_recipe_name
@@ -844,7 +761,7 @@ def _save_recipe(recipe_id):
     name = request.form.get("name", "").strip()
     note = request.form.get("note", "").strip()
     output_unit = "g"  # RD world: output always grams
-    sale_price = float(request.form.get("sale_price", "0") or 0)
+    sale_price = float(request.form.get("sale_price", "0") or 0) if g.user["is_admin"] else 0
 
     if not name:
         flash("配方名称为必填", "error")
@@ -858,6 +775,8 @@ def _save_recipe(recipe_id):
     db.execute("BEGIN IMMEDIATE")
     if recipe_id is not None:
         _check_edit_token(db, "recipe", recipe_id)
+        if not g.user["is_admin"]:
+            sale_price = db.execute("SELECT sale_price FROM recipes WHERE id=?", (recipe_id,)).fetchone()[0]
     created = False
     if recipe_id is None:
         try:
@@ -1061,7 +980,7 @@ def api_cost(kind: str, rid: int):
         if version_id is None:
             return {"error": "invalid_version_id"}, 400
         version = _source_version(get_master_db(), kind, rid, version_id)
-        snapshot = json.loads(version["snapshot_json"])
+        snapshot = _versioned_cost_snapshot(version)
         if "cost_freeze" not in snapshot:
             return {"error": "version_not_frozen"}, 409
     else:
@@ -1091,214 +1010,98 @@ def api_cost(kind: str, rid: int):
 # CSV export
 # ---------------------------------------------------------------------------
 
+def _export_recipe_list(kind, table):
+    db = get_warehouse_db()
+    db.execute("BEGIN")
+    rows = db.execute(f"SELECT id FROM {table} ORDER BY id").fetchall()
+    fields = (
+        "id", "name", "output_qty", "output_unit", "sale_price", "cost_purchase",
+        "cost_selling", "profit", "item_count", "created_at", "updated_at",
+        "version_id", "version", "price_at", "cost_mode", "completeness",
+    )
+    out = []
+    for row in rows:
+        card = _cost_card(db, kind, row, True)
+        out.append({
+            **{key: card.get(key) for key in fields},
+            **{f"{key}_pct": round(card[key] * 100, 2) if card[key] is not None else None
+               for key in ("margin_purchase", "margin_selling")},
+            "missing": ", ".join(card["missing"]),
+        })
+    return _csv_response(out, f"{table}_{_stamp()}.csv")
+
+
 @bp.route("/recipe-cost/ic-recipes/export.csv", methods=["GET"])
 @require_permission("report.cost.view")
 def ic_recipes_export_csv():
-    """Flat list of every ic_recipe with computed cost / margin columns."""
-    db = get_warehouse_db()
-    from blueprints.recipe_cost_pure import ic_recipe_cost
-    rows = db.execute(
-        "SELECT id, name, output_unit, output_qty, sale_price, "
-        "       created_at, updated_at "
-        "FROM ic_recipes ORDER BY id"
-    ).fetchall()
-    out = []
-    for r in rows:
-        c = ic_recipe_cost(db, int(r["id"]))
-        cp = float(c["cost_purchase"])
-        cs = float(c["cost_selling"])
-        sp = float(r["sale_price"] or 0)
-        out.append({
-            "id": r["id"],
-            "name": r["name"],
-            "output_qty": float(r["output_qty"] or 0),
-            "output_unit": r["output_unit"],
-            "sale_price": sp,
-            "cost_purchase": cp,
-            "cost_selling": cs,
-            "margin_purchase_pct": (
-                round((sp - cp) / sp * 100, 2) if sp > 0 else None
-            ),
-            "margin_selling_pct": (
-                round((cs - cp) / cs * 100, 2) if cs > 0 else None
-            ),
-            "profit": round(cs - cp, 2),
-            "item_count": len(c["lines"]),
-            "created_at": r["created_at"],
-            "updated_at": r["updated_at"],
-        })
-    return _csv_response(out, f"ic_recipes_{_stamp()}.csv")
+    return _export_recipe_list("ic_recipe", "ic_recipes")
 
 
 @bp.route("/recipe-cost/recipes/export.csv", methods=["GET"])
 @require_permission("report.cost.view")
 def recipes_export_csv():
-    """Flat list of every serving recipe (出品配方) with computed columns."""
-    db = get_warehouse_db()
-    from blueprints.recipe_cost_pure import recipe_cost
-    rows = db.execute(
-        "SELECT id, name, output_unit, output_qty, sale_price, "
-        "       created_at, updated_at "
-        "FROM recipes ORDER BY id"
-    ).fetchall()
+    return _export_recipe_list("recipe", "recipes")
+
+
+def _bom_export(kind, rid, list_endpoint):
+    from blueprints.recipe_cost_pure import traced_recipe_cost
+
+    if "version_id" in request.args:
+        version_id = request.args.get("version_id", type=int)
+        if version_id is None:
+            abort(400)
+        version = _source_version(get_master_db(), kind, rid, version_id)
+        snapshot = _versioned_cost_snapshot(version)
+        if "cost_freeze" not in snapshot:
+            abort(409)
+    else:
+        db = get_warehouse_db()
+        db.execute("BEGIN")
+        snapshot = _cost_snapshot(db, kind, rid, approved=request.args.get("live") != "1")
+    if snapshot is None:
+        flash("配方不存在")
+        return redirect(url_for(list_endpoint))
+    cost = traced_recipe_cost(snapshot)
+    name = snapshot["head"]["name"]
+    metadata = {
+        "recipe_id": rid, "recipe_name": name,
+        **{key: cost[key] for key in (
+            "version_id", "version", "price_at", "cost_mode", "completeness",
+            "usable_yield_g", "batch_cost_purchase", "batch_cost_supply",
+            "unit_cost_per_kg_purchase", "unit_cost_per_kg_supply",
+        )},
+        "missing": ", ".join(cost["missing"]),
+    }
     out = []
-    for r in rows:
-        c = recipe_cost(db, int(r["id"]))
-        cp = float(c["cost_purchase"])
-        cs = float(c["cost_selling"])
-        sp = float(r["sale_price"] or 0)
+    for number, line in enumerate(cost["lines"], 1):
         out.append({
-            "id": r["id"],
-            "name": r["name"],
-            "output_qty": float(r["output_qty"] or 0),
-            "output_unit": r["output_unit"],
-            "sale_price": sp,
-            "cost_purchase": cp,
-            "cost_selling": cs,
-            "margin_purchase_pct": (
-                round((sp - cp) / sp * 100, 2) if sp > 0 else None
-            ),
-            "margin_selling_pct": (
-                round((cs - cp) / cs * 100, 2) if cs > 0 else None
-            ),
-            "profit": round(cs - cp, 2),
-            "item_count": len(c["lines"]),
-            "created_at": r["created_at"],
-            "updated_at": r["updated_at"],
+            **metadata, "line_no": number,
+            "source_type": line.get("source_type", "item"),
+            "category": line["category_name"], "item_id": line["item_id"],
+            "item_name": line["item_name"], "ic_recipe_id": line.get("ic_recipe_id"),
+            "ingredient": line.get("ic_recipe_name") or line["item_name"],
+            "qty_per_unit": line["qty_per_unit"], "unit": "克",
+            **{key: line.get(key) for key in (
+                "qty_stock_units", "unit_cost", "selling_price", "cost_purchase", "cost_selling",
+                "known_subtotal_purchase", "known_subtotal_supply",
+            )},
+            "line_missing": ", ".join(line["missing"]),
         })
-    return _csv_response(out, f"recipes_{_stamp()}.csv")
+    # Even an empty BOM carries the version and incomplete-cost evidence.
+    safe_name = "".join(c if c.isalnum() or c in "-_" else "_" for c in name)
+    return _csv_response(out or [metadata], f"{kind}_{rid}_{safe_name}_{_stamp()}.csv")
 
 
 @bp.route("/recipe-cost/ic-recipes/<int:ic_recipe_id>/export.csv", methods=["GET"])
 @require_permission("report.cost.view")
-def ic_recipe_bom_export_csv(ic_recipe_id: int):
-    """BOM rows (one per ingredient line) for a single ic_recipe."""
-    db = get_warehouse_db()
-    recipe = db.execute(
-        "SELECT id, name, output_unit, output_qty, sale_price "
-        "FROM ic_recipes WHERE id=?", (ic_recipe_id,),
-    ).fetchone()
-    if recipe is None:
-        flash("冰激凌配方不存在")
-        return redirect(url_for("recipe_cost.ic_recipes_list"))
-    rows = db.execute(
-        """SELECT ri.item_id, ri.qty_per_unit,
-                  i.name AS item_name, c.name AS category_name,
-                  i.unit, i.gram_per_unit, i.unit_cost, i.selling_price
-           FROM ic_recipe_items ri
-           JOIN items i ON i.id = ri.item_id
-           JOIN categories c ON c.id = i.category_id
-           WHERE ri.ic_recipe_id = ?
-           ORDER BY ri.id""",
-        (ic_recipe_id,),
-    ).fetchall()
-    out = []
-    for r in rows:
-        gpu = float(r["gram_per_unit"] or 0)
-        unit_label = "克" if gpu > 0 else (r["unit"] or "")
-        qty = float(r["qty_per_unit"])
-        if gpu > 0:
-            qty_stock = round(qty / gpu, 4)
-        else:
-            qty_stock = qty
-        unit_cost = float(r["unit_cost"] or 0)
-        selling = float(r["selling_price"] or 0)
-        out.append({
-            "recipe_id": recipe["id"],
-            "recipe_name": recipe["name"],
-            "line_no": len(out) + 1,
-            "category": r["category_name"],
-            "item_id": r["item_id"],
-            "item_name": r["item_name"],
-            "qty_per_unit": qty,
-            "unit": unit_label,
-            "qty_stock_units": qty_stock,
-            "unit_cost": unit_cost,
-            "selling_price": selling,
-            "cost_purchase": round(qty_stock * unit_cost, 4),
-            "cost_selling": round(qty_stock * selling, 4),
-        })
-    safe_name = "".join(c if c.isalnum() or c in "-_" else "_" for c in recipe["name"])
-    return _csv_response(out, f"ic_recipe_{recipe['id']}_{safe_name}_{_stamp()}.csv")
+def ic_recipe_bom_export_csv(ic_recipe_id):
+    return _bom_export("ic_recipe", ic_recipe_id, "recipe_cost.ic_recipes_list")
 
 
 @bp.route("/recipe-cost/recipes/<int:recipe_id>/export.csv", methods=["GET"])
 @require_permission("report.cost.view")
-def recipe_bom_export_csv(recipe_id: int):
-    """BOM rows for a single recipe (出品配方), polymorphic (item or ic_recipe)."""
-    db = get_warehouse_db()
-    recipe = db.execute(
-        "SELECT id, name, output_unit, output_qty, sale_price "
-        "FROM recipes WHERE id=?", (recipe_id,),
-    ).fetchone()
-    if recipe is None:
-        flash("出品配方不存在")
-        return redirect(url_for("recipe_cost.recipes_list"))
-    rows = db.execute(
-        """SELECT ri.id AS line_id, ri.source_type, ri.qty_per_unit,
-                  ri.item_id, ri.ic_recipe_id,
-                  i.name AS item_name, i.unit AS item_unit,
-                  i.gram_per_unit, i.unit_cost, i.selling_price,
-                  c.name AS category_name,
-                  ic.name AS ic_recipe_name, ic.output_qty AS ic_output_qty
-           FROM recipe_items ri
-           LEFT JOIN items i ON i.id = ri.item_id
-           LEFT JOIN categories c ON c.id = i.category_id
-           LEFT JOIN ic_recipes ic ON ic.id = ri.ic_recipe_id
-           WHERE ri.recipe_id = ?
-           ORDER BY ri.id""",
-        (recipe_id,),
-    ).fetchall()
-    out = []
-    for r in rows:
-        qty = float(r["qty_per_unit"])
-        if r["source_type"] == "item":
-            gpu = float(r["gram_per_unit"] or 0)
-            unit_label = "克" if gpu > 0 else (r["item_unit"] or "")
-            qty_stock = round(qty / gpu, 4) if gpu > 0 else qty
-            unit_cost = float(r["unit_cost"] or 0)
-            selling = float(r["selling_price"] or 0)
-            out.append({
-                "recipe_id": recipe["id"],
-                "recipe_name": recipe["name"],
-                "line_no": len(out) + 1,
-                "source_type": "item",
-                "ingredient": f"{r['category_name']} / {r['item_name']}",
-                "qty_per_unit": qty,
-                "unit": unit_label,
-                "qty_stock_units": qty_stock,
-                "unit_cost": unit_cost,
-                "selling_price": selling,
-                "cost_purchase": round(qty_stock * unit_cost, 4),
-                "cost_selling": round(qty_stock * selling, 4),
-            })
-        elif r["source_type"] == "ic_recipe":
-            # D1：ic_recipe 行 qty 语义 = 克。qty_stock_units 即克数本身；
-            # 成本 = 每克成本 × 克数（与 recipe_cost_pure 口径一致）。
-            from blueprints.recipe_cost_pure import ic_recipe_cost
-            ic_cost = ic_recipe_cost(db, int(r["ic_recipe_id"]))
-            ic_grams = float(r["ic_output_qty"] or 0)
-            if ic_cost and ic_grams > 0:
-                per_unit_cp = float(ic_cost["cost_purchase"]) / ic_grams
-                per_unit_cs = float(ic_cost["cost_selling"]) / ic_grams
-            else:
-                per_unit_cp = per_unit_cs = 0.0
-            out.append({
-                "recipe_id": recipe["id"],
-                "recipe_name": recipe["name"],
-                "line_no": len(out) + 1,
-                "source_type": "ic_recipe",
-                "ingredient": r["ic_recipe_name"],
-                "qty_per_unit": qty,
-                "unit": "克",
-                "qty_stock_units": round(qty, 4),
-                "unit_cost": round(per_unit_cp, 4),
-                "selling_price": round(per_unit_cs, 4),
-                "cost_purchase": round(per_unit_cp * qty, 4),
-                "cost_selling": round(per_unit_cs * qty, 4),
-            })
-    safe_name = "".join(c if c.isalnum() or c in "-_" else "_" for c in recipe["name"])
-    return _csv_response(out, f"recipe_{recipe['id']}_{safe_name}_{_stamp()}.csv")
+def recipe_bom_export_csv(recipe_id):
+    return _bom_export("recipe", recipe_id, "recipe_cost.recipes_list")
 
 
 # ---------------------------------------------------------------------------
@@ -1329,15 +1132,45 @@ def _resolve_target_item_id(target_conn, line: dict) -> int:
     return int(row["id"])
 
 
-def _ensure_ic_recipe_in_target(tc, ic_snap: dict) -> int:
+def _ensure_store_bom_item(conn, line, prices_by_item):
+    from blueprints.publish_recipe_pure import apply_item_to_warehouse
+
+    apply_item_to_warehouse(conn, {
+        "sku": line["sku"], "name": line["item_name"], "category_name": line["category_name"],
+        "unit": line["item_unit"], "gram_per_unit": line["gram_per_unit"],
+        "aux_unit": None, "aux_rate": 0, "safety_stock": 0,
+        "canonical_id": line.get("canonical_id"),
+    }, action="keep", configured_prices=prices_by_item.get(line.get("canonical_id"), {}))
+    return _resolve_target_item_id(conn, line)
+
+
+def _configured_store_prices(master, snapshot):
+    from blueprints.publish_recipe_pure import PRICE_FIELDS
+    from config import CANONICAL_POLICY
+
+    if CANONICAL_POLICY["q6_price_ownership"] != "canonical_managed":
+        return {}
+    ids = {
+        line["canonical_id"]
+        for component in [snapshot, *snapshot.get("referenced_ic_snapshots", {}).values()]
+        for line in component["lines"] if line.get("canonical_id") is not None
+    }
+    return {
+        item_id: {field: row[field] for field in PRICE_FIELDS if row[field] is not None}
+        for item_id in ids
+        if (row := master.execute(
+            "SELECT unit_cost, selling_price FROM canonical_items WHERE id=?", (item_id,),
+        ).fetchone()) is not None
+    }
+
+
+def _ensure_ic_recipe_in_target(tc, ic_snap: dict, prices_by_item) -> int:
     """D2：确保目标仓存在被引用的冰激凌配方，返回目标仓 ic_recipe id。
 
     匹配键 = name（ic_recipes.name UNIQUE）。已存在 → 复用（门店价格/
     BOM 自治，不覆盖）；不存在 → 用快照递归重建（先 ensure items，
     再插 ic_recipe + BOM 行）。
     """
-    from blueprints.publish_recipe_pure import apply_item_to_warehouse
-
     head = ic_snap["head"]
     name = head["name"]
     row = tc.execute(
@@ -1350,21 +1183,7 @@ def _ensure_ic_recipe_in_target(tc, ic_snap: dict) -> int:
     # 1. 确保 BOM 品项存在（与出品配方发布同一套身份键规则）。
     sku_to_id: dict[str, int] = {}
     for ln in ic_snap["lines"]:
-        snap_item = {
-            "sku": ln["sku"],
-            "name": ln["item_name"],
-            "category_name": ln["category_name"],
-            "unit": ln["item_unit"],
-            "gram_per_unit": ln["gram_per_unit"],
-            "unit_cost": ln["unit_cost"] or 0,
-            "selling_price": ln["selling_price"] or 0,
-            "aux_unit": None,
-            "aux_rate": 0,
-            "safety_stock": 0,
-            "canonical_id": ln.get("canonical_id"),
-        }
-        apply_item_to_warehouse(tc, snap_item, action="keep")
-        sku_to_id[ln["sku"]] = _resolve_target_item_id(tc, ln)
+        sku_to_id[ln["sku"]] = _ensure_store_bom_item(tc, ln, prices_by_item)
 
     # 2. 建 ic_recipe 头 + BOM 行。
     tc.execute(
@@ -1406,12 +1225,11 @@ def _apply_recipe_snapshot_to_warehouse(master_conn, target_code: str, snapshot:
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA foreign_keys = ON")
         conn.execute("BEGIN IMMEDIATE")
-        _write_store_recipe(conn, snapshot)
+        _write_store_recipe(conn, snapshot, prices_by_item=_configured_store_prices(master_conn, snapshot))
 
 
-def _write_store_recipe(conn, snapshot, *, restore=None, current=None):
+def _write_store_recipe(conn, snapshot, *, restore=None, current=None, prices_by_item=None):
     from blueprints.publish_recipe_pure import (
-        apply_item_to_warehouse,
         store_recipe_digest,
         store_recipe_state,
     )
@@ -1454,23 +1272,7 @@ def _write_store_recipe(conn, snapshot, *, restore=None, current=None):
     for ln in lines:
         if recipe_type == "recipe" and ln.get("source_type") == "ic_recipe":
             continue
-        snap_item = {
-            "sku": ln["sku"],
-            "name": ln["item_name"],
-            "category_name": ln["category_name"],
-            "unit": ln["item_unit"],
-            "gram_per_unit": ln["gram_per_unit"],
-            "unit_cost": ln["unit_cost"] or 0,
-            "selling_price": ln["selling_price"] or 0,
-            "aux_unit": None,
-            "aux_rate": 0,
-            "safety_stock": 0,
-            # P0-4：把主数据身份带过去，目标仓按 canonical_id 优先匹配，
-            # 避免同物因 sku 不同而在门店重复建行（通道身份键统一）。
-            "canonical_id": ln.get("canonical_id"),
-        }
-        apply_item_to_warehouse(conn, snap_item, action="keep")
-        sku_to_new_id[ln["sku"]] = _resolve_target_item_id(conn, ln)
+        sku_to_new_id[ln["sku"]] = _ensure_store_bom_item(conn, ln, prices_by_item or {})
 
     fields = (
         head["name"], head["note"] or "", head["output_unit"] or "g",
@@ -1526,7 +1328,7 @@ def _write_store_recipe(conn, snapshot, *, restore=None, current=None):
                         )
                     target_ic_id = int(by_name["id"])
                 else:
-                    target_ic_id = _ensure_ic_recipe_in_target(conn, ref_snap)
+                    target_ic_id = _ensure_ic_recipe_in_target(conn, ref_snap, prices_by_item or {})
                 conn.execute(
                     f"""INSERT INTO {bom_table} ({bom_id_col}, source_type,
                        item_id, ic_recipe_id, qty_per_unit)
@@ -1638,7 +1440,7 @@ def _history_url(recipe_type, recipe_id):
 
 
 @bp.route("/recipe-cost/<recipe_type>/<int:recipe_id>/draft", methods=["POST"])
-@require_platform_admin
+@require_permission("recipe.rd.edit")
 def recipe_capture_draft(recipe_type, recipe_id):
     """Capture a preexisting RD recipe whose history has no draft."""
     from blueprints.publish_recipe_pure import RECIPE_TYPES, list_versions, snapshot_recipe
@@ -1657,37 +1459,57 @@ def recipe_capture_draft(recipe_type, recipe_id):
     return redirect(_history_url(recipe_type, recipe_id))
 
 
-@bp.route("/recipe-cost/<recipe_type>/<int:recipe_id>/versions/<int:version_id>/approve", methods=["POST"])
-@require_platform_admin
-def recipe_approve(recipe_type, recipe_id, version_id):
-    from blueprints.publish_recipe_pure import approve_version, snapshot_recipe
+@bp.route("/recipe-cost/<recipe_type>/<int:recipe_id>/versions/<int:version_id>/submit", methods=["POST"])
+@require_permission("recipe.rd.edit")
+def recipe_submit(recipe_type, recipe_id, version_id):
+    from blueprints.publish_recipe_pure import submit_version
 
-    master = get_master_db()
-    _source_version(master, recipe_type, recipe_id, version_id)
     try:
         usable = request.form.get("usable_yield_g", "").strip()
         yield_g = float(usable) if usable else None
         if yield_g is not None and (not math.isfinite(yield_g) or yield_g < 0):
-            return {"error": "可用出成必须是非负克数"}, 400
+            raise ValueError
     except ValueError:
         return {"error": "可用出成必须是非负克数"}, 400
+    return _transition_draft(
+        recipe_type, recipe_id, version_id, submit_version, "recipe_submit", "草稿已提交",
+        usable_yield_g=yield_g,
+    )
+
+
+@bp.route("/recipe-cost/<recipe_type>/<int:recipe_id>/versions/<int:version_id>/approve", methods=["POST"])
+@require_permission("recipe.rd.approve")
+def recipe_approve(recipe_type, recipe_id, version_id):
+    from blueprints.publish_recipe_pure import approve_version
+
+    return _transition_draft(
+        recipe_type, recipe_id, version_id, approve_version, "recipe_approve", "已批准并冻结成本",
+    )
+
+
+def _transition_draft(recipe_type, recipe_id, version_id, transition, action, message, **kwargs):
+    from blueprints.publish_recipe_pure import snapshot_recipe
+
+    master = get_master_db()
+    _source_version(master, recipe_type, recipe_id, version_id)
     rd = get_warehouse_db()
     rd.execute("BEGIN IMMEDIATE")
     snapshot = snapshot_recipe(rd, recipe_type, recipe_id)
     if snapshot is None:
         abort(404)
     try:
-        approve_version(
+        frozen = transition(
             master, version_id, expected_token=request.form.get("draft_token", ""),
-            snapshot=snapshot, user_id=g.user["id"], usable_yield_g=yield_g,
+            snapshot=snapshot, user_id=g.user["id"], **kwargs,
         )
         master.commit()
     except ValueError as exc:
         master.rollback()
         return {"error": str(exc)}, 409
     rd.commit()
-    audit("recipe_cost.recipe_approve", recipe_type, recipe_id, {"version_id": version_id})
-    flash("已批准并冻结成本")
+    details = dict(frozen["cost_freeze"]) if frozen else {"version_id": version_id}
+    audit(f"recipe_cost.{action}", recipe_type, recipe_id, details)
+    flash(message)
     return redirect(_history_url(recipe_type, recipe_id))
 
 
@@ -1708,18 +1530,25 @@ def _preview_bom(snapshot):
 
 
 @bp.route("/recipe-cost/<recipe_type>/<int:recipe_id>/versions/<int:version_id>/preview", methods=["GET"])
-@require_platform_admin
+@require_permission("recipe.rd.edit")
 def recipe_publish_preview(recipe_type, recipe_id, version_id):
-    from blueprints.publish_recipe_pure import get_version, validate_publish_targets
+    from blueprints.publish_recipe_pure import (
+        get_version,
+        independently_approved,
+        validate_publish_targets,
+    )
 
     master = get_master_db()
     version = _source_version(master, recipe_type, recipe_id, version_id)
-    if version["status"] != "approved":
-        return {"error": "只有已批准的版本可发布"}, 409
+    if version["status"] not in ("draft", "approved"):
+        return {"error": "该版本不可预览发布"}, 409
     try:
         codes = validate_publish_targets(master, request.args.getlist("warehouse_codes"))
     except ValueError as exc:
         return {"error": str(exc)}, 400
+    allowed = {warehouse["code"] for warehouse in _list_storefront_warehouses()}
+    if not set(codes) <= allowed:
+        abort(403)
     snapshot = json.loads(version["snapshot_json"])
     targets = []
     for code in codes:
@@ -1735,7 +1564,9 @@ def recipe_publish_preview(recipe_type, recipe_id, version_id):
     return render_template(
         "recipe_cost/publish_preview.html", recipe_type=recipe_type, recipe_id=recipe_id,
         version=version, name=snapshot["head"]["name"], line_count=len(snapshot["lines"]),
-        targets=targets,
+        targets=targets, view_cost=_view_recipe_cost(),
+        can_publish=(g.user["is_admin"] and version["status"] == "approved"
+                     and independently_approved(snapshot, version)),
     )
 
 
@@ -2011,10 +1842,11 @@ def recipe_versions_history(recipe_type: str, recipe_id: int):
     from contextlib import closing
 
     from blueprints.publish_recipe_pure import (
-        draft_token,
         get_event_warehouses,
+        independently_approved,
         list_publish_events_for_recipe,
         list_versions,
+        workflow_token,
     )
     from config import MASTER_DB
 
@@ -2034,6 +1866,8 @@ def recipe_versions_history(recipe_type: str, recipe_id: int):
             else "recipe_cost.recipes_list"
         ))
 
+    can_edit = g.warehouse["warehouse_type"] == "rd" and has_permission("recipe.rd.edit")
+    can_approve = g.warehouse["warehouse_type"] == "rd" and has_permission("recipe.rd.approve")
     with closing(_sq.connect(MASTER_DB)) as master_conn:
         master_conn.row_factory = _sq.Row
         versions = list_versions(master_conn, recipe_type, recipe_id, g.warehouse["code"])
@@ -2043,8 +1877,19 @@ def recipe_versions_history(recipe_type: str, recipe_id: int):
         for version in versions:
             snapshot = json.loads(version.pop("snapshot_json"))
             version["frozen"] = "cost_freeze" in snapshot
-            if version["status"] == "draft" and g.user["is_admin"]:
-                version["draft_token"] = draft_token(snapshot)
+            version["submitted"] = snapshot.get("submission")
+            version["independently_approved"] = independently_approved(snapshot, version)
+            version["approval"] = snapshot.get("cost_freeze", {})
+            version["lines"] = [
+                {"name": line.get("ic_recipe_name") or line["item_name"], "qty": line["qty_per_unit"]}
+                for line in snapshot.get("lines", [])
+            ]
+            version["can_approve"] = (
+                can_approve and version["submitted"]
+                and g.user["id"] not in snapshot.get("editor_ids", [version["created_by"]])
+            )
+            if version["status"] == "draft" and "head" in snapshot and (can_edit or can_approve):
+                version["draft_token"] = workflow_token(version, snapshot)
 
         # Attach per-event warehouse rows.
         for ev in events:
@@ -2057,21 +1902,25 @@ def recipe_versions_history(recipe_type: str, recipe_id: int):
         recipe=head,
         versions=versions,
         events=events,
-        available_warehouses=_list_storefront_warehouses() if g.user["is_admin"] else [],
+        available_warehouses=_list_storefront_warehouses() if can_edit else [],
+        can_edit=can_edit, can_approve=can_approve,
         view_cost=_view_recipe_cost(),
     )
 
 
 def _list_storefront_warehouses() -> list[dict]:
-    """All storefront warehouses (excludes rd_*) — for the publish UI picker."""
-    import sqlite3 as _sq
-    from contextlib import closing
-
-    from config import MASTER_DB
-    with closing(_sq.connect(MASTER_DB)) as master_conn:
-        master_conn.row_factory = _sq.Row
-        rows = master_conn.execute(
-            "SELECT code, name FROM warehouses "
-            "WHERE warehouse_type = 'storefront' ORDER BY code"
-        ).fetchall()
-    return [dict(r) for r in rows]
+    """Limit preview to explicitly granted storefronts in the user's tenant."""
+    master = get_master_db()
+    if g.user["is_admin"]:
+        rows = master.execute(
+            "SELECT code, name FROM warehouses WHERE warehouse_type='storefront' ORDER BY code",
+        )
+    else:
+        rows = master.execute(
+            """SELECT w.code, w.name FROM warehouses w
+               JOIN warehouse_users wu ON wu.warehouse_id=w.id
+               WHERE w.warehouse_type='storefront' AND w.tenant_id=? AND wu.user_id=?
+               ORDER BY w.code""",
+            (g.tenant_id, g.user["id"]),
+        )
+    return [dict(row) for row in rows]

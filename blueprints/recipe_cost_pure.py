@@ -285,12 +285,12 @@ def overview_rows(conn, kind_filter: str = "all", *, calculate=None) -> list[dic
     def _row(kind: str, rid: int, name: str, output_qty, sale_price, c: dict) -> dict:
         cp = float(c["cost_purchase"]) if c["cost_purchase"] is not None else None
         cs = float(c["cost_selling"]) if c["cost_selling"] is not None else None
-        sp = float(sale_price or 0)
+        sp = float(c.get("sale_price", sale_price) or 0)
         return {
             "kind": kind,
             "id": rid,
             "name": name,
-            "output_qty": float(output_qty or 0),
+            "output_qty": float(c.get("output_qty", output_qty) or 0),
             "cost_purchase": cp,
             "cost_selling": cs,
             "sale_price": sp,
@@ -300,7 +300,8 @@ def overview_rows(conn, kind_filter: str = "all", *, calculate=None) -> list[dic
             "priced": sp > 0,
             **{key: value for key, value in c.items()
                if key.startswith(("known_subtotal_", "unit_cost_per_kg_"))
-               or key in ("missing", "frozen_at", "usable_yield_g")},
+               or key in ("missing", "frozen_at", "usable_yield_g", "version_id", "version",
+                          "price_at", "cost_mode", "completeness")},
         }
 
     if kind_filter in ("all", "ic_recipe"):
@@ -378,6 +379,8 @@ def traced_recipe_cost(snapshot: dict) -> dict:
     for line in snapshot["lines"]:
         issues = set()
         qty = _number(line["qty_per_unit"])
+        stock_qty = None
+        prices = {}
         partial = dict.fromkeys(known, Decimal(0))
         unknown = set()
         if line.get("source_type") == "ic_recipe":
@@ -392,7 +395,10 @@ def traced_recipe_cost(snapshot: dict) -> dict:
                 if sub_yield is None or sub_yield <= 0 or qty is None:
                     unknown.update(known)
                 else:
+                    stock_qty = qty
                     for side in known:
+                        batch = sub[f"batch_cost_{side}"]
+                        prices[price_fields[side]] = batch / sub_yield if batch is not None else None
                         partial[side] = sub[f"known_subtotal_{side}"] * qty / sub_yield
                         if sub[f"batch_cost_{side}"] is None:
                             unknown.add(side)
@@ -401,13 +407,20 @@ def traced_recipe_cost(snapshot: dict) -> dict:
             if conversion is None or conversion <= 0:
                 issues.add("missing_conversion")
                 unknown.update(known)
+            elif qty is not None:
+                stock_qty = qty / conversion
             if line.get("sku") is None:
                 issues.add("missing_item")
                 unknown.update(known)
             for side, field in price_fields.items():
                 price = _number(line.get(field))
+                price_state = line.get("price_state", {}).get(field)
+                if price == 0 and price_state != "configured_zero":
+                    price_state = "unknown"
+                    price = None
+                prices[field] = price
                 if price is None:
-                    issues.add(f"missing_{side}_price")
+                    issues.add(f"unknown_{side}_price" if price_state == "unknown" else f"missing_{side}_price")
                     unknown.add(side)
                 if side not in unknown and qty is not None:
                     partial[side] = qty * price / conversion
@@ -422,7 +435,11 @@ def traced_recipe_cost(snapshot: dict) -> dict:
             known[side] += partial[side]
         lines.append({
             **line,
+            **prices,
             "missing": sorted(issues),
+            "qty_stock_units": stock_qty,
+            "cost_purchase": None if "purchase" in unknown else partial["purchase"],
+            "cost_selling": None if "supply" in unknown else partial["supply"],
             **{f"known_subtotal_{side}": value for side, value in partial.items()},
         })
 
@@ -432,6 +449,12 @@ def traced_recipe_cost(snapshot: dict) -> dict:
         "lines": lines,
         "price_fields": price_fields,
         "frozen_at": snapshot.get("cost_freeze", {}).get("at"),
+        "price_at": snapshot.get("cost_freeze", {}).get("at") or snapshot.get("price_at"),
+        "cost_mode": "frozen" if snapshot.get("cost_freeze") else "live",
+        "completeness": "incomplete" if missing else "complete",
+        "version_id": snapshot.get("cost_version", {}).get("version_id"),
+        "version": snapshot.get("cost_version", {}).get("version"),
+        "output_qty": head.get("output_qty"),
     }
     for side, subtotal in known.items():
         batch_cost = None if side in incomplete else subtotal

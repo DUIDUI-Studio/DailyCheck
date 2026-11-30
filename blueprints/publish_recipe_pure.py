@@ -75,7 +75,7 @@ def snapshot_recipe(conn, recipe_type: str, recipe_id: int) -> dict:
         SELECT {select_cols},
                i.sku, i.name AS item_name, i.unit AS item_unit,
                i.gram_per_unit, i.unit_cost, i.selling_price,
-               i.canonical_id,
+               i.canonical_id, i.selling_price_updated_at, i.canonical_synced_json,
                i.category_id, c.name AS category_name
         FROM {bom_table} t
         LEFT JOIN items i ON i.id = t.item_id
@@ -98,16 +98,46 @@ def snapshot_recipe(conn, recipe_type: str, recipe_id: int) -> dict:
                 if sub is not None:
                     referenced[str(int(r["ic_recipe_id"]))] = sub
 
+    captured_lines = []
+    for line in lines:
+        captured = dict(line)
+        states = item_price_states(captured)
+        captured.pop("canonical_synced_json")
+        captured.pop("selling_price_updated_at")
+        captured["price_state"] = states
+        captured_lines.append(captured)
     return _serialise({
         "recipe_type": recipe_type,
         "recipe_id": recipe_id,
         "head": dict(head),
-        "lines": [dict(r) for r in lines],
+        "lines": captured_lines,
         # Only meaningful for polymorphic 'recipe' type; 'ic_recipe'
         # always uses source_type='item' implicitly.
         "has_polymorphic_lines": any("source_type" in r.keys() for r in lines),
         "referenced_ic_snapshots": referenced,
     })
+
+
+PRICE_FIELDS = ("unit_cost", "selling_price")
+
+
+def item_price_states(item):
+    try:
+        synced = json.loads(item.get("canonical_synced_json") or "{}")
+    except (TypeError, ValueError):
+        synced = {}
+    states = {}
+    for field in PRICE_FIELDS:
+        value = item.get(field)
+        if value is None or value == "":
+            states[field] = "pending"
+        elif value == 0:
+            from_canonical = isinstance(synced, dict) and synced.get(field) == 0
+            from_local = field == "selling_price" and bool(item.get("selling_price_updated_at"))
+            states[field] = "configured_zero" if from_local or from_canonical else "unknown"
+        else:
+            states[field] = "configured"
+    return states
 
 
 def list_unmanaged_bom_items(conn, recipe_type: str, recipe_id: int) -> list[dict]:
@@ -198,6 +228,10 @@ def upsert_draft_version(
     """Create or update the source warehouse's current draft."""
     _begin_write(master_conn)
     latest = _latest_version_row(master_conn, recipe_type, recipe_id, source_warehouse_code)
+    editors = {user_id}
+    if latest is not None and latest["status"] == "draft":
+        editors.update(json.loads(latest["snapshot_json"]).get("editor_ids", [latest["created_by"]]))
+    snapshot = {**snapshot, "editor_ids": sorted(editor for editor in editors if editor is not None)}
     snap_json = json.dumps(snapshot, ensure_ascii=False, sort_keys=True)
     if latest is not None and latest["status"] == "draft":
         master_conn.execute(
@@ -231,7 +265,7 @@ def draft_token(snapshot: dict) -> str:
     content = {
         "head": snapshot["head"],
         "lines": [
-            {k: v for k, v in line.items() if k not in ("unit_cost", "selling_price")}
+            {k: v for k, v in line.items() if k not in ("unit_cost", "selling_price", "price_state")}
             for line in snapshot["lines"]
         ],
         "references": {
@@ -247,22 +281,57 @@ def get_version(conn, version_id: int):
     return conn.execute("SELECT * FROM recipe_versions WHERE id = ?", (version_id,)).fetchone()
 
 
-def approve_version(
-    conn, version_id: int, *, expected_token: str, snapshot: dict,
-    user_id: int, usable_yield_g: float | None = None,
-) -> dict:
-    """Freeze an exact draft revision using a fresh copy of its price inputs."""
+def workflow_token(version, snapshot) -> str:
+    fields = (
+        version["id"], version["source_warehouse_code"], version["created_by"],
+        version["created_at"], draft_token(snapshot), snapshot.get("submission"),
+    )
+    return hashlib.sha256(json.dumps(fields, sort_keys=True).encode()).hexdigest()
+
+
+def _checked_draft(conn, version_id, expected_token, live):
     _begin_write(conn)
     version = get_version(conn, version_id)
     if version is None or version["status"] != "draft":
-        raise ValueError("只能批准当前草稿")
+        raise ValueError("只能操作当前草稿")
     original = json.loads(version["snapshot_json"])
-    if draft_token(original) != expected_token or draft_token(snapshot) != expected_token:
-        raise ValueError("草稿内容已变化，请重新保存并核对后批准")
+    if workflow_token(version, original) != expected_token or draft_token(original) != draft_token(live):
+        raise ValueError("草稿内容已变化，请重新保存并核对")
+    return version, original
+
+
+def submit_version(conn, version_id, *, expected_token, snapshot, user_id, usable_yield_g):
+    version, original = _checked_draft(conn, version_id, expected_token, snapshot)
+    if version["created_by"] is None:
+        raise ValueError("草稿缺少编辑凭据，请重新保存")
+    if original.get("submission"):
+        raise ValueError("草稿已提交")
+    original["submission"] = {"by": user_id, "at": now_str(), "usable_yield_g": usable_yield_g}
+    conn.execute(
+        "UPDATE recipe_versions SET snapshot_json=? WHERE id=?",
+        (json.dumps(original, ensure_ascii=False, sort_keys=True), version_id),
+    )
+
+
+def approve_version(conn, version_id, *, expected_token: str, snapshot: dict, user_id: int) -> dict:
+    """Freeze the submitted revision and sample current prices under the source lock."""
+    version, original = _checked_draft(conn, version_id, expected_token, snapshot)
+    editor = version["created_by"]
+    editors = original.get("editor_ids", [editor])
+    if editor is None or user_id == editor or user_id in editors:
+        raise ValueError("本版本编辑者不能批准")
+    submission = original.get("submission")
+    if not submission:
+        raise ValueError("请先提交草稿")
     frozen = {
         **snapshot,
-        "head": {**snapshot["head"], "usable_yield_g": usable_yield_g},
-        "cost_freeze": {"at": now_str(), "by": user_id},
+        "editor_ids": editors,
+        "submission": submission,
+        "head": {**snapshot["head"], "usable_yield_g": submission["usable_yield_g"]},
+        "cost_freeze": {
+            "at": now_str(), "by": user_id, "editor_id": editor,
+            "edited_at": version["created_at"], "version_id": version_id,
+        },
     }
     conn.execute(
         "UPDATE recipe_versions SET status='approved', snapshot_json=? "
@@ -270,6 +339,20 @@ def approve_version(
         (json.dumps(frozen, ensure_ascii=False, sort_keys=True), version_id),
     )
     return frozen
+
+
+def independently_approved(snapshot, version):
+    evidence = snapshot.get("cost_freeze", {})
+    editor = version["created_by"]
+    return (
+        bool(snapshot.get("submission")) and editor is not None
+        and evidence.get("version_id") == version["id"]
+        and evidence.get("editor_id") == editor
+        and evidence.get("edited_at") == version["created_at"]
+        and evidence.get("by") is not None and evidence["by"] != editor
+        and evidence["by"] not in snapshot.get("editor_ids", ())
+        and bool(evidence.get("at"))
+    )
 
 
 def list_versions(master_conn, recipe_type: str, recipe_id: int,
@@ -329,8 +412,8 @@ def publish_version(master_conn, version_id: int, warehouse_codes: list[str],
     if version is None or version["status"] != "approved":
         raise ValueError("只有已批准的版本可发布")
     snapshot = _publication_snapshot(version)
-    if "cost_freeze" not in snapshot:
-        raise ValueError("版本缺少批准时的成本快照")
+    if not independently_approved(snapshot, version):
+        raise ValueError("版本缺少独立批准的冻结凭据")
     if any(
         not line.get("canonical_id")
         for snap in [snapshot, *snapshot["referenced_ic_snapshots"].values()]
@@ -528,8 +611,14 @@ def read_store_recipe(master_conn, code: str, source: str,
         if state["digest"] != store_recipe_digest(conn, recipe_type, state["target_recipe_id"]):
             return {"warehouse_code": code, "status": "changed_locally",
                     "recipe_id": head[0], "name": head[1]}
+        snapshot = snapshot_recipe(conn, recipe_type, head[0])
+        prices = {
+            line["item_id"]: {"item_id": line["item_id"], "name": line["item_name"], **line["price_state"]}
+            for component in [snapshot, *snapshot["referenced_ic_snapshots"].values()]
+            for line in component["lines"] if line.get("item_id") is not None
+        }
         return {
-            "warehouse_code": code, "status": "applied", "version_id": state["version_id"],
+            "warehouse_code": code, "status": "applied", "item_price_states": list(prices.values()), "version_id": state["version_id"],
             "version": state["version"], "recipe_id": head[0], "name": head[1],
         }
 
@@ -572,6 +661,8 @@ def apply_item_to_warehouse(
     target_conn,
     source_snapshot: dict,
     action: str = ITEM_DEFAULT_ACTION,
+    *,
+    configured_prices: dict | None = None,
 ) -> str:
     """Apply an item snapshot to a target warehouse db. Returns final action.
 
@@ -626,25 +717,25 @@ def apply_item_to_warehouse(
         ).fetchone()
 
     if existing is None:
-        # P0-9（2026-10-09）：价格收归主数据 —— 配方发布不是价格通道，
-        # INSERT 新行时**不写** unit_cost/selling_price（走 items 默认 0），
-        # 价格由 canonical 扇出统一下发。空值守卫保证主数据未定价时不误清。
-        target_conn.execute(
-            """INSERT INTO items
-               (sku, name, category_id, quantity, safety_stock,
-                unit, gram_per_unit, aux_unit, aux_rate,
-                updated_at, canonical_id)
-               VALUES (?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?)""",
-            (
-                sku, source_snapshot["name"], cat_id,
-                float(source_snapshot["safety_stock"] or 0),
-                source_snapshot["unit"],
-                float(source_snapshot["gram_per_unit"] or 0),
-                source_snapshot["aux_unit"], float(source_snapshot["aux_rate"] or 0),
-                now_str(),
-                canonical_id,
-            ),
-        )
+        # Recipe publication supplies only canonical configuration on creation.
+        # The legacy columns are NOT NULL. SQLite stores a blank as TEXT, so a
+        # pending price stays distinguishable from NUMERIC zero without a rewrite.
+        columns = [
+            "sku", "name", "category_id", "quantity", "safety_stock",
+            "unit", "gram_per_unit", "aux_unit", "aux_rate", "updated_at", "canonical_id",
+        ]
+        values = [
+            sku, source_snapshot["name"], cat_id, 0,
+            float(source_snapshot["safety_stock"] or 0), source_snapshot["unit"],
+            float(source_snapshot["gram_per_unit"] or 0), source_snapshot["aux_unit"],
+            float(source_snapshot["aux_rate"] or 0), now_str(), canonical_id,
+        ]
+        if configured_prices is not None:
+            columns.extend((*PRICE_FIELDS, "canonical_synced_json"))
+            values.extend(configured_prices.get(field, "") for field in PRICE_FIELDS)
+            values.append(json.dumps(configured_prices, sort_keys=True))
+        placeholders = ", ".join("?" for _ in values)
+        target_conn.execute(f"INSERT INTO items ({', '.join(columns)}) VALUES ({placeholders})", values)
         return "inserted"
 
     if action == "keep":

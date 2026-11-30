@@ -6,7 +6,7 @@ import sqlite3
 from datetime import datetime
 from pathlib import Path
 
-from tests.rd_recipe_helpers import approve_recipe
+from tests.rd_recipe_helpers import approve_recipe, submit_draft
 
 
 def _bootstrap_two_warehouses(tmp_path: Path):
@@ -157,7 +157,6 @@ def test_publish_then_new_draft_increments_version(tmp_path):
 
     from blueprints.publish_recipe_pure import (
         approve_version,
-        draft_token,
         list_versions,
         publish_version,
         snapshot_recipe,
@@ -217,7 +216,7 @@ def test_publish_then_new_draft_increments_version(tmp_path):
         tc.commit()
         tc.close()
 
-    approve_version(m, v1, expected_token=draft_token(snap), snapshot=snap, user_id=1)
+    approve_version(m, v1, expected_token=submit_draft(m, v1, snap), snapshot=snap, user_id=2)
     result = publish_version(m, v1, ["wh_001"], user_id=1, summary="首发", apply_func=apply)
     assert result["status"] == "complete"
     assert result["per_warehouse"][0]["status"] == "success"
@@ -236,7 +235,7 @@ def test_publish_then_new_draft_increments_version(tmp_path):
     assert versions[1]["status"] == "published"
 
     # Publishing v2 flips v1 → superseded.
-    approve_version(m, v2, expected_token=draft_token(snap2), snapshot=snap2, user_id=1)
+    approve_version(m, v2, expected_token=submit_draft(m, v2, snap2), snapshot=snap2, user_id=2)
     publish_version(m, v2, ["wh_001"], user_id=1, summary="v2", apply_func=apply)
     versions = list_versions(m, "ic_recipe", ic)
     assert versions[0]["status"] == "published"
@@ -249,7 +248,6 @@ def test_publish_to_registered_warehouse_can_fail(tmp_path):
 
     from blueprints.publish_recipe_pure import (
         approve_version,
-        draft_token,
         publish_version,
         snapshot_recipe,
         upsert_draft_version,
@@ -266,7 +264,7 @@ def test_publish_to_registered_warehouse_can_fail(tmp_path):
     def bad_apply(master_conn, code, snap):
         raise RuntimeError(f"simulated failure for {code}")
 
-    approve_version(m, v, expected_token=draft_token(snap), snapshot=snap, user_id=1)
+    approve_version(m, v, expected_token=submit_draft(m, v, snap), snapshot=snap, user_id=2)
     result = publish_version(m, v, ["wh_001"], user_id=1, summary=None,
                               apply_func=bad_apply)
     assert result["status"] in ("partial", "failed")

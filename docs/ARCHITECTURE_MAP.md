@@ -13,7 +13,7 @@
 ## 0. 一览
 
 - 蓝图 25 个（已装配 24 / 未装配 1）
-- 路由 **204** 条（按鉴权强度：平台超管 70 · 登录 53 · 权限点 31 · 角色 29 · 配送中心 11 · 公开 6 · Agent 令牌 3 · 任一权限 1）
+- 路由 **205** 条（按鉴权强度：平台超管 61 · 登录 53 · 权限点 41 · 角色 29 · 配送中心 11 · 公开 6 · Agent 令牌 3 · 任一权限 1）
 - 数据表 **68** 张，`WAREHOUSE_SCHEMA_VERSION = 8`
 - MCP 工具域 11 个
 - ⚠️ 静态解析到但矩阵未登记的路由 5 条（见 §5）
@@ -22,7 +22,7 @@
 
 | 蓝图 | 文件 | 路由数 | 装配 |
 |---|---|---|---|
-| `recipe_cost` | `recipe_cost.py` | 30 | 在役 |
+| `recipe_cost` | `recipe_cost.py` | 31 | 在役 |
 | `store_ordering` | `store_ordering.py` | 30 | 在役 |
 | `canonical` | `canonical.py` | 20 | 在役 |
 | `production` | `production.py` | 12 | 在役 |
@@ -255,10 +255,10 @@
 |---|---|---|---|---|
 | `recipe_cost.api_cost` | GET | `/recipe-cost/api/cost/<kind>/<int:rid>` | 权限点 | report.cost.view |
 | `recipe_cost.ic_recipe_bom_export_csv` | GET | `/recipe-cost/ic-recipes/<int:ic_recipe_id>/export.csv` | 权限点 | report.cost.view |
-| `recipe_cost.ic_recipe_bom_row_delete` | POST | `/recipe-cost/ic-recipes/<int:ic_recipe_id>/bom/<int:bom_id>/delete` | 平台超管 |  |
+| `recipe_cost.ic_recipe_bom_row_delete` | POST | `/recipe-cost/ic-recipes/<int:ic_recipe_id>/bom/<int:bom_id>/delete` | 权限点 | recipe.rd.edit |
 | `recipe_cost.ic_recipe_delete` | POST | `/recipe-cost/ic-recipes/<int:ic_recipe_id>/delete` | 平台超管 |  |
-| `recipe_cost.ic_recipe_edit` | GET,POST | `/recipe-cost/ic-recipes/<int:ic_recipe_id>/edit` | 平台超管 |  |
-| `recipe_cost.ic_recipe_new` | GET,POST | `/recipe-cost/ic-recipes/new` | 平台超管 |  |
+| `recipe_cost.ic_recipe_edit` | GET,POST | `/recipe-cost/ic-recipes/<int:ic_recipe_id>/edit` | 权限点 | recipe.rd.edit |
+| `recipe_cost.ic_recipe_new` | GET,POST | `/recipe-cost/ic-recipes/new` | 权限点 | recipe.rd.edit |
 | `recipe_cost.ic_recipe_publish` | POST | `/recipe-cost/ic-recipes/<int:ic_recipe_id>/publish` | 平台超管 |  |
 | `recipe_cost.ic_recipes_export_csv` | GET | `/recipe-cost/ic-recipes/export.csv` | 权限点 | report.cost.view |
 | `recipe_cost.ic_recipes_list` | GET | `/recipe-cost/ic-recipes` | 登录 |  |
@@ -268,17 +268,18 @@
 | `recipe_cost.landing` | GET | `/recipe-cost/` | 登录 |  |
 | `recipe_cost.overview` | GET | `/recipe-cost/overview` | 权限点 | report.cost.view |
 | `recipe_cost.overview_export_csv` | GET | `/recipe-cost/overview/export.csv` | 权限点 | report.cost.view |
-| `recipe_cost.recipe_approve` | POST | `/recipe-cost/<recipe_type>/<int:recipe_id>/versions/<int:version_id>/approve` | 平台超管 |  |
+| `recipe_cost.recipe_approve` | POST | `/recipe-cost/<recipe_type>/<int:recipe_id>/versions/<int:version_id>/approve` | 权限点 | recipe.rd.approve |
 | `recipe_cost.recipe_bom_export_csv` | GET | `/recipe-cost/recipes/<int:recipe_id>/export.csv` | 权限点 | report.cost.view |
-| `recipe_cost.recipe_bom_row_delete` | POST | `/recipe-cost/recipes/<int:recipe_id>/bom/<int:bom_id>/delete` | 平台超管 |  |
-| `recipe_cost.recipe_capture_draft` | POST | `/recipe-cost/<recipe_type>/<int:recipe_id>/draft` | 平台超管 |  |
+| `recipe_cost.recipe_bom_row_delete` | POST | `/recipe-cost/recipes/<int:recipe_id>/bom/<int:bom_id>/delete` | 权限点 | recipe.rd.edit |
+| `recipe_cost.recipe_capture_draft` | POST | `/recipe-cost/<recipe_type>/<int:recipe_id>/draft` | 权限点 | recipe.rd.edit |
 | `recipe_cost.recipe_delete` | POST | `/recipe-cost/recipes/<int:recipe_id>/delete` | 平台超管 |  |
-| `recipe_cost.recipe_edit` | GET,POST | `/recipe-cost/recipes/<int:recipe_id>/edit` | 平台超管 |  |
-| `recipe_cost.recipe_new` | GET,POST | `/recipe-cost/recipes/new` | 平台超管 |  |
+| `recipe_cost.recipe_edit` | GET,POST | `/recipe-cost/recipes/<int:recipe_id>/edit` | 权限点 | recipe.rd.edit |
+| `recipe_cost.recipe_new` | GET,POST | `/recipe-cost/recipes/new` | 权限点 | recipe.rd.edit |
 | `recipe_cost.recipe_publish` | POST | `/recipe-cost/recipes/<int:recipe_id>/publish` | 平台超管 |  |
 | `recipe_cost.recipe_publish_event_action` | POST | `/recipe-cost/<recipe_type>/<int:recipe_id>/events/<int:event_id>/<action>` | 平台超管 |  |
-| `recipe_cost.recipe_publish_preview` | GET | `/recipe-cost/<recipe_type>/<int:recipe_id>/versions/<int:version_id>/preview` | 平台超管 |  |
+| `recipe_cost.recipe_publish_preview` | GET | `/recipe-cost/<recipe_type>/<int:recipe_id>/versions/<int:version_id>/preview` | 权限点 | recipe.rd.edit |
 | `recipe_cost.recipe_store_versions` | GET | `/recipe-cost/<recipe_type>/<int:recipe_id>/store-versions` | 平台超管 |  |
+| `recipe_cost.recipe_submit` | POST | `/recipe-cost/<recipe_type>/<int:recipe_id>/versions/<int:version_id>/submit` | 权限点 | recipe.rd.edit |
 | `recipe_cost.recipe_versions_history` | GET | `/recipe-cost/<recipe_type>/<int:recipe_id>/versions` | 登录 |  |
 | `recipe_cost.recipes_export_csv` | GET | `/recipe-cost/recipes/export.csv` | 权限点 | report.cost.view |
 | `recipe_cost.recipes_list` | GET | `/recipe-cost/recipes` | 登录 |  |

@@ -227,7 +227,8 @@ def test_ic_recipe_crud(tmp_path, monkeypatch):
     }, follow_redirects=True)
     assert resp.status_code == 200
 
-    # 编辑页应渲染原料销售单价试算功能 + 负利润警告容器
+    assert b'id="margin-warning"' not in resp.data
+    resp = client.get(f"/recipe-cost/ic-recipes/{ic_id}/edit?historical=1")
     assert b'id="margin-warning"' in resp.data, "编辑页应含负利润警告容器"
     assert '净利润' in resp.data.decode('utf-8'), "页脚利润应改标为净利润"
 
@@ -243,7 +244,7 @@ def test_ic_recipe_crud(tmp_path, monkeypatch):
     html = resp.data.decode("utf-8")
     assert "糖" in html, "配方卡片应展示完整原料行（品项名）"
     assert "采购毛利" in html, "卡片应展示采购毛利"
-    assert "销售毛利" in html, "卡片应展示销售毛利"
+    assert "供货毛利率" in html, "卡片应展示供货毛利率"
     assert "利润" in html, "卡片应展示利润"
 
     # 验证原料销售单价保存到品项表 items.selling_price
@@ -266,8 +267,8 @@ def test_ic_recipe_crud(tmp_path, monkeypatch):
     ).fetchone()
     assert float(new_sp["selling_price"]) == 12.0
 
-    # 编辑页 GET — 调整售价输入框应回填新价格 12
-    resp = client.get(f"/recipe-cost/ic-recipes/{ic_id}/edit")
+    # 历史试算入口保留已配置的原料售价。
+    resp = client.get(f"/recipe-cost/ic-recipes/{ic_id}/edit?historical=1")
     assert resp.status_code == 200
     assert b'value="12.0"' in resp.data or b'value="12"' in resp.data
 
