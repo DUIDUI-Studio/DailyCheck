@@ -18,6 +18,7 @@ from mcp_server.protocol.tools import (
     forecast,
     inbound,
     inventory,
+    item_lifecycle,
     outbound,
     procurement,
     production_consumption,
@@ -1280,6 +1281,251 @@ REGISTRY = (
         ),
         external_subset=False, bot_approved=False,
         tests=("tests/test_mcp_registry.py::test_registered_tool_real_serialized_shape[store_order_change_submit]",),
+    ),
+    ToolRegistration(
+        tool=Tool(
+            name="item_lifecycle_list",
+            title="List Lifecycle Canonical Items",
+            description=(
+                "List canonical items for Gene item-lifecycle operators. Read path "
+                "/api/v1/item-lifecycle. Does not grant global canonical admin writes."
+            ),
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "status": {"type": ["string", "null"]},
+                    "category_code": {"type": ["string", "null"]},
+                    "q": {"type": ["string", "null"]},
+                    "limit": {"type": "integer"},
+                    "offset": {"type": "integer"},
+                },
+                "required": [],
+            },
+        ),
+        domain="item_lifecycle", handler=item_lifecycle.item_lifecycle_list_impl,
+        access=AccessContract(
+            "GET", "/api/v1/item-lifecycle", "handler",
+            "token read path; warehouse scope does not hide master rows",
+        ),
+        output_shape=obj(items=array(ROW), total=INTEGER, limit=INTEGER, offset=INTEGER, truncated=BOOLEAN),
+        external_subset=False, bot_approved=False,
+        tests=("tests/test_mcp_registry.py::test_registered_tool_real_serialized_shape[item_lifecycle_list]",),
+    ),
+    ToolRegistration(
+        tool=Tool(
+            name="item_lifecycle_detail",
+            title="Lifecycle Canonical Detail",
+            description=(
+                "Canonical detail plus in-scope warehouse bindings and source route. "
+                "Cross-warehouse bindings outside the token warehouse list are omitted."
+            ),
+            inputSchema={
+                "type": "object",
+                "properties": {"canonical_id": {"type": "integer"}},
+                "required": ["canonical_id"],
+            },
+        ),
+        domain="item_lifecycle", handler=item_lifecycle.item_lifecycle_detail_impl,
+        access=AccessContract(
+            "GET", "/api/v1/item-lifecycle/<id>", "handler",
+            "bindings filtered to token warehouses",
+        ),
+        output_shape=obj(
+            canonical=ROW, bindings=array(ROW), bound_warehouse_count=INTEGER,
+            source_warehouse_code=NULLABLE_STRING,
+        ),
+        external_subset=False, bot_approved=False,
+        tests=("tests/test_mcp_registry.py::test_registered_tool_real_serialized_shape[item_lifecycle_detail]",),
+    ),
+    ToolRegistration(
+        tool=Tool(
+            name="item_lifecycle_create",
+            title="Create Lifecycle Canonical Item",
+            description=(
+                "Create a canonical item without price fields. Requires bound non-admin "
+                "actor with item.lifecycle.create on every token warehouse. New items are "
+                "not orderable until set_source + publish."
+            ),
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "actor_id": {"type": "integer"},
+                    "name": {"type": "string"},
+                    "unit": {"type": "string"},
+                    "category_code": {"type": ["string", "null"]},
+                    "gram_per_unit": {"type": "number"},
+                    "aux_unit": {"type": ["string", "null"]},
+                    "aux_rate": {"type": "number"},
+                    "barcode": {"type": ["string", "null"]},
+                },
+                "required": ["actor_id", "name", "unit"],
+            },
+        ),
+        domain="item_lifecycle", handler=item_lifecycle.item_lifecycle_create_impl,
+        access=AccessContract(
+            "POST", "/api/v1/item-lifecycle", "handler",
+            "bound actor; scoped warehouses; no price writes",
+        ),
+        output_shape=obj(applied=BOOLEAN, canonical=ROW),
+        external_subset=False, bot_approved=False,
+        tests=("tests/test_mcp_registry.py::test_registered_tool_real_serialized_shape[item_lifecycle_create]",),
+    ),
+    ToolRegistration(
+        tool=Tool(
+            name="item_lifecycle_update",
+            title="Update Lifecycle Canonical Fields",
+            description=(
+                "Update whitelist fields (name/unit/aux/category/barcode). Rejects price, "
+                "status, is_active and inventory fields."
+            ),
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "actor_id": {"type": "integer"},
+                    "canonical_id": {"type": "integer"},
+                    "name": {"type": ["string", "null"]},
+                    "unit": {"type": ["string", "null"]},
+                    "category_code": {"type": ["string", "null"]},
+                    "gram_per_unit": {"type": ["number", "null"]},
+                    "aux_unit": {"type": ["string", "null"]},
+                    "aux_rate": {"type": ["number", "null"]},
+                    "barcode": {"type": ["string", "null"]},
+                },
+                "required": ["actor_id", "canonical_id"],
+            },
+        ),
+        domain="item_lifecycle", handler=item_lifecycle.item_lifecycle_update_impl,
+        access=AccessContract(
+            "POST", "/api/v1/item-lifecycle/<id>/update", "handler",
+            "bound actor with item.lifecycle.update",
+        ),
+        output_shape=obj(applied=BOOLEAN, canonical=ROW),
+        external_subset=False, bot_approved=False,
+        tests=("tests/test_mcp_registry.py::test_registered_tool_real_serialized_shape[item_lifecycle_update]",),
+    ),
+    ToolRegistration(
+        tool=Tool(
+            name="item_lifecycle_set_source",
+            title="Set Lifecycle Source Warehouse",
+            description=(
+                "Fan out binding to one distribution_center, set item_routing, and force "
+                "source is_orderable=0 until publish. Stockout pause/restore stays on routing_*."
+            ),
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "actor_id": {"type": "integer"},
+                    "canonical_id": {"type": "integer"},
+                    "source_warehouse_code": {"type": "string"},
+                },
+                "required": ["actor_id", "canonical_id", "source_warehouse_code"],
+            },
+        ),
+        domain="item_lifecycle", handler=item_lifecycle.item_lifecycle_set_source_impl,
+        access=AccessContract(
+            "POST", "/api/v1/item-lifecycle/<id>/source", "handler",
+            "source DC must be in token scope; per-warehouse ACL",
+        ),
+        output_shape=obj(
+            applied=BOOLEAN, canonical_id=INTEGER, source_warehouse_code=STRING,
+            is_orderable=BOOLEAN,
+        ),
+        external_subset=False, bot_approved=False,
+        tests=("tests/test_mcp_registry.py::test_registered_tool_real_serialized_shape[item_lifecycle_set_source]",),
+    ),
+    ToolRegistration(
+        tool=Tool(
+            name="item_lifecycle_publish",
+            title="Publish Lifecycle Item To Stores",
+            description=(
+                "Fan out to explicit storefront targets, set store is_orderable=1, then "
+                "enable source is_orderable. Empty/missing targets are rejected; unpublished "
+                "items remain unorderable."
+            ),
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "actor_id": {"type": "integer"},
+                    "canonical_id": {"type": "integer"},
+                    "store_warehouse_codes": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                    },
+                    "enable_orderable": {"type": "boolean", "default": True},
+                },
+                "required": ["actor_id", "canonical_id", "store_warehouse_codes"],
+            },
+        ),
+        domain="item_lifecycle", handler=item_lifecycle.item_lifecycle_publish_impl,
+        access=AccessContract(
+            "POST", "/api/v1/item-lifecycle/<id>/publish", "handler",
+            "each target store and source DC checked individually",
+        ),
+        output_shape=obj(
+            applied=BOOLEAN, canonical_id=INTEGER, source_warehouse_code=STRING,
+            store_warehouse_codes=array(STRING), is_orderable=BOOLEAN,
+        ),
+        external_subset=False, bot_approved=False,
+        tests=("tests/test_mcp_registry.py::test_registered_tool_real_serialized_shape[item_lifecycle_publish]",),
+    ),
+    ToolRegistration(
+        tool=Tool(
+            name="item_lifecycle_set_orderable",
+            title="Set Lifecycle Orderable Flag",
+            description=(
+                "Toggle items.is_orderable on a scoped warehouse. Never changes is_active."
+            ),
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "actor_id": {"type": "integer"},
+                    "canonical_id": {"type": "integer"},
+                    "warehouse_code": {"type": "string"},
+                    "is_orderable": {"type": "boolean"},
+                },
+                "required": ["actor_id", "canonical_id", "warehouse_code", "is_orderable"],
+            },
+        ),
+        domain="item_lifecycle", handler=item_lifecycle.item_lifecycle_set_orderable_impl,
+        access=AccessContract(
+            "POST", "/api/v1/item-lifecycle/<id>/orderable", "handler",
+            "warehouse in token scope; item.lifecycle.orderable",
+        ),
+        output_shape=obj(
+            applied=BOOLEAN, canonical_id=INTEGER, warehouse_code=STRING, is_orderable=BOOLEAN,
+        ),
+        external_subset=False, bot_approved=False,
+        tests=("tests/test_mcp_registry.py::test_registered_tool_real_serialized_shape[item_lifecycle_set_orderable]",),
+    ),
+    ToolRegistration(
+        tool=Tool(
+            name="item_lifecycle_delist",
+            title="Delist Lifecycle Item At Store",
+            description=(
+                "Store delist sets is_orderable=0 only. Inventory ops and history remain; "
+                "is_active is never modified."
+            ),
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "actor_id": {"type": "integer"},
+                    "canonical_id": {"type": "integer"},
+                    "store_warehouse_code": {"type": "string"},
+                },
+                "required": ["actor_id", "canonical_id", "store_warehouse_code"],
+            },
+        ),
+        domain="item_lifecycle", handler=item_lifecycle.item_lifecycle_delist_impl,
+        access=AccessContract(
+            "POST", "/api/v1/item-lifecycle/<id>/delist", "handler",
+            "storefront in token scope; does not touch is_active",
+        ),
+        output_shape=obj(
+            applied=BOOLEAN, canonical_id=INTEGER, store_warehouse_code=STRING,
+            is_orderable=BOOLEAN, is_active=INTEGER,
+        ),
+        external_subset=False, bot_approved=False,
+        tests=("tests/test_mcp_registry.py::test_registered_tool_real_serialized_shape[item_lifecycle_delist]",),
     ),
     ToolRegistration(
         tool=Tool(

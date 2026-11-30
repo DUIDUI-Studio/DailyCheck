@@ -599,9 +599,11 @@ def list_available_dc_items(
         matched by canonical_id; missing rows are zero, never DC stock)
     """
     master_conn.row_factory = sqlite3.Row
-    # P0-10 + Issue #67：先取该门店已停用的 canonical_id 与本地库存。
-    # 后者必须与 DC 行分开，不能用 DC `items.quantity` 回退。
+    # P0-10 + Issue #67 + #69：门店绑定、可订与停用。
+    # 有门店上下文时：无绑定 / 门店 is_orderable=0 / is_active=0 均不进目录。
+    # 下架只改 is_orderable，不碰 is_active，避免连带禁止本仓库存动作。
     deactivated: set[int] = set()
+    store_unorderable: set[int] = set()
     store_quantities: dict[int, float] = {}
     if store_warehouse_code:
         store_conn = open_warehouse_db(store_warehouse_code)
@@ -610,7 +612,9 @@ def list_available_dc_items(
                 """SELECT canonical_id,
                           SUM(quantity) AS quantity,
                           MAX(CASE WHEN COALESCE(is_active, 1) = 0 THEN 1 ELSE 0 END)
-                              AS deactivated
+                              AS deactivated,
+                          MAX(CASE WHEN COALESCE(is_orderable, 1) = 0 THEN 1 ELSE 0 END)
+                              AS unorderable
                    FROM items
                    WHERE canonical_id IS NOT NULL
                    GROUP BY canonical_id"""
@@ -620,6 +624,8 @@ def list_available_dc_items(
                 store_quantities[canonical_id] = float(row["quantity"] or 0)
                 if int(row["deactivated"]):
                     deactivated.add(canonical_id)
+                if int(row["unorderable"]):
+                    store_unorderable.add(canonical_id)
         finally:
             store_conn.close()
 
@@ -675,6 +681,11 @@ def list_available_dc_items(
                     )
                 except FulfillmentError:
                     continue
+            if store_warehouse_code is not None:
+                if canonical_id not in store_quantities:
+                    continue  # #69：未发布到该门店（无绑定）不可见
+                if canonical_id in store_unorderable:
+                    continue  # #69：门店下架 / 关可订
             if canonical_id in deactivated:
                 continue  # P0-10：该门店已单仓停用
             item["canonical_name"] = canon["name"]
@@ -953,6 +964,90 @@ def list_unorderable_cart_canonicals(
         return [dict(r) for r in rows]
     finally:
         dc_conn.close()
+
+
+def list_store_blocked_cart_canonicals(
+    master_conn: sqlite3.Connection,
+    store_warehouse_code: str,
+    canonical_ids: list[int],
+) -> list[dict[str, Any]]:
+    """Submit-time: missing store binding or store-level is_orderable=0.
+
+    Does not touch ``items.is_active`` — Gene 下架只改可订开关，库存动作仍可用。
+    """
+    if not canonical_ids:
+        return []
+    blocked: list[dict[str, Any]] = []
+    seen: set[int] = set()
+    store_conn = open_warehouse_db(store_warehouse_code)
+    try:
+        store_conn.row_factory = sqlite3.Row
+        placeholders = ",".join("?" * len(canonical_ids))
+        rows = store_conn.execute(
+            f"""SELECT canonical_id,
+                       MAX(COALESCE(is_orderable, 1)) AS is_orderable
+                FROM items
+                WHERE canonical_id IN ({placeholders})
+                GROUP BY canonical_id""",
+            canonical_ids,
+        ).fetchall()
+        bound = {int(r["canonical_id"]): int(r["is_orderable"] or 0) for r in rows}
+    finally:
+        store_conn.close()
+    for canonical_id in canonical_ids:
+        cid = int(canonical_id)
+        if cid in seen:
+            continue
+        if cid not in bound or bound[cid] == 0:
+            seen.add(cid)
+            blocked.append({
+                "canonical_id": cid,
+                "canonical_name": _canonical_name(master_conn, cid),
+            })
+    return blocked
+
+
+def set_warehouse_item_orderable(
+    master_conn: sqlite3.Connection,
+    warehouse_code: str,
+    canonical_id: int,
+    is_orderable: bool,
+    *,
+    require_canonical_active: bool = True,
+) -> bool:
+    """Toggle ``items.is_orderable`` in any warehouse without touching ``is_active``.
+
+    For distribution centers, ``require_canonical_active`` mirrors
+    :func:`set_dc_item_orderable`. Store delist/relist can pass False when the
+    caller already validated lifecycle permissions.
+    """
+    master_conn.row_factory = sqlite3.Row
+    if require_canonical_active:
+        canon = master_conn.execute(
+            "SELECT status FROM canonical_items WHERE id = ?",
+            (canonical_id,),
+        ).fetchone()
+        if canon is None:
+            raise ValueError(f"主数据中不存在 canonical_id={canonical_id} 的品项")
+        if canon["status"] != CANONICAL_ACTIVE_STATUS:
+            raise ValueError(
+                f"该品项主数据状态为「{canonical_status_label(canon['status'])}」，"
+                "可订开关不生效；请先启用主数据后再调整。"
+            )
+    wh = open_warehouse_db(warehouse_code)
+    try:
+        cur = wh.execute(
+            "UPDATE items SET is_orderable=? WHERE canonical_id=?",
+            (1 if is_orderable else 0, canonical_id),
+        )
+        wh.commit()
+        if cur.rowcount == 0:
+            raise ValueError(
+                f"仓库 {warehouse_code} 无 canonical_id={canonical_id} 的品项"
+            )
+        return True
+    finally:
+        wh.close()
 
 
 # ---------------------------------------------------------------------------

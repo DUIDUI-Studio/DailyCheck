@@ -3,8 +3,8 @@
     "bot_approved": 22,
     "canonical": 13,
     "external_subset": 19,
-    "runtime": 41,
-    "writes": 16
+    "runtime": 49,
+    "writes": 22
   },
   "generated_from": "mcp_server/protocol/registry.py",
   "notes": [
@@ -2874,6 +2874,610 @@
         "tests/test_mcp_registry.py::test_registered_tool_real_serialized_shape[store_order_change_submit]"
       ],
       "title": "Submit Store Order Change Proposal"
+    },
+    {
+      "access": {
+        "method": "GET",
+        "path": "/api/v1/item-lifecycle",
+        "path_enforcement": "handler",
+        "warehouse_scope": "token read path; warehouse scope does not hide master rows"
+      },
+      "bot_approved": false,
+      "compatibility": "preserved-input-description-and-TextContent-JSON",
+      "description": "List canonical items for Gene item-lifecycle operators. Read path /api/v1/item-lifecycle. Does not grant global canonical admin writes.",
+      "domain": "item_lifecycle",
+      "external_subset": false,
+      "handler": "mcp_server.protocol.tools.item_lifecycle:item_lifecycle_list_impl",
+      "inputSchema": {
+        "properties": {
+          "category_code": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "limit": {
+            "type": "integer"
+          },
+          "offset": {
+            "type": "integer"
+          },
+          "q": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "mode": "read",
+      "name": "item_lifecycle_list",
+      "output_contract": {
+        "kind": "minimum-json-shape",
+        "schema": {
+          "properties": {
+            "items": {
+              "items": {
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "limit": {
+              "type": "integer"
+            },
+            "offset": {
+              "type": "integer"
+            },
+            "total": {
+              "type": "integer"
+            },
+            "truncated": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "items",
+            "total",
+            "limit",
+            "offset",
+            "truncated"
+          ],
+          "type": "object"
+        }
+      },
+      "tests": [
+        "tests/test_mcp_registry.py::test_registered_tool_real_serialized_shape[item_lifecycle_list]"
+      ],
+      "title": "List Lifecycle Canonical Items"
+    },
+    {
+      "access": {
+        "method": "GET",
+        "path": "/api/v1/item-lifecycle/<id>",
+        "path_enforcement": "handler",
+        "warehouse_scope": "bindings filtered to token warehouses"
+      },
+      "bot_approved": false,
+      "compatibility": "preserved-input-description-and-TextContent-JSON",
+      "description": "Canonical detail plus in-scope warehouse bindings and source route. Cross-warehouse bindings outside the token warehouse list are omitted.",
+      "domain": "item_lifecycle",
+      "external_subset": false,
+      "handler": "mcp_server.protocol.tools.item_lifecycle:item_lifecycle_detail_impl",
+      "inputSchema": {
+        "properties": {
+          "canonical_id": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "canonical_id"
+        ],
+        "type": "object"
+      },
+      "mode": "read",
+      "name": "item_lifecycle_detail",
+      "output_contract": {
+        "kind": "minimum-json-shape",
+        "schema": {
+          "properties": {
+            "bindings": {
+              "items": {
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "bound_warehouse_count": {
+              "type": "integer"
+            },
+            "canonical": {
+              "type": "object"
+            },
+            "source_warehouse_code": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "canonical",
+            "bindings",
+            "bound_warehouse_count",
+            "source_warehouse_code"
+          ],
+          "type": "object"
+        }
+      },
+      "tests": [
+        "tests/test_mcp_registry.py::test_registered_tool_real_serialized_shape[item_lifecycle_detail]"
+      ],
+      "title": "Lifecycle Canonical Detail"
+    },
+    {
+      "access": {
+        "method": "POST",
+        "path": "/api/v1/item-lifecycle",
+        "path_enforcement": "handler",
+        "warehouse_scope": "bound actor; scoped warehouses; no price writes"
+      },
+      "bot_approved": false,
+      "compatibility": "preserved-input-description-and-TextContent-JSON",
+      "description": "Create a canonical item without price fields. Requires bound non-admin actor with item.lifecycle.create on every token warehouse. New items are not orderable until set_source + publish.",
+      "domain": "item_lifecycle",
+      "external_subset": false,
+      "handler": "mcp_server.protocol.tools.item_lifecycle:item_lifecycle_create_impl",
+      "inputSchema": {
+        "properties": {
+          "actor_id": {
+            "type": "integer"
+          },
+          "aux_rate": {
+            "type": "number"
+          },
+          "aux_unit": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "barcode": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "category_code": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "gram_per_unit": {
+            "type": "number"
+          },
+          "name": {
+            "type": "string"
+          },
+          "unit": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "actor_id",
+          "name",
+          "unit"
+        ],
+        "type": "object"
+      },
+      "mode": "write",
+      "name": "item_lifecycle_create",
+      "output_contract": {
+        "kind": "minimum-json-shape",
+        "schema": {
+          "properties": {
+            "applied": {
+              "type": "boolean"
+            },
+            "canonical": {
+              "type": "object"
+            }
+          },
+          "required": [
+            "applied",
+            "canonical"
+          ],
+          "type": "object"
+        }
+      },
+      "tests": [
+        "tests/test_mcp_registry.py::test_registered_tool_real_serialized_shape[item_lifecycle_create]"
+      ],
+      "title": "Create Lifecycle Canonical Item"
+    },
+    {
+      "access": {
+        "method": "POST",
+        "path": "/api/v1/item-lifecycle/<id>/update",
+        "path_enforcement": "handler",
+        "warehouse_scope": "bound actor with item.lifecycle.update"
+      },
+      "bot_approved": false,
+      "compatibility": "preserved-input-description-and-TextContent-JSON",
+      "description": "Update whitelist fields (name/unit/aux/category/barcode). Rejects price, status, is_active and inventory fields.",
+      "domain": "item_lifecycle",
+      "external_subset": false,
+      "handler": "mcp_server.protocol.tools.item_lifecycle:item_lifecycle_update_impl",
+      "inputSchema": {
+        "properties": {
+          "actor_id": {
+            "type": "integer"
+          },
+          "aux_rate": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "aux_unit": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "barcode": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "canonical_id": {
+            "type": "integer"
+          },
+          "category_code": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "gram_per_unit": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "unit": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "actor_id",
+          "canonical_id"
+        ],
+        "type": "object"
+      },
+      "mode": "write",
+      "name": "item_lifecycle_update",
+      "output_contract": {
+        "kind": "minimum-json-shape",
+        "schema": {
+          "properties": {
+            "applied": {
+              "type": "boolean"
+            },
+            "canonical": {
+              "type": "object"
+            }
+          },
+          "required": [
+            "applied",
+            "canonical"
+          ],
+          "type": "object"
+        }
+      },
+      "tests": [
+        "tests/test_mcp_registry.py::test_registered_tool_real_serialized_shape[item_lifecycle_update]"
+      ],
+      "title": "Update Lifecycle Canonical Fields"
+    },
+    {
+      "access": {
+        "method": "POST",
+        "path": "/api/v1/item-lifecycle/<id>/source",
+        "path_enforcement": "handler",
+        "warehouse_scope": "source DC must be in token scope; per-warehouse ACL"
+      },
+      "bot_approved": false,
+      "compatibility": "preserved-input-description-and-TextContent-JSON",
+      "description": "Fan out binding to one distribution_center, set item_routing, and force source is_orderable=0 until publish. Stockout pause/restore stays on routing_*.",
+      "domain": "item_lifecycle",
+      "external_subset": false,
+      "handler": "mcp_server.protocol.tools.item_lifecycle:item_lifecycle_set_source_impl",
+      "inputSchema": {
+        "properties": {
+          "actor_id": {
+            "type": "integer"
+          },
+          "canonical_id": {
+            "type": "integer"
+          },
+          "source_warehouse_code": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "actor_id",
+          "canonical_id",
+          "source_warehouse_code"
+        ],
+        "type": "object"
+      },
+      "mode": "write",
+      "name": "item_lifecycle_set_source",
+      "output_contract": {
+        "kind": "minimum-json-shape",
+        "schema": {
+          "properties": {
+            "applied": {
+              "type": "boolean"
+            },
+            "canonical_id": {
+              "type": "integer"
+            },
+            "is_orderable": {
+              "type": "boolean"
+            },
+            "source_warehouse_code": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "applied",
+            "canonical_id",
+            "source_warehouse_code",
+            "is_orderable"
+          ],
+          "type": "object"
+        }
+      },
+      "tests": [
+        "tests/test_mcp_registry.py::test_registered_tool_real_serialized_shape[item_lifecycle_set_source]"
+      ],
+      "title": "Set Lifecycle Source Warehouse"
+    },
+    {
+      "access": {
+        "method": "POST",
+        "path": "/api/v1/item-lifecycle/<id>/publish",
+        "path_enforcement": "handler",
+        "warehouse_scope": "each target store and source DC checked individually"
+      },
+      "bot_approved": false,
+      "compatibility": "preserved-input-description-and-TextContent-JSON",
+      "description": "Fan out to explicit storefront targets, set store is_orderable=1, then enable source is_orderable. Empty/missing targets are rejected; unpublished items remain unorderable.",
+      "domain": "item_lifecycle",
+      "external_subset": false,
+      "handler": "mcp_server.protocol.tools.item_lifecycle:item_lifecycle_publish_impl",
+      "inputSchema": {
+        "properties": {
+          "actor_id": {
+            "type": "integer"
+          },
+          "canonical_id": {
+            "type": "integer"
+          },
+          "enable_orderable": {
+            "default": true,
+            "type": "boolean"
+          },
+          "store_warehouse_codes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "actor_id",
+          "canonical_id",
+          "store_warehouse_codes"
+        ],
+        "type": "object"
+      },
+      "mode": "write",
+      "name": "item_lifecycle_publish",
+      "output_contract": {
+        "kind": "minimum-json-shape",
+        "schema": {
+          "properties": {
+            "applied": {
+              "type": "boolean"
+            },
+            "canonical_id": {
+              "type": "integer"
+            },
+            "is_orderable": {
+              "type": "boolean"
+            },
+            "source_warehouse_code": {
+              "type": "string"
+            },
+            "store_warehouse_codes": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "applied",
+            "canonical_id",
+            "source_warehouse_code",
+            "store_warehouse_codes",
+            "is_orderable"
+          ],
+          "type": "object"
+        }
+      },
+      "tests": [
+        "tests/test_mcp_registry.py::test_registered_tool_real_serialized_shape[item_lifecycle_publish]"
+      ],
+      "title": "Publish Lifecycle Item To Stores"
+    },
+    {
+      "access": {
+        "method": "POST",
+        "path": "/api/v1/item-lifecycle/<id>/orderable",
+        "path_enforcement": "handler",
+        "warehouse_scope": "warehouse in token scope; item.lifecycle.orderable"
+      },
+      "bot_approved": false,
+      "compatibility": "preserved-input-description-and-TextContent-JSON",
+      "description": "Toggle items.is_orderable on a scoped warehouse. Never changes is_active.",
+      "domain": "item_lifecycle",
+      "external_subset": false,
+      "handler": "mcp_server.protocol.tools.item_lifecycle:item_lifecycle_set_orderable_impl",
+      "inputSchema": {
+        "properties": {
+          "actor_id": {
+            "type": "integer"
+          },
+          "canonical_id": {
+            "type": "integer"
+          },
+          "is_orderable": {
+            "type": "boolean"
+          },
+          "warehouse_code": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "actor_id",
+          "canonical_id",
+          "warehouse_code",
+          "is_orderable"
+        ],
+        "type": "object"
+      },
+      "mode": "write",
+      "name": "item_lifecycle_set_orderable",
+      "output_contract": {
+        "kind": "minimum-json-shape",
+        "schema": {
+          "properties": {
+            "applied": {
+              "type": "boolean"
+            },
+            "canonical_id": {
+              "type": "integer"
+            },
+            "is_orderable": {
+              "type": "boolean"
+            },
+            "warehouse_code": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "applied",
+            "canonical_id",
+            "warehouse_code",
+            "is_orderable"
+          ],
+          "type": "object"
+        }
+      },
+      "tests": [
+        "tests/test_mcp_registry.py::test_registered_tool_real_serialized_shape[item_lifecycle_set_orderable]"
+      ],
+      "title": "Set Lifecycle Orderable Flag"
+    },
+    {
+      "access": {
+        "method": "POST",
+        "path": "/api/v1/item-lifecycle/<id>/delist",
+        "path_enforcement": "handler",
+        "warehouse_scope": "storefront in token scope; does not touch is_active"
+      },
+      "bot_approved": false,
+      "compatibility": "preserved-input-description-and-TextContent-JSON",
+      "description": "Store delist sets is_orderable=0 only. Inventory ops and history remain; is_active is never modified.",
+      "domain": "item_lifecycle",
+      "external_subset": false,
+      "handler": "mcp_server.protocol.tools.item_lifecycle:item_lifecycle_delist_impl",
+      "inputSchema": {
+        "properties": {
+          "actor_id": {
+            "type": "integer"
+          },
+          "canonical_id": {
+            "type": "integer"
+          },
+          "store_warehouse_code": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "actor_id",
+          "canonical_id",
+          "store_warehouse_code"
+        ],
+        "type": "object"
+      },
+      "mode": "write",
+      "name": "item_lifecycle_delist",
+      "output_contract": {
+        "kind": "minimum-json-shape",
+        "schema": {
+          "properties": {
+            "applied": {
+              "type": "boolean"
+            },
+            "canonical_id": {
+              "type": "integer"
+            },
+            "is_active": {
+              "type": "integer"
+            },
+            "is_orderable": {
+              "type": "boolean"
+            },
+            "store_warehouse_code": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "applied",
+            "canonical_id",
+            "store_warehouse_code",
+            "is_orderable",
+            "is_active"
+          ],
+          "type": "object"
+        }
+      },
+      "tests": [
+        "tests/test_mcp_registry.py::test_registered_tool_real_serialized_shape[item_lifecycle_delist]"
+      ],
+      "title": "Delist Lifecycle Item At Store"
     },
     {
       "access": {

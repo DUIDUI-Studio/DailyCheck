@@ -2796,7 +2796,7 @@ flowchart TB
 
 ### 8.7 权限点（RBAC）精细化管理（2026-10-13 起）
 
-**模型**：角色 = **权限点集合**。25 个权限点目录（order 5 / stock 6 / item 6 / report 3 / admin 5）定义于 `permissions_manifest.py::PERMISSION_CATALOG`；6 个内置角色包（`ROLE_PACKAGES`）——阶梯包 `staff(10) ⊆ manager(18) ⊆ admin(19)`，旁支包 `viewer(3)` / `finance(4)` / `order_ops(4)`（`rank=NULL`，不参与阶梯）。`order_ops` 仅含 `order.create` / `order.approve` / `order.ship` / `transfer.create`，用于订单专属主体（如 Gene），不附带库存调整或主数据写权。发货纯函数 `assert_ship_permission` 在历史 staff/manager/admin 阶梯之外，也接受显式 `order.ship` 授权。**单一事实来源** `permissions_manifest.py` 被守卫 / 管理 UI / 测试四方共用（守卫用 `@require_permission`，测试用 `tests/test_route_permission_matrix.py` 校验覆盖与不变式）。
+**模型**：角色 = **权限点集合**。30 个权限点目录（order 6 / stock 6 / item 10 / report 3 / admin 5）定义于 `permissions_manifest.py::PERMISSION_CATALOG`；7 个内置角色包（`ROLE_PACKAGES`）——阶梯包 `staff(10) ⊆ manager(18) ⊆ admin(19)`，旁支包 `viewer(3)` / `finance(4)` / `order_ops(4)` / `item_ops(4)`（`rank=NULL`，不参与阶梯）。`order_ops` 仅含订单写点；`item_ops` 仅含 `item.lifecycle.create|update|publish|orderable`，用于 Gene 品项上线/发布/可订/下架，不附带价格、库存调整或 `admin.canonical.manage`。缺货停订/恢复仍走既有 `routing_*`。发货纯函数 `assert_ship_permission` 在历史 staff/manager/admin 阶梯之外，也接受显式 `order.ship` 授权。**单一事实来源** `permissions_manifest.py` 被守卫 / 管理 UI / 测试四方共用（守卫用 `@require_permission`，测试用 `tests/test_route_permission_matrix.py` 校验覆盖与不变式）。
 
 **解析（`permissions.py::current_permissions()`）**：每请求一次 JOIN 查 master.db（`warehouse_users → roles → role_permissions`），结果缓存到 `g.perm_set`——**禁进程级缓存**（gunicorn 多 worker 会各自漂移）；**fail-closed**：任何异常 → 空集 → 403 + 日志；`is_admin=1` 返回全目录哨兵（超管直通）。未知角色 code（JOIN 空集）→ 403。
 
@@ -2820,7 +2820,9 @@ SQL 工具无 Flask 上下文依赖，供后续列表、报表与 MCP 统一复�
 
 **兼容层**：`require_role` 阶梯与权限点**并存**——本期未迁移的路由（canonical 管理、import_items、stocktake CSV、forecast 非 index、procurement、store_ordering DC list/ship、reports 营业额写）保持 `require_role`/`require_platform_admin`，语义零变化。回归：`tests/test_route_permission_matrix.py`（49 用例）+ `tests/test_master_db_migrate.py`（RBAC 7 用例）。设计见 `docs/2026-10-12-permission-spec.md` / `-architecture.md` / `-implementation-plan.md`。
 
-**管理 UI（阶段 1）**：`users.list_users` 向 `templates/users.html` 注入 `role_options`（`[{code,label}]`，**来源 `permissions_manifest`，顺序 = `BUILTIN_ROLE_CODES`**（staff→manager→admin→viewer→finance→order_ops），`label` 取自 `ROLE_META`）；模板的角色选项与标签**一律渲染 `role_options`**——模板不得硬编码角色名单/中文名。**绑定校验与展示同源**：`blueprints/users.py::VALID_ROLES = set(BUILTIN_ROLE_CODES)`（6 包，取代旧 `ROLE_RANK` 仅 3 阶梯包）——管理员可把用户绑定到旁支角色 `viewer`/`finance`/`order_ops`；未知角色 code 由 `_parse_binding` 在绑定层先拒（与运行时 JOIN 空集 fail-closed 呼应）。角色标签样式见 `static/role-tags.css`（语义：实心=可写 / 描边=只读；`viewer` 虚线、`finance` teal 描边、平台管理员琥珀）。阶段 2 的 `/admin/permissions` 权限矩阵视图见 Spec §7。
+**管理 UI（阶段 1）**：`users.list_users` 向 `templates/users.html` 注入 `role_options`（`[{code,label}]`，**来源 `permissions_manifest`，顺序 = `BUILTIN_ROLE_CODES`**（staff→manager→admin→viewer→finance→order_ops→item_ops），`label` 取自 `ROLE_META`）；模板的角色选项与标签**一律渲染 `role_options`**——模板不得硬编码角色名单/中文名。**绑定校验与展示同源**：`blueprints/users.py::VALID_ROLES = set(BUILTIN_ROLE_CODES)`（7 包）——管理员可把用户绑定到旁支角色含 `item_ops`；未知角色 code 由 `_parse_binding` 在绑定层先拒（与运行时 JOIN 空集 fail-closed 呼应）。角色标签样式见 `static/role-tags.css`（语义：实心=可写 / 描边=只读；`viewer` 虚线、`finance` teal 描边、平台管理员琥珀）。阶段 2 的 `/admin/permissions` 权限矩阵视图见 Spec §7。
+
+**品项生命周期 MCP（Issue #69）**：专属 path `/api/v1/item-lifecycle*`（8 工具），服务层 `mcp_server/service/item_lifecycle.py` 复用 `canonical_pure` / `store_ordering_pure` / `item_routing_pure`，但**不**签发全局 `/api/v1/canonical*` 写（普通 `canonical_fanout` 未按目标仓逐项鉴权）。写须显式仓白名单 + `bound_actor_id` 非管理员；下架只改门店 `items.is_orderable`，禁止改 `is_active`。订货目录在有门店上下文时要求门店绑定且门店可订，与加购/提交一致。签发见 `docs/runbooks/gene-item-lifecycle-issuance.md`；审计表 `item_lifecycle_audit`。
 
 ---
 

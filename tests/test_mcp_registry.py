@@ -42,21 +42,31 @@ WMS_READS = {"wms_stock_list", "wms_stock_summary", "wms_documents_list", "wms_d
 def test_registry_matches_every_implementation_and_dispatch():
     mcp_contracts.validate_implementation_set()
     names = {entry.name for entry in registry.REGISTRY}
-    assert len(names) == len(registry.REGISTRY) == 41
+    assert len(names) == len(registry.REGISTRY) == 49
     assert {tool.name for tool in get_tools()} == set(server._tool_map) == set(LEGACY_NAMES)
-    assert len(LEGACY_NAMES) == 36
+    assert len(LEGACY_NAMES) == 44
     assert names - set(LEGACY_NAMES) == ROUTING | {"wms_document_lines", "production_consumption"}
     assert server._tool_map == registry.get_handlers()
     order_writes = {
         "store_order_review", "store_order_ship",
         "store_order_create", "store_order_change_submit",
     }
+    lifecycle_tools = {
+        "item_lifecycle_list", "item_lifecycle_detail",
+        "item_lifecycle_create", "item_lifecycle_update",
+        "item_lifecycle_set_source", "item_lifecycle_publish",
+        "item_lifecycle_set_orderable", "item_lifecycle_delist",
+    }
+    lifecycle_writes = lifecycle_tools - {
+        "item_lifecycle_list", "item_lifecycle_detail",
+    }
     assert {e.name for e in registry.REGISTRY if not e.bot_approved} == (
-        CANONICAL_WRITES | WMS_READS | ROUTING | order_writes | {"production_consumption"}
+        CANONICAL_WRITES | WMS_READS | ROUTING | order_writes | lifecycle_tools
+        | {"production_consumption"}
     )
     assert sum(e.external_subset for e in registry.REGISTRY) == 19
     assert sum(e.bot_approved for e in registry.REGISTRY) == 22
-    assert {e.name for e in registry.REGISTRY if e.mode == 'write'} == CANONICAL_WRITES | order_writes | {
+    assert {e.name for e in registry.REGISTRY if e.mode == 'write'} == CANONICAL_WRITES | order_writes | lifecycle_writes | {
         'restock_create', 'outbound_create', 'outbound_rollback', 'routing_pause_item', 'routing_restore_item',
     }
     for entry in registry.REGISTRY:
@@ -307,6 +317,57 @@ def test_registered_tool_real_serialized_shape(contract_env, name, monkeypatch):
             'order_id': 1, 'actor_id': 1, 'current_warehouse_code': 'wh_a',
             'request_key': 'shape-chg', 'intent': {'reason': 'x'},
         },
+        'item_lifecycle_list': {},
+        'item_lifecycle_detail': {'canonical_id': 1},
+        'item_lifecycle_create': {
+            'actor_id': 1, 'name': '生命周期合成', 'unit': '件',
+        },
+        'item_lifecycle_update': {'actor_id': 1, 'canonical_id': 1, 'name': '改名'},
+        'item_lifecycle_set_source': {
+            'actor_id': 1, 'canonical_id': 1, 'source_warehouse_code': 'wh_b',
+        },
+        'item_lifecycle_publish': {
+            'actor_id': 1, 'canonical_id': 1, 'store_warehouse_codes': ['wh_a'],
+        },
+        'item_lifecycle_set_orderable': {
+            'actor_id': 1, 'canonical_id': 1, 'warehouse_code': 'wh_b',
+            'is_orderable': False,
+        },
+        'item_lifecycle_delist': {
+            'actor_id': 1, 'canonical_id': 1, 'store_warehouse_code': 'wh_a',
+        },
+    }
+    lifecycle_payloads = {
+        'item_lifecycle_list': {
+            'items': [{'id': 1, 'name': 'x'}], 'total': 1, 'limit': 200,
+            'offset': 0, 'truncated': False,
+        },
+        'item_lifecycle_detail': {
+            'canonical': {'id': 1}, 'bindings': [], 'bound_warehouse_count': 0,
+            'source_warehouse_code': None,
+        },
+        'item_lifecycle_create': {
+            'applied': True, 'canonical': {'id': 2, 'name': '生命周期合成'},
+        },
+        'item_lifecycle_update': {
+            'applied': True, 'canonical': {'id': 1, 'name': '改名'},
+        },
+        'item_lifecycle_set_source': {
+            'applied': True, 'canonical_id': 1, 'source_warehouse_code': 'wh_b',
+            'is_orderable': False,
+        },
+        'item_lifecycle_publish': {
+            'applied': True, 'canonical_id': 1, 'source_warehouse_code': 'wh_b',
+            'store_warehouse_codes': ['wh_a'], 'is_orderable': True,
+        },
+        'item_lifecycle_set_orderable': {
+            'applied': True, 'canonical_id': 1, 'warehouse_code': 'wh_b',
+            'is_orderable': False,
+        },
+        'item_lifecycle_delist': {
+            'applied': True, 'canonical_id': 1, 'store_warehouse_code': 'wh_a',
+            'is_orderable': False, 'is_active': 1,
+        },
     }
     order_write_payloads = {
         'store_order_review': {
@@ -349,6 +410,16 @@ def test_registered_tool_real_serialized_shape(contract_env, name, monkeypatch):
             lambda args, ctx=None: order_write_payloads[name],
         )
         monkeypatch.setitem(server._tool_map, name, lambda args: order_write_payloads[name])
+    if name in lifecycle_payloads:
+        import mcp_server.protocol.tools.item_lifecycle as life_tools
+        monkeypatch.setattr(
+            life_tools, f'{name}_impl',
+            lambda args, ctx=None, _n=name: lifecycle_payloads[_n],
+        )
+        monkeypatch.setitem(
+            server._tool_map, name,
+            lambda args, _n=name: lifecycle_payloads[_n],
+        )
     if name == 'canonical_claim':
         with sqlite3.connect(path / 'wh_a.db') as conn:
             conn.execute('UPDATE items SET canonical_id=NULL WHERE id=1')
@@ -453,7 +524,7 @@ def test_documented_health_auth_and_db_status_use_actual_app(registry_db, monkey
 
 
 @pytest.mark.parametrize('old,new', [
-    ('实时 41 项', '合计 27 项'),
+    ('实时 49 项', '合计 27 项'),
     ('`store_order_list` / `store_order_detail`', '未说明订单范围'),
     ('[完整工具台账](./registry.md)', '没有权威台账链接'),
 ])

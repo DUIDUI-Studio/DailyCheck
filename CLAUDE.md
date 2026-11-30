@@ -134,12 +134,12 @@ docs/
   superpowers/             # 开发计划文档
 ```
 
-## MCP 服务器（41 个工具）
+## MCP 服务器（49 个工具）
 
 权威登记：`mcp_server/protocol/registry.py`；完整生成台账与实调输出契约见
 [`registry.md`](docs/integrations/dailycheck-mcp/registry.md) / `registry.json`。
-`python -m scripts.mcp_contracts --check` 校验41项与实现/生成文档，外部 `tools.json`
-明确仅19项；Bot批准池仍22项，七项canonical写禁止Bot执行。
+`python -m scripts.mcp_contracts --check` 校验49项与实现/生成文档，外部 `tools.json`
+明确仅19项；Bot批准池仍22项，七项canonical写与品项生命周期写禁止Bot执行。
 
 通过 Model Context Protocol 提供 AI Agent 数据访问能力。支持两种传输模式：
 - **stdio**: 本地 Claude Code 使用（`flask mcp`）
@@ -180,6 +180,14 @@ docs/
 | `store_order_ship` | 按行来源仓发货（op_no 幂等） |
 | `store_order_create` | 创建门店订货或总仓调货 |
 | `store_order_change_submit` | 提交订单变更申请（不接受） |
+| `item_lifecycle_list` | Gene 品项生命周期：列主数据 |
+| `item_lifecycle_detail` | Gene 品项生命周期：详情与范围内绑定 |
+| `item_lifecycle_create` | Gene 品项生命周期：新建主数据（无价格） |
+| `item_lifecycle_update` | Gene 品项生命周期：更新白名单字段 |
+| `item_lifecycle_set_source` | Gene 品项生命周期：唯一来源仓映射 |
+| `item_lifecycle_publish` | Gene 品项生命周期：发布到目标门店 |
+| `item_lifecycle_set_orderable` | Gene 品项生命周期：切换可订（不改 is_active） |
+| `item_lifecycle_delist` | Gene 品项生命周期：门店下架（仅 is_orderable） |
 | `wms_stock_list` | 外部 WMS（朴宇冷库）本货主当前库存明细（只读） |
 | `wms_stock_summary` | 外部 WMS 本货主分仓汇总（只读） |
 | `wms_documents_list` | 外部 WMS 本货主出入库单据（只读） |
@@ -213,6 +221,7 @@ docs/
 | `staff` | 1 | 普通员工 |
 | `manager` | 2 | 经理 |
 | `admin` | 3 | 仓库管理员 |
+| `viewer` / `finance` / `order_ops` / `item_ops` | — | 旁支包（rank 空；订单或品项生命周期专属） |
 | `is_admin` | — | 平台管理员（全局绕过仓库角色检查） |
 
 权限装饰器：`@require_login`、`@require_role(min_role)`、`@require_platform_admin`

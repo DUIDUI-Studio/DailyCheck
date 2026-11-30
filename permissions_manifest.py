@@ -14,7 +14,7 @@
 from __future__ import annotations
 
 # ---------------------------------------------------------------------------
-# 权限点目录（26 点：order 6 / stock 6 / item 6 / report 3 / admin 5）
+# 权限点目录（30 点：order 6 / stock 6 / item 10 / report 3 / admin 5）
 #   category  : 分组（UI 矩阵分域）
 #   risk      : 'normal' | 'sensitive' | 'critical'（UI 高亮 + 测试断言）
 #   description: 中文可读
@@ -41,6 +41,11 @@ PERMISSION_CATALOG: dict[str, dict[str, str]] = {
     "item.delete":             {"category": "item",   "risk": "critical",  "description": "删除品项（历史倒挂点；维持平台级）"},
     "item.price.view":         {"category": "item",   "risk": "sensitive", "description": "查看售价 / 成本字段（单品上下文）"},
     "item.price.edit":         {"category": "item",   "risk": "critical",  "description": "编辑售价 / 采购价（Q6 canonical_managed）"},
+    # item.lifecycle.* —— Gene 品项上线旁支专用；不含价格 / 库存 / 平台主数据总闸
+    "item.lifecycle.create":   {"category": "item",   "risk": "sensitive", "description": "品项生命周期：新建主数据（无价格）"},
+    "item.lifecycle.update":   {"category": "item",   "risk": "sensitive", "description": "品项生命周期：更新单位规格等白名单字段"},
+    "item.lifecycle.publish":  {"category": "item",   "risk": "sensitive", "description": "品项生命周期：来源仓映射与目标门店发布"},
+    "item.lifecycle.orderable":{"category": "item",   "risk": "sensitive", "description": "品项生命周期：可订开关与门店下架（不改 is_active）"},
     # report.*
     "report.view":             {"category": "report", "risk": "normal",    "description": "查看非成本报表"},
     "report.export":           {"category": "report", "risk": "sensitive", "description": "导出报表（CSV）"},
@@ -54,8 +59,8 @@ PERMISSION_CATALOG: dict[str, dict[str, str]] = {
 }
 
 # ---------------------------------------------------------------------------
-# 6 个内置角色包（Spec 附录 A + order_ops 旁支）
-#   阶梯包 staff ⊆ manager ⊆ admin；viewer / finance / order_ops 为旁支（rank=None）
+# 7 个内置角色包（Spec 附录 A + order_ops / item_ops 旁支）
+#   阶梯包 staff ⊆ manager ⊆ admin；viewer / finance / order_ops / item_ops 为旁支
 # ---------------------------------------------------------------------------
 ROLE_PACKAGES: dict[str, frozenset[str]] = {
     "staff": frozenset({
@@ -89,18 +94,27 @@ ROLE_PACKAGES: dict[str, frozenset[str]] = {
     "order_ops": frozenset({
         "order.create", "order.approve", "order.ship", "transfer.create",
     }),
+    # 品项生命周期旁支：建档/更新白名单字段/发布/可订下架。
+    # 不含价格、库存调整、全局 canonical 管理或平台权；缺货停订仍走 routing_*。
+    "item_ops": frozenset({
+        "item.lifecycle.create",
+        "item.lifecycle.update",
+        "item.lifecycle.publish",
+        "item.lifecycle.orderable",
+    }),
 }
 
-# 内置包 code（6 个：阶梯 3 + 旁支 3）
+# 内置包 code（7 个：阶梯 3 + 旁支 4）
 BUILTIN_ROLE_CODES: tuple[str, ...] = (
-    "staff", "manager", "admin", "viewer", "finance", "order_ops",
+    "staff", "manager", "admin", "viewer", "finance", "order_ops", "item_ops",
 )
 # 阶梯三包（只此三者参与包含关系断言）
 LADDER_ROLE_CODES: tuple[str, ...] = ("staff", "manager", "admin")
 
 # 权限数契约（播种断言 / 测试核对基准）
 BUILTIN_PACKAGE_SIZES: dict[str, int] = {
-    "staff": 10, "manager": 18, "admin": 19, "viewer": 3, "finance": 4, "order_ops": 4,
+    "staff": 10, "manager": 18, "admin": 19, "viewer": 3, "finance": 4,
+    "order_ops": 4, "item_ops": 4,
 }
 
 # 角色显示名 + rank（rank=None 表示旁支，不参与阶梯）
@@ -111,6 +125,7 @@ ROLE_META: dict[str, tuple[str, int | None]] = {
     "viewer":  ("只读/审计", None),
     "finance": ("财务", None),
     "order_ops": ("订单作业", None),
+    "item_ops": ("品项作业", None),
 }
 
 # 平台级点（不进任何角色包）：admin.* 5 + item.delete + order.cancel.any

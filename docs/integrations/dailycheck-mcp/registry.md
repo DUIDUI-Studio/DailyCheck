@@ -2,7 +2,7 @@
 
 Source: `mcp_server/protocol/registry.py`. Regenerate with `python -m scripts.mcp_contracts --write`; verify in CI with `python -m scripts.mcp_contracts --check`.
 
-Runtime: **41** tools; external integration subset: **19**; Bot approved: **22**; business writes: **16**.
+Runtime: **49** tools; external integration subset: **19**; Bot approved: **22**; business writes: **22**.
 
 `registry.json` contains every input declaration, handler, minimum output JSON shape, ACL enforcement/scope, test reference and compatibility status. `tools.json` intentionally publishes only the external integration subset. Neither file grants permissions.
 
@@ -43,6 +43,14 @@ Read/write classifies business intent; legacy HTTP/stdio reads may run migration
 | `store_order_ship` | store_order | write | `POST /api/v1/store-orders/<id>/ship` | handler | operator warehouse must be in token scope and own the shipped lines | no | no |
 | `store_order_create` | store_order | write | `POST /api/v1/store-orders` | handler | store/from/to warehouses must be in token scope | no | no |
 | `store_order_change_submit` | store_order | write | `POST /api/v1/store-orders/<id>/changes` | handler | all participants in token scope; Web order.approve for actor | no | no |
+| `item_lifecycle_list` | item_lifecycle | read | `GET /api/v1/item-lifecycle` | handler | token read path; warehouse scope does not hide master rows | no | no |
+| `item_lifecycle_detail` | item_lifecycle | read | `GET /api/v1/item-lifecycle/<id>` | handler | bindings filtered to token warehouses | no | no |
+| `item_lifecycle_create` | item_lifecycle | write | `POST /api/v1/item-lifecycle` | handler | bound actor; scoped warehouses; no price writes | no | no |
+| `item_lifecycle_update` | item_lifecycle | write | `POST /api/v1/item-lifecycle/<id>/update` | handler | bound actor with item.lifecycle.update | no | no |
+| `item_lifecycle_set_source` | item_lifecycle | write | `POST /api/v1/item-lifecycle/<id>/source` | handler | source DC must be in token scope; per-warehouse ACL | no | no |
+| `item_lifecycle_publish` | item_lifecycle | write | `POST /api/v1/item-lifecycle/<id>/publish` | handler | each target store and source DC checked individually | no | no |
+| `item_lifecycle_set_orderable` | item_lifecycle | write | `POST /api/v1/item-lifecycle/<id>/orderable` | handler | warehouse in token scope; item.lifecycle.orderable | no | no |
+| `item_lifecycle_delist` | item_lifecycle | write | `POST /api/v1/item-lifecycle/<id>/delist` | handler | storefront in token scope; does not touch is_active | no | no |
 | `wms_stock_list` | wms | read | `GET /api/v1/wms/stock` | handler | tenant fixed by server config; caller cannot widen it | yes | no |
 | `wms_stock_summary` | wms | read | `GET /api/v1/wms/stock/summary` | handler | tenant fixed by server config; caller cannot widen it | yes | no |
 | `wms_documents_list` | wms | read | `GET /api/v1/wms/documents` | handler | tenant fixed by server config; caller cannot widen it | yes | no |

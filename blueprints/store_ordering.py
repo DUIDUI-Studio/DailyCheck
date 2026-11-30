@@ -688,12 +688,21 @@ def submit_order_route() -> str:
         flash("购物车为空")
         return redirect(url_for("store_ordering.cart_view"))
 
-    # v3.1: 校验购物车里品项在来源仓仍可订（防止「先加购后被下架」漏提交）
+    # v3.1 + #69: 来源仓可订 + 门店绑定/门店可订（下架只改 is_orderable）
     cart_canonicals = [int(it["canonical_id"]) for it in items if it.get("canonical_id")]
     if multi:
         unorderable = sop.list_unorderable_routed_canonicals(master, cart_canonicals)
     else:
         unorderable = sop.list_unorderable_cart_canonicals(master, dc_code, cart_canonicals)
+    store_blocked = sop.list_store_blocked_cart_canonicals(
+        master, store_code, cart_canonicals,
+    )
+    if store_blocked:
+        seen = {int(u["canonical_id"]) for u in unorderable}
+        for row in store_blocked:
+            if int(row["canonical_id"]) not in seen:
+                unorderable.append(row)
+                seen.add(int(row["canonical_id"]))
 
     paused_ids = sop.paused_canonical_ids(master)
     stockouts = [it["name"] for it in items if it["canonical_id"] in paused_ids]

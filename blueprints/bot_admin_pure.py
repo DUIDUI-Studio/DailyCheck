@@ -1,6 +1,6 @@
 """`/admin/bot-agent` 的纯逻辑（Issue #79 PR1 / #80 PR2）。
 
-行集合来自运行时 ``get_tools()``（当前 36 项）+ bot 自有 5 项 = 41 主行；
+行集合来自运行时 ``get_tools()``（当前 44 项）+ bot 自有 5 项 = 49 主行；
 四个旧名作为已接入的兼容子条目挂在对应 MCP 行下（D1=A）。
 这里只提供**展示元数据**，不复制/替代注册清单 —— 新增注册项没有元数据也会
 出现在页面上，标成「待确认」，且不会因此获得执行能力。
@@ -49,6 +49,14 @@ MCP_TOOL_META: dict[str, tuple[str, bool]] = {
     "store_order_ship": ("按行发货（写；assert_ship_permission / order.ship）。", True),
     "store_order_create": ("创建门店订单或 DC 调拨（写；order.create / transfer.create）。", True),
     "store_order_change_submit": ("提交订单变更申请（写；不自动接受）。", True),
+    "item_lifecycle_list": ("品项生命周期列表（Gene 专属；只读）。", False),
+    "item_lifecycle_detail": ("品项生命周期详情与范围内绑定（只读）。", False),
+    "item_lifecycle_create": ("品项生命周期新建主数据（无价格；写）。", True),
+    "item_lifecycle_update": ("品项生命周期更新白名单字段（写）。", True),
+    "item_lifecycle_set_source": ("品项生命周期设置唯一来源仓（写）。", True),
+    "item_lifecycle_publish": ("品项生命周期发布到目标门店（写）。", True),
+    "item_lifecycle_set_orderable": ("品项生命周期切换可订（写；不改 is_active）。", True),
+    "item_lifecycle_delist": ("品项生命周期门店下架（写；仅 is_orderable）。", True),
     "wms_stock_list": ("外部 WMS（租仓方）本货主库存明细，只读。", False),
     "wms_stock_summary": ("外部 WMS 本货主分仓汇总，只读。", False),
     "wms_documents_list": ("外部 WMS 本货主出入库单据，只读。", False),
@@ -139,7 +147,7 @@ def build_tool_rows(
     effective: BotAgentConfig,
     counts: dict[str, int],
 ) -> list[ToolRow]:
-    """41 主行：实时 MCP 注册项 + bot 五自有；旧名只作为子条目。"""
+    """49 主行：实时 MCP 注册项 + bot 五自有；旧名只作为子条目。"""
     rows: list[ToolRow] = []
 
     for tool in mcp_tools:

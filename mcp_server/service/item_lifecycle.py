@@ -1,0 +1,621 @@
+"""Gene 品项生命周期 MCP 写服务（Issue #69）。
+
+复用 canonical_pure / store_ordering_pure / item_routing_pure，不开放全局
+``/api/v1/canonical*`` 写 path。写操作要求：
+  - 显式仓库白名单（拒绝 ``allowed_warehouses is None``）
+  - 经典 token 绑定活跃非管理员 ``bound_actor_id``
+  - 操作者对目标仓持有对应 ``item.lifecycle.*`` 权限点
+  - 禁止改价格、禁止改 ``items.is_active``（下架只改 ``is_orderable``）
+"""
+from __future__ import annotations
+
+import json
+import sqlite3
+from datetime import datetime
+from typing import Any
+
+import blueprints.canonical_pure as cp
+import blueprints.item_routing_pure as irp
+import blueprints.order_changes_pure as ocp
+import blueprints.store_ordering_pure as sop
+import config
+from db import migrate_warehouse_db_columns
+from mcp_server.data.master import resolve_warehouse
+from mcp_server.data.unit_of_work import master_connection
+from mcp_server.infra.errors import ForbiddenError, NotFoundError, ValidationError
+from mcp_server.service.auth import AuthContext, check_warehouse
+from warehouse_paths import resolve_warehouse_path
+
+_UPDATE_FIELDS = frozenset({
+    "name", "unit", "gram_per_unit", "aux_unit", "aux_rate",
+    "category_code", "barcode",
+})
+_FORBIDDEN_UPDATE = frozenset({
+    "selling_price", "unit_cost", "status", "quantity", "safety_stock",
+    "is_active", "canonical_sku", "id",
+})
+
+
+def _now() -> str:
+    return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _require_write_scope(ctx: AuthContext) -> list[str]:
+    if ctx.read_only:
+        raise ForbiddenError("forbidden_read_only")
+    codes = ctx.allowed_warehouses
+    if codes is None:
+        raise ForbiddenError("forbidden_unscoped_write")
+    if not codes:
+        raise ForbiddenError("forbidden_warehouse")
+    return list(codes)
+
+
+def _resolve_write_actor(ctx: AuthContext, conn, actor_id: object) -> tuple[int, int, str]:
+    bound = ctx.bound_actor_id
+    if bound is None:
+        raise ForbiddenError("forbidden_unbound_actor")
+    try:
+        bound_id = int(bound)
+    except (TypeError, ValueError):
+        raise ForbiddenError("forbidden_unbound_actor") from None
+    if bound_id <= 0:
+        raise ForbiddenError("forbidden_unbound_actor")
+
+    if actor_id is not None and str(actor_id).strip() != "":
+        try:
+            presented = int(actor_id)
+        except (TypeError, ValueError):
+            raise ValidationError("actor_id required") from None
+        if presented != bound_id:
+            raise ForbiddenError("forbidden_actor_mismatch")
+
+    row = conn.execute(
+        "SELECT id, username, is_active, tenant_id, is_admin FROM users WHERE id=?",
+        (bound_id,),
+    ).fetchone()
+    if row is None or not row["is_active"]:
+        raise ForbiddenError("forbidden_actor")
+    if bool(row["is_admin"]):
+        raise ForbiddenError("forbidden_admin_actor")
+    return int(row["id"]), int(row["tenant_id"]), str(row["username"])
+
+
+def _require_actor_permission(
+    conn, actor_id: int, tenant_id: int, warehouses: list[str], permission: str,
+) -> None:
+    if not warehouses:
+        raise ForbiddenError("forbidden_actor_permission")
+    for code in warehouses:
+        wh = conn.execute(
+            "SELECT tenant_id FROM warehouses WHERE code=?", (code,),
+        ).fetchone()
+        if wh is None or int(wh["tenant_id"]) != tenant_id:
+            raise ForbiddenError("forbidden_actor_permission")
+        if not ocp._has_permission(conn, actor_id, code, permission, tenant_id):
+            raise ForbiddenError("forbidden_actor_permission")
+
+
+def _require_warehouses(ctx: AuthContext, *codes: str) -> None:
+    for code in codes:
+        if not code or not check_warehouse(ctx, code):
+            raise ForbiddenError("forbidden_warehouse")
+
+
+def _open_warehouse(db_path: str) -> sqlite3.Connection:
+    path = resolve_warehouse_path(db_path, config.BASE_DIR, db_dir=config.DB_DIR)
+    migrate_warehouse_db_columns(path)
+    conn = sqlite3.connect(path)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON")
+    return conn
+
+
+def _warehouse_row(conn, code: str) -> sqlite3.Row:
+    row = conn.execute(
+        "SELECT code, db_path, warehouse_type, tenant_id FROM warehouses WHERE code=?",
+        (code,),
+    ).fetchone()
+    if row is None:
+        raise NotFoundError("warehouse_not_found")
+    return row
+
+
+def _assert_dc(conn, code: str, tenant_id: int) -> sqlite3.Row:
+    row = _warehouse_row(conn, code)
+    if int(row["tenant_id"]) != tenant_id:
+        raise ForbiddenError("forbidden_actor_permission")
+    if row["warehouse_type"] != "distribution_center":
+        raise ValidationError("source_warehouse must be distribution_center")
+    return row
+
+
+def _assert_store(conn, code: str, tenant_id: int) -> sqlite3.Row:
+    row = _warehouse_row(conn, code)
+    if int(row["tenant_id"]) != tenant_id:
+        raise ForbiddenError("forbidden_actor_permission")
+    if row["warehouse_type"] != "storefront":
+        raise ValidationError("target store must be storefront")
+    return row
+
+
+def _audit(
+    conn,
+    *,
+    actor_id: int,
+    username: str,
+    action: str,
+    canonical_id: int | None,
+    warehouses: list[str],
+    detail: dict[str, Any],
+) -> None:
+    """Append master.item_lifecycle_audit（表由 migrate 幂等创建）。"""
+    _ensure_audit_table(conn)
+    conn.execute(
+        """INSERT INTO item_lifecycle_audit
+           (actor_id, username, action, canonical_id, warehouse_codes_json,
+            detail_json, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?)""",
+        (
+            actor_id,
+            username,
+            action,
+            canonical_id,
+            json.dumps(sorted(warehouses), ensure_ascii=False),
+            json.dumps(detail, ensure_ascii=False),
+            _now(),
+        ),
+    )
+    conn.commit()
+
+
+def _ensure_audit_table(conn) -> None:
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS item_lifecycle_audit (
+               id INTEGER PRIMARY KEY AUTOINCREMENT,
+               actor_id INTEGER NOT NULL,
+               username TEXT,
+               action TEXT NOT NULL,
+               canonical_id INTEGER,
+               warehouse_codes_json TEXT,
+               detail_json TEXT,
+               created_at TEXT NOT NULL
+           )"""
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_item_lifecycle_audit_created "
+        "ON item_lifecycle_audit(created_at)"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_item_lifecycle_audit_canonical "
+        "ON item_lifecycle_audit(canonical_id)"
+    )
+
+
+def _fanout_to(
+    master_conn,
+    warehouse_codes: list[str],
+    canonical_ids: list[int],
+    *,
+    actor_id: int,
+    summary: str,
+) -> dict:
+    wh_db_map: dict[str, sqlite3.Connection] = {}
+    try:
+        for code in warehouse_codes:
+            wh = resolve_warehouse(code)
+            if wh is None:
+                raise NotFoundError("warehouse_not_found")
+            wh_db_map[code] = _open_warehouse(wh["db_path"])
+        return cp.fanout_canonical_items(
+            master_conn,
+            wh_db_map,
+            canonical_ids=canonical_ids,
+            warehouse_codes=list(warehouse_codes),
+            action="overwrite",
+            force=False,
+            started_by=actor_id,
+            summary=summary,
+        )
+    except ValueError as e:
+        raise ValidationError(str(e)) from None
+    finally:
+        for c in wh_db_map.values():
+            try:
+                c.close()
+            except Exception:  # noqa: BLE001
+                pass
+
+
+# ── reads ─────────────────────────────────────────────────────────────
+
+def list_items(
+    ctx: AuthContext,
+    *,
+    status: str | None = None,
+    category_code: str | None = None,
+    q: str | None = None,
+    limit: int = 200,
+    offset: int = 0,
+) -> dict:
+    if ctx.allowed_warehouses is None:
+        # 通配读仍允许列主数据，但不返回跨仓绑定细节（写入口另限）
+        pass
+    limit = max(1, min(int(limit), 500))
+    offset = max(0, int(offset))
+    with master_connection(read_only=True) as conn:
+        items = cp.list_canonical_items(
+            conn,
+            status=status or None,
+            category_code=category_code or None,
+            q=q or None,
+            limit=limit,
+            offset=offset,
+        )
+        total = cp.count_canonical_items(
+            conn,
+            status=status or None,
+            category_code=category_code or None,
+            q=q or None,
+        )
+    return {
+        "items": items,
+        "total": total,
+        "limit": limit,
+        "offset": offset,
+        "truncated": total > offset + len(items),
+    }
+
+
+def get_detail(ctx: AuthContext, canonical_id: int) -> dict:
+    with master_connection(read_only=True) as conn:
+        try:
+            detail = cp.get_canonical_item_detail(conn, int(canonical_id))
+        except ValueError as e:
+            raise NotFoundError(str(e)) from None
+        raw = cp.collect_bindings(
+            conn,
+            warehouse_types=cp.BINDING_ALL_TYPES,
+            read_only=True,
+            base_dir=ctx.warehouse_base_dir,
+        )
+        route = irp.get_routing(conn, int(canonical_id))
+    matching: list[dict] = []
+    for wh_code, rows in raw.items():
+        if ctx.allowed_warehouses is not None and wh_code not in ctx.allowed_warehouses:
+            continue
+        for r in rows:
+            if r.get("canonical_id") == int(canonical_id):
+                matching.append({"warehouse_code": wh_code, **r})
+    if route is not None and ctx.allowed_warehouses is not None and route not in ctx.allowed_warehouses:
+        route = None
+    return {
+        "canonical": detail,
+        "bindings": matching,
+        "bound_warehouse_count": len({m["warehouse_code"] for m in matching}),
+        "source_warehouse_code": route,
+    }
+
+
+# ── writes ────────────────────────────────────────────────────────────
+
+def create_item(
+    ctx: AuthContext,
+    *,
+    actor_id: object,
+    name: str,
+    unit: str,
+    category_code: str | None = None,
+    gram_per_unit: float = 0,
+    aux_unit: str | None = None,
+    aux_rate: float = 0,
+    barcode: str | None = None,
+) -> dict:
+    scope = _require_write_scope(ctx)
+    if not name or not str(name).strip():
+        raise ValidationError("name required")
+    if not unit or not str(unit).strip():
+        raise ValidationError("unit required")
+    with master_connection() as conn:
+        actor, tenant_id, username = _resolve_write_actor(ctx, conn, actor_id)
+        _require_actor_permission(
+            conn, actor, tenant_id, scope, "item.lifecycle.create",
+        )
+        try:
+            row = cp.create_canonical_item(
+                conn,
+                name=str(name).strip(),
+                unit=str(unit).strip(),
+                category_code=category_code,
+                gram_per_unit=float(gram_per_unit or 0),
+                aux_unit=aux_unit,
+                aux_rate=float(aux_rate or 0),
+                barcode=barcode,
+                status="active",
+                selling_price=None,
+                unit_cost=None,
+                created_from="item_lifecycle",
+                created_by=actor,
+            )
+        except ValueError as e:
+            raise ValidationError(str(e)) from None
+        _audit(
+            conn,
+            actor_id=actor,
+            username=username,
+            action="item_lifecycle.create",
+            canonical_id=int(row["id"]),
+            warehouses=scope,
+            detail={"name": row["name"], "unit": row["unit"], "sku": row["canonical_sku"]},
+        )
+    return {"applied": True, "canonical": row}
+
+
+def update_item(
+    ctx: AuthContext,
+    *,
+    actor_id: object,
+    canonical_id: int,
+    fields: dict[str, Any],
+) -> dict:
+    scope = _require_write_scope(ctx)
+    bad = set(fields) & _FORBIDDEN_UPDATE
+    if bad:
+        raise ForbiddenError("forbidden_field")
+    unknown = set(fields) - _UPDATE_FIELDS
+    if unknown:
+        raise ValidationError(f"unsupported fields: {sorted(unknown)}")
+    clean = {k: v for k, v in fields.items() if k in _UPDATE_FIELDS}
+    if not clean:
+        raise ValidationError("no fields to update")
+    with master_connection() as conn:
+        actor, tenant_id, username = _resolve_write_actor(ctx, conn, actor_id)
+        _require_actor_permission(
+            conn, actor, tenant_id, scope, "item.lifecycle.update",
+        )
+        try:
+            row = cp.update_canonical_item(conn, int(canonical_id), clean)
+        except ValueError as e:
+            msg = str(e)
+            if "不存在" in msg:
+                raise NotFoundError(msg) from None
+            raise ValidationError(msg) from None
+        _audit(
+            conn,
+            actor_id=actor,
+            username=username,
+            action="item_lifecycle.update",
+            canonical_id=int(canonical_id),
+            warehouses=scope,
+            detail={"fields": sorted(clean)},
+        )
+    return {"applied": True, "canonical": row}
+
+
+def set_source(
+    ctx: AuthContext,
+    *,
+    actor_id: object,
+    canonical_id: int,
+    source_warehouse_code: str,
+) -> dict:
+    _require_write_scope(ctx)
+    _require_warehouses(ctx, source_warehouse_code)
+    with master_connection() as conn:
+        actor, tenant_id, username = _resolve_write_actor(ctx, conn, actor_id)
+        _require_actor_permission(
+            conn, actor, tenant_id, [source_warehouse_code], "item.lifecycle.publish",
+        )
+        _assert_dc(conn, source_warehouse_code, tenant_id)
+        existing = conn.execute(
+            "SELECT id FROM canonical_items WHERE id=?", (int(canonical_id),),
+        ).fetchone()
+        if existing is None:
+            raise NotFoundError("canonical_not_found")
+        fanout = _fanout_to(
+            conn,
+            [source_warehouse_code],
+            [int(canonical_id)],
+            actor_id=actor,
+            summary="item_lifecycle.set_source",
+        )
+        # 新建/映射后强制来源仓不可订，直至显式 publish。
+        sop.set_warehouse_item_orderable(
+            conn, source_warehouse_code, int(canonical_id), False,
+            require_canonical_active=True,
+        )
+        try:
+            irp.set_routing(
+                conn, int(canonical_id), source_warehouse_code, actor_id=actor,
+            )
+            conn.commit()
+        except irp.StockoutPausedError as e:
+            raise ValidationError(str(e)) from None
+        except ValueError as e:
+            raise ValidationError(str(e)) from None
+        _audit(
+            conn,
+            actor_id=actor,
+            username=username,
+            action="item_lifecycle.set_source",
+            canonical_id=int(canonical_id),
+            warehouses=[source_warehouse_code],
+            detail={
+                "source_warehouse_code": source_warehouse_code,
+                "fanout_event_id": fanout.get("event_id"),
+                "is_orderable": 0,
+            },
+        )
+    return {
+        "applied": True,
+        "canonical_id": int(canonical_id),
+        "source_warehouse_code": source_warehouse_code,
+        "is_orderable": False,
+        "fanout": fanout,
+    }
+
+
+def publish(
+    ctx: AuthContext,
+    *,
+    actor_id: object,
+    canonical_id: int,
+    store_warehouse_codes: list[str],
+    enable_orderable: bool = True,
+) -> dict:
+    _require_write_scope(ctx)
+    stores = [str(c).strip() for c in (store_warehouse_codes or []) if str(c).strip()]
+    if not stores:
+        raise ValidationError("store_warehouse_codes required")
+    _require_warehouses(ctx, *stores)
+    with master_connection() as conn:
+        actor, tenant_id, username = _resolve_write_actor(ctx, conn, actor_id)
+        for code in stores:
+            _assert_store(conn, code, tenant_id)
+        _require_actor_permission(
+            conn, actor, tenant_id, stores, "item.lifecycle.publish",
+        )
+        source = irp.get_routing(conn, int(canonical_id))
+        if not source:
+            raise ValidationError("source mapping required before publish")
+        _require_warehouses(ctx, source)
+        _require_actor_permission(
+            conn, actor, tenant_id, [source], "item.lifecycle.publish",
+        )
+        fanout = _fanout_to(
+            conn,
+            stores,
+            [int(canonical_id)],
+            actor_id=actor,
+            summary="item_lifecycle.publish",
+        )
+        # 目标门店默认可订；来源仓仅在显式发布后打开。
+        for code in stores:
+            sop.set_warehouse_item_orderable(
+                conn, code, int(canonical_id), True, require_canonical_active=True,
+            )
+        if enable_orderable:
+            sop.set_warehouse_item_orderable(
+                conn, source, int(canonical_id), True, require_canonical_active=True,
+            )
+        _audit(
+            conn,
+            actor_id=actor,
+            username=username,
+            action="item_lifecycle.publish",
+            canonical_id=int(canonical_id),
+            warehouses=[source, *stores],
+            detail={
+                "stores": stores,
+                "source_warehouse_code": source,
+                "enable_orderable": bool(enable_orderable),
+                "fanout_event_id": fanout.get("event_id"),
+            },
+        )
+    return {
+        "applied": True,
+        "canonical_id": int(canonical_id),
+        "source_warehouse_code": source,
+        "store_warehouse_codes": stores,
+        "is_orderable": bool(enable_orderable),
+        "fanout": fanout,
+    }
+
+
+def set_orderable(
+    ctx: AuthContext,
+    *,
+    actor_id: object,
+    canonical_id: int,
+    warehouse_code: str,
+    is_orderable: bool,
+) -> dict:
+    _require_write_scope(ctx)
+    _require_warehouses(ctx, warehouse_code)
+    with master_connection() as conn:
+        actor, tenant_id, username = _resolve_write_actor(ctx, conn, actor_id)
+        row = _warehouse_row(conn, warehouse_code)
+        if int(row["tenant_id"]) != tenant_id:
+            raise ForbiddenError("forbidden_actor_permission")
+        _require_actor_permission(
+            conn, actor, tenant_id, [warehouse_code], "item.lifecycle.orderable",
+        )
+        try:
+            sop.set_warehouse_item_orderable(
+                conn,
+                warehouse_code,
+                int(canonical_id),
+                bool(is_orderable),
+                require_canonical_active=True,
+            )
+        except ValueError as e:
+            raise ValidationError(str(e)) from None
+        _audit(
+            conn,
+            actor_id=actor,
+            username=username,
+            action="item_lifecycle.set_orderable",
+            canonical_id=int(canonical_id),
+            warehouses=[warehouse_code],
+            detail={"warehouse_code": warehouse_code, "is_orderable": bool(is_orderable)},
+        )
+    return {
+        "applied": True,
+        "canonical_id": int(canonical_id),
+        "warehouse_code": warehouse_code,
+        "is_orderable": bool(is_orderable),
+    }
+
+
+def delist(
+    ctx: AuthContext,
+    *,
+    actor_id: object,
+    canonical_id: int,
+    store_warehouse_code: str,
+) -> dict:
+    """门店下架：只写 is_orderable=0，绝不改 is_active。"""
+    _require_write_scope(ctx)
+    _require_warehouses(ctx, store_warehouse_code)
+    with master_connection() as conn:
+        actor, tenant_id, username = _resolve_write_actor(ctx, conn, actor_id)
+        _assert_store(conn, store_warehouse_code, tenant_id)
+        _require_actor_permission(
+            conn, actor, tenant_id, [store_warehouse_code], "item.lifecycle.orderable",
+        )
+        try:
+            sop.set_warehouse_item_orderable(
+                conn,
+                store_warehouse_code,
+                int(canonical_id),
+                False,
+                require_canonical_active=False,
+            )
+        except ValueError as e:
+            raise ValidationError(str(e)) from None
+        # 防御：确认未改 is_active
+        binding = sop.get_store_binding_by_canonical(
+            conn, store_warehouse_code, int(canonical_id),
+        )
+        if binding is None:
+            raise NotFoundError("store_binding_not_found")
+        _audit(
+            conn,
+            actor_id=actor,
+            username=username,
+            action="item_lifecycle.delist",
+            canonical_id=int(canonical_id),
+            warehouses=[store_warehouse_code],
+            detail={
+                "store_warehouse_code": store_warehouse_code,
+                "is_orderable": 0,
+                "is_active": int(binding.get("is_active") if binding.get("is_active") is not None else 1),
+            },
+        )
+    return {
+        "applied": True,
+        "canonical_id": int(canonical_id),
+        "store_warehouse_code": store_warehouse_code,
+        "is_orderable": False,
+        "is_active": int(binding.get("is_active") if binding.get("is_active") is not None else 1),
+    }
