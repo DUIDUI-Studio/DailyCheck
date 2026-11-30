@@ -1737,7 +1737,7 @@ report/MCP/preview helpers、`select_affected_tests.py` 及未修改的 hosting 
 等发布读者映射到 `tests/test_native_queue_contract.py` 等契约测。无可信比较范围或不可映射
 路径硬失败，禁止静默全绿或偷偷退回全量。attestation obligations 携带 `suite_mode` +
 `selection_sha256`；仅 `explicit_full` 可写 `full_suite=True`。`test` 与
-`agent-framework-reports` 检查名不变并复用同一选择证据。维护任务由同一个 Python 步骤启动所选测试并保存实际退出码与输出，报告缺失时失败。测试契约保留失败节点和真实退出码。蓝绿 `verify.sh` 复用同一候选的 GitHub 结果并执行适用的现场验证。启用原生 `InstalledPolicy` 的环境须同时刷新 `workflow_blob_sha`
+`agent-framework-reports` 检查名不变并复用同一选择证据。维护任务由同一个 Python 步骤启动所选测试并保存实际退出码与输出，报告缺失时失败。测试子进程使用同一虚拟环境的工具和固定的目录创建权限，保留失败节点和真实退出码。蓝绿 `verify.sh` 复用同一候选的 GitHub 结果并执行适用的现场验证。启用原生 `InstalledPolicy` 的环境须同时刷新 `workflow_blob_sha`
 与 `producer_manifest_blob_sha` 后才能消费新证据形状。依赖清单与 `docs/integrations/dailycheck-mcp/*` 机器契约优先于文档后缀启发式，避免 `requirements.txt` / `tools.json` 被误判为 docs_only。 闭包脚本保持 Ruff 干净以便 native lint-gate 通过。详见
 `docs/agent-framework/ci-affected-tests-adoption.md`。
 
