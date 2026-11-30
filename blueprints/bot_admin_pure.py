@@ -1,6 +1,6 @@
 """`/admin/bot-agent` 的纯逻辑（Issue #79 PR1 / #80 PR2）。
 
-行集合来自运行时 ``get_tools()``（29 项）+ bot 自有 5 项 = 34 主行；
+行集合来自运行时 ``get_tools()``（当前 36 项）+ bot 自有 5 项 = 41 主行；
 四个旧名作为已接入的兼容子条目挂在对应 MCP 行下（D1=A）。
 这里只提供**展示元数据**，不复制/替代注册清单 —— 新增注册项没有元数据也会
 出现在页面上，标成「待确认」，且不会因此获得执行能力。
@@ -13,7 +13,7 @@ from typing import Any
 from bot.agent_config import REASONING_EFFORTS, BotAgentConfig
 from bot.tool_contract import EXTRA_READS, MCP_NAMES
 
-# 显示层：name -> (中文用途, 是否写操作)。只覆盖当前 29 个注册项；
+# 显示层：name -> (中文用途, 是否写操作)。覆盖当前 get_tools() 注册项；
 # 缺失条目走 fallback，页面仍然显示（证明行集合不是这张表）。
 MCP_TOOL_META: dict[str, tuple[str, bool]] = {
     "warehouse_list": ("列出此令牌可见的仓库编码与名称。", False),
@@ -45,6 +45,10 @@ MCP_TOOL_META: dict[str, tuple[str, bool]] = {
     "canonical_set_binding_active": ("启停仓内品项绑定行。", True),
     "store_order_list": ("列门店订单（只读；门店仓或总仓任一命中可见）。", False),
     "store_order_detail": ("单张门店订单五段详情（只读）。", False),
+    "store_order_review": ("审核批准/拒绝门店订单或调拨（写；需真实 actor 与全参与仓权）。", True),
+    "store_order_ship": ("按行发货（写；assert_ship_permission / order.ship）。", True),
+    "store_order_create": ("创建门店订单或 DC 调拨（写；order.create / transfer.create）。", True),
+    "store_order_change_submit": ("提交订单变更申请（写；不自动接受）。", True),
     "wms_stock_list": ("外部 WMS（租仓方）本货主库存明细，只读。", False),
     "wms_stock_summary": ("外部 WMS 本货主分仓汇总，只读。", False),
     "wms_documents_list": ("外部 WMS 本货主出入库单据，只读。", False),
@@ -135,7 +139,7 @@ def build_tool_rows(
     effective: BotAgentConfig,
     counts: dict[str, int],
 ) -> list[ToolRow]:
-    """37 主行：实时 MCP 注册项 + bot 五自有；旧名只作为子条目。"""
+    """41 主行：实时 MCP 注册项 + bot 五自有；旧名只作为子条目。"""
     rows: list[ToolRow] = []
 
     for tool in mcp_tools:

@@ -60,30 +60,16 @@ def validate_implementation_set() -> None:
 def calculation_scope_reference() -> str:
     """Count and scope reference for the maintained calculation guide intro."""
     canonical = sum(entry.domain == "canonical" for entry in REGISTRY)
-    orders = [entry for entry in REGISTRY if entry.domain == "store_order"]
-    order_reads = [entry.name for entry in orders if entry.mode == "read"]
-    order_writes = [entry.name for entry in orders if entry.mode == "write"]
+    orders = [entry.name for entry in REGISTRY if entry.domain == "store_order"]
     base = len(REGISTRY) - canonical - len(orders)
     external = sum(entry.external_subset for entry in REGISTRY)
-    read_names = " / ".join(f"`{name}`" for name in order_reads)
-    write_names = " / ".join(f"`{name}`" for name in order_writes)
-    order_label = (
-        f"订单读写 {len(orders)} 项"
-        if order_writes else f"订单只读 {len(orders)} 项"
+    order_names = " / ".join(f"`{name}`" for name in orders)
+    return (
+        f"> 当前工具范围：实时 {len(REGISTRY)} 项（基础 {base} 项 + 订单只读 {len(orders)} 项 + canonical 主数据 {canonical} 项）；"
+        f"外部 tools.json 仅为 {external} 项子集，不代表授权。\n"
+        "> 本文说明基础工具的计算口径；所有名称、输入/实际输出形状和 ACL 范围以[完整工具台账](./registry.md)为准。\n"
+        f"> 订单读取：{order_names} 只读，按参与仓可见全单（含其他仓明细与金额）；详见[订单读取契约](./README.md)。"
     )
-    write_line = (
-        f"> 订单写入：{write_names} 复用 Web 纯函数与参与仓边界；不开放收货/取消/变更接受。"
-        if order_writes else ""
-    )
-    lines = [
-        f"> 当前工具范围：实时 {len(REGISTRY)} 项（基础 {base} 项 + {order_label} + canonical 主数据 {canonical} 项）；"
-        f"外部 tools.json 仅为 {external} 项子集，不代表授权。",
-        "> 本文说明基础工具的计算口径；所有名称、输入/实际输出形状和 ACL 范围以[完整工具台账](./registry.md)为准。",
-        f"> 订单读取：{read_names} 只读，按参与仓可见全单（含其他仓明细与金额）；详见[订单读取契约](./README.md)。",
-    ]
-    if write_line:
-        lines.append(write_line)
-    return "\n".join(lines)
 
 
 def validate_maintenance_references(root: Path = ROOT) -> None:
