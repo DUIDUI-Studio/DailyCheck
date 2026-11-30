@@ -45,9 +45,9 @@ from warehouse_paths import resolve_warehouse_path, warehouse_registration_path
 
 bp = Blueprint("users", __name__)
 
-# 绑定 / 展示必须接纳**全部内置角色包**（含旁支 viewer / finance），
+# 绑定 / 展示必须接纳**全部内置角色包**（含旁支 viewer / finance / order_ops），
 # 单一来源 = permissions_manifest；不再从 ROLE_RANK（仅阶梯三包）推导。
-VALID_ROLES = set(BUILTIN_ROLE_CODES)  # staff / manager / admin / viewer / finance
+VALID_ROLES = set(BUILTIN_ROLE_CODES)  # staff / manager / admin / viewer / finance / order_ops
 
 # v2 list page — default page size for paginated listings.
 DEFAULT_PAGE_SIZE = 20

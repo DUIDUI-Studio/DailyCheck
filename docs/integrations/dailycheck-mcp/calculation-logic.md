@@ -1,9 +1,10 @@
 # MCP 工具数据计算逻辑对照表
 
 > 生成日期：2026-07-21
-> 当前工具范围：实时 37 项（基础 22 项 + 订单只读 2 项 + canonical 主数据 13 项）；外部 tools.json 仅为 19 项子集，不代表授权。
+> 当前工具范围：实时 41 项（基础 22 项 + 订单读写 6 项 + canonical 主数据 13 项）；外部 tools.json 仅为 19 项子集，不代表授权。
 > 本文说明基础工具的计算口径；所有名称、输入/实际输出形状和 ACL 范围以[完整工具台账](./registry.md)为准。
 > 订单读取：`store_order_list` / `store_order_detail` 只读，按参与仓可见全单（含其他仓明细与金额）；详见[订单读取契约](./README.md)。
+> 订单写入：`store_order_review` / `store_order_ship` / `store_order_create` / `store_order_change_submit` 复用 Web 纯函数与参与仓边界；不开放收货/取消/变更接受。
 
 ---
 

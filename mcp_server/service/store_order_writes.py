@@ -1,0 +1,374 @@
+"""门店订单 MCP 写服务：复用 Web 纯函数，仅补 token ACL 与操作者校验。
+
+不开放收货、取消、变更接受；不授予库存调整 / 主数据 / 平台管理路径。
+写操作要求 token 显式仓库白名单（``allowed_warehouses is None`` 拒绝写入），
+避免「全仓通配写」误发。
+"""
+from __future__ import annotations
+
+import blueprints.dc_transfer_pure as dtp
+import blueprints.order_changes_pure as ocp
+import blueprints.store_ordering_pure as sop
+from mcp_server.data.unit_of_work import master_connection
+from mcp_server.infra.errors import ForbiddenError, NotFoundError, ValidationError, WriteError
+from mcp_server.service.auth import AuthContext, check_warehouse
+from mcp_server.service.store_order import (
+    _is_visible,
+    _public_header,
+    _shape_delivery,
+    _shape_item,
+)
+
+_REVIEW_DECISIONS = frozenset({sop.ORDER_STATUS_APPROVED, sop.ORDER_STATUS_REJECTED})
+_CREATE_FLOWS = frozenset({"store_order", "dc_transfer"})
+
+
+def _require_write_scope(ctx: AuthContext) -> list[str]:
+    if ctx.read_only:
+        raise ForbiddenError("forbidden_read_only")
+    codes = ctx.allowed_warehouses
+    if codes is None:
+        raise ForbiddenError("forbidden_unscoped_write")
+    if not codes:
+        raise ForbiddenError("forbidden_warehouse")
+    return list(codes)
+
+
+def _require_actor(conn, actor_id: object) -> tuple[int, int, bool]:
+    """Return ``(actor_id, tenant_id, is_admin)`` for an active user."""
+    try:
+        aid = int(actor_id)
+    except (TypeError, ValueError):
+        raise ValidationError("actor_id required") from None
+    if aid <= 0:
+        raise ValidationError("actor_id required")
+    row = conn.execute(
+        "SELECT id, is_active, tenant_id, is_admin FROM users WHERE id=?", (aid,),
+    ).fetchone()
+    if row is None or not row["is_active"]:
+        raise ForbiddenError("forbidden_actor")
+    return int(row["id"]), int(row["tenant_id"]), bool(row["is_admin"])
+
+
+def _require_actor_permission(
+    conn, actor_id: int, tenant_id: int, is_admin: bool,
+    warehouses: list[str], permission: str,
+) -> None:
+    """Actor must hold ``permission`` on every listed warehouse (admins bypass)."""
+    if is_admin:
+        return
+    if not warehouses:
+        raise ForbiddenError("forbidden_actor_permission")
+    for code in warehouses:
+        wh = conn.execute(
+            "SELECT tenant_id FROM warehouses WHERE code=?", (code,),
+        ).fetchone()
+        if wh is None or int(wh["tenant_id"]) != tenant_id:
+            raise ForbiddenError("forbidden_actor_permission")
+        if not ocp._has_permission(conn, actor_id, code, permission, tenant_id):
+            raise ForbiddenError("forbidden_actor_permission")
+
+
+def _require_warehouses(ctx: AuthContext, *codes: str) -> None:
+    for code in codes:
+        if not code or not check_warehouse(ctx, code):
+            raise ForbiddenError("forbidden_warehouse")
+
+
+def _participants(conn, order_id: int) -> list[str]:
+    return list(sop.order_participants(conn, order_id))
+
+
+def _require_all_participants(ctx: AuthContext, participants: list[str]) -> None:
+    if not participants:
+        raise ForbiddenError("forbidden_order_scope")
+    missing = [code for code in participants if not check_warehouse(ctx, code)]
+    if missing:
+        raise ForbiddenError("forbidden_order_scope")
+
+
+def _shape_write_detail(detail: dict) -> dict:
+    header = _public_header(detail)
+    return {
+        "order": header,
+        "items": [_shape_item(r) for r in detail.get("order_items", [])],
+        "deliveries": [_shape_delivery(r) for r in detail.get("deliveries", [])],
+        "receipts": detail.get("receipts", []),
+        "status_history": detail.get("status_history", []),
+    }
+
+
+def review_store_order(
+    ctx: AuthContext,
+    *,
+    order_id: object,
+    decision: object,
+    actor_id: object,
+    note: str | None = None,
+) -> dict:
+    """Approve or reject a pending order. Requires token coverage of ALL participants."""
+    _require_write_scope(ctx)
+    if decision not in _REVIEW_DECISIONS:
+        raise ValidationError("decision must be approved or rejected")
+    try:
+        oid = int(order_id)
+    except (TypeError, ValueError):
+        raise ValidationError("order_id required") from None
+
+    with master_connection(read_only=False) as conn:
+        actor, tenant_id, is_admin = _require_actor(conn, actor_id)
+        if not _is_visible(conn, oid, ctx.allowed_warehouses):
+            raise NotFoundError("not_found")
+        participants = _participants(conn, oid)
+        _require_all_participants(ctx, participants)
+        _require_actor_permission(
+            conn, actor, tenant_id, is_admin, participants, "order.approve",
+        )
+        try:
+            detail = sop.review_order(conn, oid, str(decision), actor, note)
+        except ValueError as exc:
+            raise WriteError("review_rejected", str(exc)) from exc
+    return {"applied": True, "replayed": False, **_shape_write_detail(detail)}
+
+
+def ship_store_order(
+    ctx: AuthContext,
+    *,
+    order_id: object,
+    actor_id: object,
+    operator_warehouse_code: object,
+    op_no: object,
+    line_qty: object,
+    tracking_note: str | None = None,
+) -> dict:
+    """Ship one source warehouse's outstanding lines under an idempotent op_no."""
+    _require_write_scope(ctx)
+    try:
+        oid = int(order_id)
+    except (TypeError, ValueError):
+        raise ValidationError("order_id required") from None
+    source = str(operator_warehouse_code or "").strip()
+    if not source:
+        raise ValidationError("operator_warehouse_code required")
+    key = str(op_no or "").strip()
+    if not key:
+        raise ValidationError("op_no required")
+    if not isinstance(line_qty, dict) or not line_qty:
+        raise ValidationError("line_qty required")
+    parsed: dict[int, float] = {}
+    for raw_id, raw_qty in line_qty.items():
+        try:
+            item_id = int(raw_id)
+            qty = float(raw_qty)
+        except (TypeError, ValueError):
+            raise ValidationError("invalid line_qty") from None
+        if qty <= 0:
+            raise ValidationError("line quantities must be positive")
+        if item_id in parsed:
+            raise ValidationError("duplicate line_qty")
+        parsed[item_id] = qty
+    _require_warehouses(ctx, source)
+
+    with master_connection(read_only=False) as conn:
+        actor, tenant_id, is_admin = _require_actor(conn, actor_id)
+        if not _is_visible(conn, oid, ctx.allowed_warehouses):
+            raise NotFoundError("not_found")
+        # Prefer explicit order.ship; ladder staff/manager/admin still accepted
+        # inside assert_ship_permission for Web-compatible DC operators.
+        if not is_admin:
+            order = sop.get_order_detail(conn, oid)
+            if order is None:
+                raise NotFoundError("not_found")
+            try:
+                ocp.assert_ship_permission(conn, order, actor, source)
+            except ValueError as exc:
+                raise ForbiddenError("forbidden_actor_permission") from exc
+        before = ocp.get_claim(conn, key)
+        try:
+            detail = sop.ship_partial(
+                conn,
+                sop.open_warehouse_db,
+                order_id=oid,
+                operator_dc_code=source,
+                op_no=key,
+                line_qty=parsed,
+                shipped_by=actor,
+                tracking_note=tracking_note,
+                request_mode="explicit",
+            )
+        except (ValueError, PermissionError) as exc:
+            raise WriteError("ship_rejected", str(exc)) from exc
+        after = ocp.get_claim(conn, key)
+    replayed = before is not None and after is not None and before.get("id") == after.get("id")
+    return {
+        "applied": not replayed,
+        "replayed": bool(replayed),
+        "op_no": key,
+        "operator_warehouse_code": source,
+        **_shape_write_detail(detail),
+    }
+
+
+def create_store_order(
+    ctx: AuthContext,
+    *,
+    flow_type: object,
+    actor_id: object,
+    items: object,
+    store_warehouse_code: object = None,
+    dc_warehouse_code: object = None,
+    from_warehouse_code: object = None,
+    to_warehouse_code: object = None,
+    expected_delivery_date: str | None = None,
+    note: str | None = None,
+    confirm_price_change: bool = False,
+) -> dict:
+    """Create a store_order (via cart submit) or dc_transfer document."""
+    _require_write_scope(ctx)
+    flow = str(flow_type or "").strip()
+    if flow not in _CREATE_FLOWS:
+        raise ValidationError("flow_type must be store_order or dc_transfer")
+    if not isinstance(items, list) or not items:
+        raise ValidationError("items required")
+
+    with master_connection(read_only=False) as conn:
+        actor, tenant_id, is_admin = _require_actor(conn, actor_id)
+        if flow == "dc_transfer":
+            source = str(from_warehouse_code or "").strip()
+            target = str(to_warehouse_code or "").strip()
+            if not source or not target:
+                raise ValidationError("from_warehouse_code and to_warehouse_code required")
+            _require_warehouses(ctx, source, target)
+            _require_actor_permission(
+                conn, actor, tenant_id, is_admin, [source], "transfer.create",
+            )
+            try:
+                detail = dtp.create_transfer_order(
+                    conn,
+                    from_warehouse_code=source,
+                    to_warehouse_code=target,
+                    items=items,
+                    actor_id=actor,
+                    note=note,
+                    expected_delivery_date=expected_delivery_date,
+                )
+            except ValueError as exc:
+                raise WriteError("create_rejected", str(exc)) from exc
+            return {"applied": True, "replayed": False, **_shape_write_detail(detail)}
+
+        store = str(store_warehouse_code or "").strip()
+        if not store:
+            raise ValidationError("store_warehouse_code required")
+        _require_warehouses(ctx, store)
+        _require_actor_permission(
+            conn, actor, tenant_id, is_admin, [store], "order.create",
+        )
+        dc = str(dc_warehouse_code or "").strip() or None
+        if dc:
+            _require_warehouses(ctx, dc)
+        cart = sop.get_or_create_cart(conn, actor, store, dc)
+        sop.clear_cart(conn, cart["id"])
+        try:
+            for raw in items:
+                if not isinstance(raw, dict):
+                    raise ValidationError("invalid items")
+                try:
+                    canonical_id = int(raw["canonical_id"])
+                    quantity = float(raw["quantity"])
+                except (KeyError, TypeError, ValueError) as exc:
+                    raise ValidationError("invalid items") from exc
+                unit = str(raw.get("unit") or "件")
+                sop.add_cart_item(conn, cart["id"], canonical_id, quantity, unit)
+            result = sop.submit_order(
+                conn,
+                cart["id"],
+                actor,
+                expected_delivery_date,
+                note,
+                confirm_price_change=bool(confirm_price_change),
+            )
+        except ValueError as exc:
+            raise WriteError("create_rejected", str(exc)) from exc
+        if isinstance(result, dict) and result.get("price_changed"):
+            return {
+                "applied": False,
+                "replayed": False,
+                "price_changed": result["price_changed"],
+                "order": None,
+                "items": [],
+                "deliveries": [],
+                "receipts": [],
+                "status_history": [],
+            }
+        return {"applied": True, "replayed": False, **_shape_write_detail(result)}
+
+
+def submit_store_order_change(
+    ctx: AuthContext,
+    *,
+    order_id: object,
+    actor_id: object,
+    current_warehouse_code: object,
+    request_key: object,
+    intent: object,
+) -> dict:
+    """Submit a change proposal (not accept). Separates application from formal accept."""
+    _require_write_scope(ctx)
+    try:
+        oid = int(order_id)
+    except (TypeError, ValueError):
+        raise ValidationError("order_id required") from None
+    warehouse = str(current_warehouse_code or "").strip()
+    if not warehouse:
+        raise ValidationError("current_warehouse_code required")
+    key = str(request_key or "").strip()
+    if not key:
+        raise ValidationError("request_key required")
+    if not isinstance(intent, dict):
+        raise ValidationError("intent required")
+    _require_warehouses(ctx, warehouse)
+
+    with master_connection(read_only=False) as conn:
+        actor, _tenant_id, _is_admin = _require_actor(conn, actor_id)
+        if not _is_visible(conn, oid, ctx.allowed_warehouses):
+            raise NotFoundError("not_found")
+        _require_all_participants(ctx, _participants(conn, oid))
+        # can_propose enforces joint-DC order.approve for the real actor.
+        prior = conn.execute(
+            "SELECT proposal_id, result_json FROM store_order_change_commands WHERE request_key=?",
+            (key,),
+        ).fetchone()
+        try:
+            preview = ocp.preview_proposal(
+                conn,
+                order_id=oid,
+                actor_id=actor,
+                current_warehouse_code=warehouse,
+                intent=intent,
+            )
+            result = ocp.create_proposal(
+                conn,
+                order_id=oid,
+                actor_id=actor,
+                current_warehouse_code=warehouse,
+                request_key=key,
+                intent=intent,
+                seen_digest=preview["digest"],
+            )
+        except LookupError as exc:
+            raise NotFoundError("not_found") from exc
+        except PermissionError as exc:
+            raise ForbiddenError(str(exc) or "forbidden_change") from exc
+        except ValueError as exc:
+            raise WriteError("change_rejected", str(exc)) from exc
+        detail = sop.get_order_detail(conn, oid)
+    replayed = prior is not None
+    return {
+        "applied": not replayed,
+        "replayed": replayed,
+        "request_key": key,
+        "proposal_id": result.get("proposal_id"),
+        "status": result.get("status"),
+        "snapshot_digest": result.get("snapshot_digest"),
+        "order": _public_header(detail) if detail else None,
+    }

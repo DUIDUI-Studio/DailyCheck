@@ -75,7 +75,12 @@ def assert_unoccupied(conn: sqlite3.Connection, order_id: int, item_ids: list[in
 
 
 def assert_ship_permission(conn: sqlite3.Connection, order: dict, actor_id: int, source: str) -> None:
-    """Same DC staff ladder as HTTP ship, freshly read inside the claim lock."""
+    """DC ship gate, freshly read inside the claim lock.
+
+    Keeps the historical staff/manager/admin ladder for Web compatibility, and
+    also accepts an explicit ``order.ship`` grant (e.g. the ``order_ops`` side
+    package) so order-only principals can ship without stock/item write packs.
+    """
     row = conn.execute(
         """SELECT u.is_admin,u.is_active,u.tenant_id,w.tenant_id,w.warehouse_type,wu.role
            FROM users u JOIN warehouses w ON w.code=?
@@ -85,7 +90,11 @@ def assert_ship_permission(conn: sqlite3.Connection, order: dict, actor_id: int,
         raise ValueError('无本仓发货权限')
     if row[0]:
         return
-    if row[2] != row[3] or row[5] not in ('staff', 'manager', 'admin'):
+    if row[2] != row[3]:
+        raise ValueError('无本仓发货权限')
+    ladder_ok = row[5] in ('staff', 'manager', 'admin')
+    ship_perm_ok = _has_permission(conn, actor_id, source, 'order.ship', row[2])
+    if not ladder_ok and not ship_perm_ok:
         raise ValueError('无本仓发货权限')
     target = conn.execute('SELECT tenant_id FROM warehouses WHERE code=?', (order['store_warehouse_code'],)).fetchone()
     if target is None or target[0] != row[2]:

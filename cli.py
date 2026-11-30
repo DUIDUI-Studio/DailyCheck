@@ -142,7 +142,7 @@ def init_master_cmd() -> None:
 
 @click.command("reseed-builtin-roles")
 def reseed_builtin_roles_cmd() -> None:
-    """重建 5 个内置角色包的权限映射（不动 is_builtin=0 的自定义角色）。
+    """重建 6 个内置角色包的权限映射（不动 is_builtin=0 的自定义角色）。
 
     改了 `permissions_manifest.ROLE_PACKAGES` 常量后必须跑一次：
     `INSERT OR IGNORE` 不会更新已存在行，否则新旧权限点会混杂。

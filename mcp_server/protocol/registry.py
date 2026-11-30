@@ -1095,6 +1095,193 @@ REGISTRY = (
     ),
     ToolRegistration(
         tool=Tool(
+            name="store_order_review",
+            title="Review Store Order",
+            description=(
+                "Approve or reject a pending store order / transfer. Token must cover "
+                "EVERY participating warehouse; actor_id must be an active user who holds "
+                "order.approve on all those warehouses (admins bypass) and is recorded in "
+                "status history. Returns applied/replayed plus the store_order_detail "
+                "envelope. Does not accept change proposals, ship, receive, or cancel."
+            ),
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "order_id": {"type": "integer", "description": "store_orders.id"},
+                    "decision": {
+                        "type": "string",
+                        "enum": ["approved", "rejected"],
+                        "description": "approved or rejected",
+                    },
+                    "actor_id": {
+                        "type": "integer",
+                        "description": "Active user id recorded as the reviewer",
+                    },
+                    "note": {
+                        "type": ["string", "null"],
+                        "description": "Optional review note",
+                    },
+                },
+                "required": ["order_id", "decision", "actor_id"],
+            },
+        ),
+        domain='store_order', handler=store_order.store_order_review_impl,
+        access=AccessContract(
+            'POST', '/api/v1/store-orders/<id>/review', 'handler',
+            'token must cover all participating warehouses; actor audited',
+        ),
+        output_shape=obj(applied=BOOLEAN, replayed=BOOLEAN, order=obj(id=INTEGER, status=STRING)),
+        external_subset=False, bot_approved=False,
+        tests=("tests/test_mcp_registry.py::test_registered_tool_real_serialized_shape[store_order_review]",),
+    ),
+    ToolRegistration(
+        tool=Tool(
+            name="store_order_ship",
+            title="Ship Store Order Lines",
+            description=(
+                "Ship outstanding quantities for one source warehouse on an approved "
+                "order. operator_warehouse_code must match each line's frozen source; "
+                "op_no is the idempotency key (identical replay returns replayed=true). "
+                "Stock checks and claim fencing reuse Web ship_partial rules."
+            ),
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "order_id": {"type": "integer"},
+                    "actor_id": {"type": "integer", "description": "Active shipper user id"},
+                    "operator_warehouse_code": {
+                        "type": "string",
+                        "description": "DC code that owns the lines being shipped",
+                    },
+                    "op_no": {
+                        "type": "string",
+                        "description": "Caller-supplied idempotency key",
+                    },
+                    "line_qty": {
+                        "type": "object",
+                        "description": "Map of store_order_items.id -> positive qty",
+                        "additionalProperties": {"type": "number"},
+                    },
+                    "tracking_note": {"type": ["string", "null"]},
+                },
+                "required": [
+                    "order_id", "actor_id", "operator_warehouse_code", "op_no", "line_qty",
+                ],
+            },
+        ),
+        domain='store_order', handler=store_order.store_order_ship_impl,
+        access=AccessContract(
+            'POST', '/api/v1/store-orders/<id>/ship', 'handler',
+            'operator warehouse must be in token scope and own the shipped lines',
+        ),
+        output_shape=obj(
+            applied=BOOLEAN, replayed=BOOLEAN, op_no=STRING,
+            operator_warehouse_code=STRING, order=obj(id=INTEGER, status=STRING),
+        ),
+        external_subset=False, bot_approved=False,
+        tests=("tests/test_mcp_registry.py::test_registered_tool_real_serialized_shape[store_order_ship]",),
+    ),
+    ToolRegistration(
+        tool=Tool(
+            name="store_order_create",
+            title="Create Store Order or Transfer",
+            description=(
+                "Create a store_order (cart submit) or dc_transfer document. "
+                "flow_type=store_order requires store_warehouse_code and items "
+                "[{canonical_id, quantity, unit?}] plus actor order.create on the store; "
+                "flow_type=dc_transfer requires from/to warehouses and actor "
+                "transfer.create on the source DC. Reuses Web routing, multiples, pause "
+                "and transfer validation. Does not grant inventory or canonical writes."
+            ),
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "flow_type": {
+                        "type": "string",
+                        "enum": ["store_order", "dc_transfer"],
+                    },
+                    "actor_id": {"type": "integer"},
+                    "items": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "canonical_id": {"type": "integer"},
+                                "quantity": {"type": "number"},
+                                "unit": {"type": "string"},
+                            },
+                            "required": ["canonical_id", "quantity"],
+                        },
+                    },
+                    "store_warehouse_code": {"type": "string"},
+                    "dc_warehouse_code": {"type": "string"},
+                    "from_warehouse_code": {"type": "string"},
+                    "to_warehouse_code": {"type": "string"},
+                    "expected_delivery_date": {"type": ["string", "null"]},
+                    "note": {"type": ["string", "null"]},
+                    "confirm_price_change": {"type": "boolean", "default": False},
+                },
+                "required": ["flow_type", "actor_id", "items"],
+            },
+        ),
+        domain='store_order', handler=store_order.store_order_create_impl,
+        access=AccessContract(
+            'POST', '/api/v1/store-orders', 'handler',
+            'store/from/to warehouses must be in token scope',
+        ),
+        output_shape=obj(applied=BOOLEAN, replayed=BOOLEAN, order=obj(id=INTEGER, status=STRING)),
+        external_subset=False, bot_approved=False,
+        tests=("tests/test_mcp_registry.py::test_registered_tool_real_serialized_shape[store_order_create]",),
+    ),
+    ToolRegistration(
+        tool=Tool(
+            name="store_order_change_submit",
+            title="Submit Store Order Change Proposal",
+            description=(
+                "Submit a whole-order change proposal (application only). Does NOT "
+                "accept or reject the proposal — accept remains a separate Web "
+                "decision. request_key is idempotent. Actor must hold order.approve "
+                "on all joint DCs (order_ops or manager ladder); token must cover "
+                "all participating warehouses."
+            ),
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "order_id": {"type": "integer"},
+                    "actor_id": {"type": "integer"},
+                    "current_warehouse_code": {
+                        "type": "string",
+                        "description": "Participating DC used as propose context",
+                    },
+                    "request_key": {
+                        "type": "string",
+                        "description": "Idempotency key for this change command",
+                    },
+                    "intent": {
+                        "type": "object",
+                        "description": "Same intent object as Web order change preview",
+                    },
+                },
+                "required": [
+                    "order_id", "actor_id", "current_warehouse_code",
+                    "request_key", "intent",
+                ],
+            },
+        ),
+        domain='store_order', handler=store_order.store_order_change_submit_impl,
+        access=AccessContract(
+            'POST', '/api/v1/store-orders/<id>/changes', 'handler',
+            'all participants in token scope; Web order.approve for actor',
+        ),
+        output_shape=obj(
+            applied=BOOLEAN, replayed=BOOLEAN, request_key=STRING,
+            proposal_id=INTEGER, status=STRING,
+        ),
+        external_subset=False, bot_approved=False,
+        tests=("tests/test_mcp_registry.py::test_registered_tool_real_serialized_shape[store_order_change_submit]",),
+    ),
+    ToolRegistration(
+        tool=Tool(
             name="wms_stock_list",
             title="List WMS Stock (external)",
             description="Read-only: current stock of this tenant in the external WMS (Puyu cold store, SQL Server). Returns: array of {goods_code, goods_name, unit, qty, warehouse, zone, position, lot_no}.",

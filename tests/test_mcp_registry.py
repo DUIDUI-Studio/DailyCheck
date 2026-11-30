@@ -42,17 +42,21 @@ WMS_READS = {"wms_stock_list", "wms_stock_summary", "wms_documents_list", "wms_d
 def test_registry_matches_every_implementation_and_dispatch():
     mcp_contracts.validate_implementation_set()
     names = {entry.name for entry in registry.REGISTRY}
-    assert len(names) == len(registry.REGISTRY) == 37
+    assert len(names) == len(registry.REGISTRY) == 41
     assert {tool.name for tool in get_tools()} == set(server._tool_map) == set(LEGACY_NAMES)
-    assert len(LEGACY_NAMES) == 32
+    assert len(LEGACY_NAMES) == 36
     assert names - set(LEGACY_NAMES) == ROUTING | {"wms_document_lines", "production_consumption"}
     assert server._tool_map == registry.get_handlers()
+    order_writes = {
+        "store_order_review", "store_order_ship",
+        "store_order_create", "store_order_change_submit",
+    }
     assert {e.name for e in registry.REGISTRY if not e.bot_approved} == (
-        CANONICAL_WRITES | WMS_READS | ROUTING | {"production_consumption"}
+        CANONICAL_WRITES | WMS_READS | ROUTING | order_writes | {"production_consumption"}
     )
     assert sum(e.external_subset for e in registry.REGISTRY) == 19
     assert sum(e.bot_approved for e in registry.REGISTRY) == 22
-    assert {e.name for e in registry.REGISTRY if e.mode == 'write'} == CANONICAL_WRITES | {
+    assert {e.name for e in registry.REGISTRY if e.mode == 'write'} == CANONICAL_WRITES | order_writes | {
         'restock_create', 'outbound_create', 'outbound_rollback', 'routing_pause_item', 'routing_restore_item',
     }
     for entry in registry.REGISTRY:
@@ -289,7 +293,62 @@ def test_registered_tool_real_serialized_shape(contract_env, name, monkeypatch):
         'wms_stock_list': {},
         'wms_stock_summary': {},
         'wms_documents_list': {'direction': 'in'},
+        'store_order_review': {'order_id': 1, 'decision': 'approved', 'actor_id': 1},
+        'store_order_ship': {
+            'order_id': 1, 'actor_id': 1, 'operator_warehouse_code': 'wh_a',
+            'op_no': 'shape-op', 'line_qty': {'1': 1},
+        },
+        'store_order_create': {
+            'flow_type': 'dc_transfer', 'actor_id': 1,
+            'from_warehouse_code': 'wh_a', 'to_warehouse_code': 'wh_b',
+            'items': [{'canonical_id': 1, 'quantity': 1}],
+        },
+        'store_order_change_submit': {
+            'order_id': 1, 'actor_id': 1, 'current_warehouse_code': 'wh_a',
+            'request_key': 'shape-chg', 'intent': {'reason': 'x'},
+        },
     }
+    order_write_payloads = {
+        'store_order_review': {
+            'applied': True, 'replayed': False,
+            'order': {'id': 1, 'status': 'approved'},
+            'items': [], 'deliveries': [], 'receipts': [], 'status_history': [],
+        },
+        'store_order_ship': {
+            'applied': True, 'replayed': False, 'op_no': 'shape-op',
+            'operator_warehouse_code': 'wh_a',
+            'order': {'id': 1, 'status': 'shipped'},
+            'items': [], 'deliveries': [], 'receipts': [], 'status_history': [],
+        },
+        'store_order_create': {
+            'applied': True, 'replayed': False,
+            'order': {'id': 1, 'status': 'approved'},
+            'items': [], 'deliveries': [], 'receipts': [], 'status_history': [],
+        },
+        'store_order_change_submit': {
+            'applied': True, 'replayed': False, 'request_key': 'shape-chg',
+            'proposal_id': 1, 'status': 'pending',
+        },
+    }
+    if name in order_write_payloads:
+        import mcp_server.protocol.tools.store_order as store_order_tools
+        stubs = {
+            'store_order_review_impl': 'review_store_order',
+            'store_order_ship_impl': 'ship_store_order',
+            'store_order_create_impl': 'create_store_order',
+            'store_order_change_submit_impl': 'submit_store_order_change',
+        }
+        import mcp_server.service.store_order_writes as sow
+        monkeypatch.setattr(
+            sow, stubs[f'{name}_impl'],
+            lambda *a, **k: order_write_payloads[name],
+        )
+        # Handlers already closed over imports; patch tool layer return path.
+        monkeypatch.setattr(
+            store_order_tools, f'{name}_impl',
+            lambda args, ctx=None: order_write_payloads[name],
+        )
+        monkeypatch.setitem(server._tool_map, name, lambda args: order_write_payloads[name])
     if name == 'canonical_claim':
         with sqlite3.connect(path / 'wh_a.db') as conn:
             conn.execute('UPDATE items SET canonical_id=NULL WHERE id=1')
@@ -394,7 +453,7 @@ def test_documented_health_auth_and_db_status_use_actual_app(registry_db, monkey
 
 
 @pytest.mark.parametrize('old,new', [
-    ('实时 37 项', '合计 27 项'),
+    ('实时 41 项', '合计 27 项'),
     ('`store_order_list` / `store_order_detail`', '未说明订单范围'),
     ('[完整工具台账](./registry.md)', '没有权威台账链接'),
 ])

@@ -54,8 +54,8 @@ PERMISSION_CATALOG: dict[str, dict[str, str]] = {
 }
 
 # ---------------------------------------------------------------------------
-# 5 个内置角色包（Spec 附录 A，2026-10-13 终裁）
-#   阶梯包 staff ⊆ manager ⊆ admin；viewer / finance 为旁支（rank=None）
+# 6 个内置角色包（Spec 附录 A + order_ops 旁支）
+#   阶梯包 staff ⊆ manager ⊆ admin；viewer / finance / order_ops 为旁支（rank=None）
 # ---------------------------------------------------------------------------
 ROLE_PACKAGES: dict[str, frozenset[str]] = {
     "staff": frozenset({
@@ -84,16 +84,23 @@ ROLE_PACKAGES: dict[str, frozenset[str]] = {
     }),
     "viewer": frozenset({"item.view", "report.view", "report.export"}),
     "finance": frozenset({"item.view", "report.view", "report.export", "report.cost.view"}),
+    # 订单专属旁支：仅订单读写操作点，不含库存调整 / 主数据 / 平台管理。
+    # 用于 Gene 等需审核/发货/建单/变更申请，但不能拿到 manager 包库存写权的主体。
+    "order_ops": frozenset({
+        "order.create", "order.approve", "order.ship", "transfer.create",
+    }),
 }
 
-# 内置包 code（5 个）
-BUILTIN_ROLE_CODES: tuple[str, ...] = ("staff", "manager", "admin", "viewer", "finance")
+# 内置包 code（6 个：阶梯 3 + 旁支 3）
+BUILTIN_ROLE_CODES: tuple[str, ...] = (
+    "staff", "manager", "admin", "viewer", "finance", "order_ops",
+)
 # 阶梯三包（只此三者参与包含关系断言）
 LADDER_ROLE_CODES: tuple[str, ...] = ("staff", "manager", "admin")
 
 # 权限数契约（播种断言 / 测试核对基准）
 BUILTIN_PACKAGE_SIZES: dict[str, int] = {
-    "staff": 10, "manager": 18, "admin": 19, "viewer": 3, "finance": 4,
+    "staff": 10, "manager": 18, "admin": 19, "viewer": 3, "finance": 4, "order_ops": 4,
 }
 
 # 角色显示名 + rank（rank=None 表示旁支，不参与阶梯）
@@ -103,6 +110,7 @@ ROLE_META: dict[str, tuple[str, int | None]] = {
     "admin":   ("仓管理", 3),
     "viewer":  ("只读/审计", None),
     "finance": ("财务", None),
+    "order_ops": ("订单作业", None),
 }
 
 # 平台级点（不进任何角色包）：admin.* 5 + item.delete + order.cancel.any

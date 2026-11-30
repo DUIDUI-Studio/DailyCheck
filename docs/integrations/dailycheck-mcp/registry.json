@@ -3,8 +3,8 @@
     "bot_approved": 22,
     "canonical": 13,
     "external_subset": 19,
-    "runtime": 37,
-    "writes": 12
+    "runtime": 41,
+    "writes": 16
   },
   "generated_from": "mcp_server/protocol/registry.py",
   "notes": [
@@ -2482,6 +2482,398 @@
         "tests/test_mcp_registry.py::test_registered_tool_real_serialized_shape[store_order_detail]"
       ],
       "title": "Get Store Order Detail"
+    },
+    {
+      "access": {
+        "method": "POST",
+        "path": "/api/v1/store-orders/<id>/review",
+        "path_enforcement": "handler",
+        "warehouse_scope": "token must cover all participating warehouses; actor audited"
+      },
+      "bot_approved": false,
+      "compatibility": "preserved-input-description-and-TextContent-JSON",
+      "description": "Approve or reject a pending store order / transfer. Token must cover EVERY participating warehouse; actor_id must be an active user who holds order.approve on all those warehouses (admins bypass) and is recorded in status history. Returns applied/replayed plus the store_order_detail envelope. Does not accept change proposals, ship, receive, or cancel.",
+      "domain": "store_order",
+      "external_subset": false,
+      "handler": "mcp_server.protocol.tools.store_order:store_order_review_impl",
+      "inputSchema": {
+        "properties": {
+          "actor_id": {
+            "description": "Active user id recorded as the reviewer",
+            "type": "integer"
+          },
+          "decision": {
+            "description": "approved or rejected",
+            "enum": [
+              "approved",
+              "rejected"
+            ],
+            "type": "string"
+          },
+          "note": {
+            "description": "Optional review note",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "order_id": {
+            "description": "store_orders.id",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "order_id",
+          "decision",
+          "actor_id"
+        ],
+        "type": "object"
+      },
+      "mode": "write",
+      "name": "store_order_review",
+      "output_contract": {
+        "kind": "minimum-json-shape",
+        "schema": {
+          "properties": {
+            "applied": {
+              "type": "boolean"
+            },
+            "order": {
+              "properties": {
+                "id": {
+                  "type": "integer"
+                },
+                "status": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "status"
+              ],
+              "type": "object"
+            },
+            "replayed": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "applied",
+            "replayed",
+            "order"
+          ],
+          "type": "object"
+        }
+      },
+      "tests": [
+        "tests/test_mcp_registry.py::test_registered_tool_real_serialized_shape[store_order_review]"
+      ],
+      "title": "Review Store Order"
+    },
+    {
+      "access": {
+        "method": "POST",
+        "path": "/api/v1/store-orders/<id>/ship",
+        "path_enforcement": "handler",
+        "warehouse_scope": "operator warehouse must be in token scope and own the shipped lines"
+      },
+      "bot_approved": false,
+      "compatibility": "preserved-input-description-and-TextContent-JSON",
+      "description": "Ship outstanding quantities for one source warehouse on an approved order. operator_warehouse_code must match each line's frozen source; op_no is the idempotency key (identical replay returns replayed=true). Stock checks and claim fencing reuse Web ship_partial rules.",
+      "domain": "store_order",
+      "external_subset": false,
+      "handler": "mcp_server.protocol.tools.store_order:store_order_ship_impl",
+      "inputSchema": {
+        "properties": {
+          "actor_id": {
+            "description": "Active shipper user id",
+            "type": "integer"
+          },
+          "line_qty": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "description": "Map of store_order_items.id -> positive qty",
+            "type": "object"
+          },
+          "op_no": {
+            "description": "Caller-supplied idempotency key",
+            "type": "string"
+          },
+          "operator_warehouse_code": {
+            "description": "DC code that owns the lines being shipped",
+            "type": "string"
+          },
+          "order_id": {
+            "type": "integer"
+          },
+          "tracking_note": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "order_id",
+          "actor_id",
+          "operator_warehouse_code",
+          "op_no",
+          "line_qty"
+        ],
+        "type": "object"
+      },
+      "mode": "write",
+      "name": "store_order_ship",
+      "output_contract": {
+        "kind": "minimum-json-shape",
+        "schema": {
+          "properties": {
+            "applied": {
+              "type": "boolean"
+            },
+            "op_no": {
+              "type": "string"
+            },
+            "operator_warehouse_code": {
+              "type": "string"
+            },
+            "order": {
+              "properties": {
+                "id": {
+                  "type": "integer"
+                },
+                "status": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "status"
+              ],
+              "type": "object"
+            },
+            "replayed": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "applied",
+            "replayed",
+            "op_no",
+            "operator_warehouse_code",
+            "order"
+          ],
+          "type": "object"
+        }
+      },
+      "tests": [
+        "tests/test_mcp_registry.py::test_registered_tool_real_serialized_shape[store_order_ship]"
+      ],
+      "title": "Ship Store Order Lines"
+    },
+    {
+      "access": {
+        "method": "POST",
+        "path": "/api/v1/store-orders",
+        "path_enforcement": "handler",
+        "warehouse_scope": "store/from/to warehouses must be in token scope"
+      },
+      "bot_approved": false,
+      "compatibility": "preserved-input-description-and-TextContent-JSON",
+      "description": "Create a store_order (cart submit) or dc_transfer document. flow_type=store_order requires store_warehouse_code and items [{canonical_id, quantity, unit?}] plus actor order.create on the store; flow_type=dc_transfer requires from/to warehouses and actor transfer.create on the source DC. Reuses Web routing, multiples, pause and transfer validation. Does not grant inventory or canonical writes.",
+      "domain": "store_order",
+      "external_subset": false,
+      "handler": "mcp_server.protocol.tools.store_order:store_order_create_impl",
+      "inputSchema": {
+        "properties": {
+          "actor_id": {
+            "type": "integer"
+          },
+          "confirm_price_change": {
+            "default": false,
+            "type": "boolean"
+          },
+          "dc_warehouse_code": {
+            "type": "string"
+          },
+          "expected_delivery_date": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "flow_type": {
+            "enum": [
+              "store_order",
+              "dc_transfer"
+            ],
+            "type": "string"
+          },
+          "from_warehouse_code": {
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "properties": {
+                "canonical_id": {
+                  "type": "integer"
+                },
+                "quantity": {
+                  "type": "number"
+                },
+                "unit": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "canonical_id",
+                "quantity"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "store_warehouse_code": {
+            "type": "string"
+          },
+          "to_warehouse_code": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "flow_type",
+          "actor_id",
+          "items"
+        ],
+        "type": "object"
+      },
+      "mode": "write",
+      "name": "store_order_create",
+      "output_contract": {
+        "kind": "minimum-json-shape",
+        "schema": {
+          "properties": {
+            "applied": {
+              "type": "boolean"
+            },
+            "order": {
+              "properties": {
+                "id": {
+                  "type": "integer"
+                },
+                "status": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "status"
+              ],
+              "type": "object"
+            },
+            "replayed": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "applied",
+            "replayed",
+            "order"
+          ],
+          "type": "object"
+        }
+      },
+      "tests": [
+        "tests/test_mcp_registry.py::test_registered_tool_real_serialized_shape[store_order_create]"
+      ],
+      "title": "Create Store Order or Transfer"
+    },
+    {
+      "access": {
+        "method": "POST",
+        "path": "/api/v1/store-orders/<id>/changes",
+        "path_enforcement": "handler",
+        "warehouse_scope": "all participants in token scope; Web order.approve for actor"
+      },
+      "bot_approved": false,
+      "compatibility": "preserved-input-description-and-TextContent-JSON",
+      "description": "Submit a whole-order change proposal (application only). Does NOT accept or reject the proposal — accept remains a separate Web decision. request_key is idempotent. Actor must hold order.approve on all joint DCs (order_ops or manager ladder); token must cover all participating warehouses.",
+      "domain": "store_order",
+      "external_subset": false,
+      "handler": "mcp_server.protocol.tools.store_order:store_order_change_submit_impl",
+      "inputSchema": {
+        "properties": {
+          "actor_id": {
+            "type": "integer"
+          },
+          "current_warehouse_code": {
+            "description": "Participating DC used as propose context",
+            "type": "string"
+          },
+          "intent": {
+            "description": "Same intent object as Web order change preview",
+            "type": "object"
+          },
+          "order_id": {
+            "type": "integer"
+          },
+          "request_key": {
+            "description": "Idempotency key for this change command",
+            "type": "string"
+          }
+        },
+        "required": [
+          "order_id",
+          "actor_id",
+          "current_warehouse_code",
+          "request_key",
+          "intent"
+        ],
+        "type": "object"
+      },
+      "mode": "write",
+      "name": "store_order_change_submit",
+      "output_contract": {
+        "kind": "minimum-json-shape",
+        "schema": {
+          "properties": {
+            "applied": {
+              "type": "boolean"
+            },
+            "proposal_id": {
+              "type": "integer"
+            },
+            "replayed": {
+              "type": "boolean"
+            },
+            "request_key": {
+              "type": "string"
+            },
+            "status": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "applied",
+            "replayed",
+            "request_key",
+            "proposal_id",
+            "status"
+          ],
+          "type": "object"
+        }
+      },
+      "tests": [
+        "tests/test_mcp_registry.py::test_registered_tool_real_serialized_shape[store_order_change_submit]"
+      ],
+      "title": "Submit Store Order Change Proposal"
     },
     {
       "access": {

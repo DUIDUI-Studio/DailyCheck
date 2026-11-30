@@ -277,15 +277,14 @@ def _binding_role_of(wh_path, uid, wh_id):
     return row["role"] if row else None
 
 
-@pytest.mark.parametrize("role", ["viewer", "finance"])
-def test_bind_accepts_side_branch_roles(rbac_env, monkeypatch, role):
-    """平台管理员必须能把用户绑定到 viewer / finance（旁支角色，本期可绑定）。"""
+@pytest.mark.parametrize("role,uid", [("viewer", 6), ("finance", 7), ("order_ops", 8)])
+def test_bind_accepts_side_branch_roles(rbac_env, monkeypatch, role, uid):
+    """平台管理员必须能把用户绑定到 viewer / finance / order_ops（旁支角色）。"""
     app, client, wh_path = rbac_env
     import blueprints.audit_pure as audit_pure
     monkeypatch.setattr(
         audit_pure, "ADMIN_AUDIT_LOG", wh_path.parent / "admin_audit.log")
 
-    uid = 6 if role == "viewer" else 7
     _add_unbound_user(wh_path, uid, f"new_{role}")
     _login(client, 1)  # 平台超管
     resp = client.post(
@@ -430,7 +429,7 @@ def test_builtin_package_sizes():
     actual = {code: len(ROLE_PACKAGES[code]) for code in BUILTIN_ROLE_CODES}
     assert actual == BUILTIN_PACKAGE_SIZES
     assert BUILTIN_PACKAGE_SIZES == {
-        "staff": 10, "manager": 18, "admin": 19, "viewer": 3, "finance": 4}
+        "staff": 10, "manager": 18, "admin": 19, "viewer": 3, "finance": 4, "order_ops": 4}
 
 
 def test_no_empty_builtin_package():

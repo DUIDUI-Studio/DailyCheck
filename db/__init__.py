@@ -1407,7 +1407,7 @@ def init_master_db() -> None:
                 if row is None:
                     conn.execute("INSERT INTO replenishment_config (id) VALUES (1)")
 
-                # Phase 3: 权限点目录 + 5 内置角色 + 角色-权限包（幂等播种）。
+                # Phase 3: 权限点目录 + 6 内置角色 + 角色-权限包（幂等播种）。
                 # 必须在 flock 块内——gunicorn 多 worker 并发启动时防重复播种竞态。
                 # 显式路由 FK 依赖默认租户；新安装与存量库启动均幂等物化。
                 conn.execute(
@@ -1431,10 +1431,10 @@ def init_master_db() -> None:
 
 
 def _seed_permissions_and_roles(conn: sqlite3.Connection) -> None:
-    """幂等播种：权限点目录 + 5 内置角色 + 角色-权限包。
+    """幂等播种：权限点目录 + 6 内置角色 + 角色-权限包。
 
     - permissions:      INSERT OR IGNORE（来源 PERMISSION_CATALOG，26 点）
-    - roles:            INSERT OR IGNORE（5 内置，is_builtin=1，tenant_id=1）
+    - roles:            INSERT OR IGNORE（6 内置，is_builtin=1，tenant_id=1）
     - role_permissions: INSERT OR IGNORE（来源 ROLE_PACKAGES）
     - permission_routes: Phase 3 不播种（Phase B 由路由覆盖测试填充，见 ADR-004）
 
