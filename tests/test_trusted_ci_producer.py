@@ -69,14 +69,27 @@ def synthetic_proof():
                "counts": {"passed": 2, "failed": 0, "skipped": 0, "xfailed": 0, "xpassed": 0, "error": 0}}
     raw = b".. [100%]\n2 passed in 0.01s\n"
     import hashlib
+    from scripts.ci.select_affected_tests import digest as selection_digest
 
+    selection_body = {
+        "version": 1, "status": "ok", "suite_mode": "explicit_full",
+        "base_sha": "3" * 40, "head_sha": "1" * 40, "changed_paths": ["config.py"],
+        "selected_paths": ["tests/"], "reasons": ["shared:config.py"], "error": None,
+    }
+    selection_body["selection_sha256"] = selection_digest({
+        k: selection_body[k] for k in (
+            "version", "status", "suite_mode", "base_sha", "head_sha",
+            "changed_paths", "selected_paths", "reasons",
+        )
+    })
     capture = {"version": 1, "container_id": "5" * 64, "image": manifest["runtime"]["image"],
                "kind": "pytest", "context": "test", "binding_sha256": digest(binding),
                "native_exit": 0, "stdout_sha256": hashlib.sha256(raw).hexdigest(),
                "session_sha256": digest(session), "exited": True, "removed": True, "oom_killed": False}
     envelope = make_test_envelope(raw, session, capture, binding)
     producer = {"identity": identity(manifest, pin), "test_capture": capture,
-                "lint_capture": {**capture, "kind": "lint", "session_sha256": None}, "gates": []}
+                "lint_capture": {**capture, "kind": "lint", "session_sha256": None}, "gates": [],
+                "selection": selection_body}
     return manifest, pin, envelope, producer
 
 

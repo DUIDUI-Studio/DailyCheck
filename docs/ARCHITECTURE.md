@@ -1580,8 +1580,8 @@ manifest 绑定完整 tree/ordered parents/成员 H/body digest；CI 不接触�
 只在已构建 entry 中定位 event G，再严格验证截至 G 的完整 prefix；其后的普通
 `headCommit=null/baseCommit=null` queued tail 不属于本次 proof。included prefix 的 null、
 重复、位置/graph/base/repository 不一致仍拒绝；tail 长度或 build concurrency 不改变 manifest。
-两个 literal required jobs 在 H/G 均覆盖完整门禁；每个 workflow 仅 test 全量跑一次
-pytest/native/session/hash，reports 用 always() 并显式拒绝 upstream failed/skipped/missing。
+两个 literal required jobs 在 H/G 均覆盖完整门禁；每个 workflow 仅 test 按受影响选择跑一次
+pytest/native/session/hash（Issue #65；docs_only 为零选中证据），reports 用 always() 并显式拒绝 upstream failed/skipped/missing。
 GitHub compact binding 额外绑定 workflow path/blob；test job 输出完整 envelope digest，
 reports 在同 repo/run/attempt/event/H或G/B/member manifest 下验证 digest 并保留原 envelope，
 不重跑、不重建 native exit/session。Gitea 保持原 compact reuse/defaults。每个成员 H 的 body/MCP/
@@ -1728,8 +1728,21 @@ body/HEAD manifest/自报 hash 无审批权。Git blob identity 在已批准的 
 `trusted_producer.py` 由平台 Python `-I` 在 candidate 之外执行；不安装或导入 candidate
 venv/helper。approved bootstrap 生成空 package init，防止 candidate `scripts.py`/package
 初始化代码进入 verifier。closure 包括 capture/session/checker/baseline/binding/summary/member/
-report/MCP/preview helpers 及未修改的 hosting 依赖。native H/G 在 read-only、nonroot、无网络/
-daemon socket/credentials/host PID 的固定 image 容器运行一次完整 pytest；只有 candidate copy
+report/MCP/preview helpers、`select_affected_tests.py` 及未修改的 hosting 依赖。
+
+**Issue #65 受影响测试选择（GitHub CI）**：常规 `pull_request` / `merge_group` / 带明确
+`base_sha`（及可选 `head_sha`）的 `workflow_dispatch` 不再无条件全量 pytest。选择器对可信
+`base...head` 三点 diff 做显式映射：`docs_only`（含空可信 diff）不跑 pytest并写
+`suite_mode=docs_only` 零选中证据；`affected` 仅跑映射到的路径；共享配置/夹具/依赖/CI 闭包等
+命中规则时 `explicit_full` 显式选 `tests/`（含 MCP）。无可信比较范围或不可映射路径硬失败，
+禁止静默全绿或偷偷退回全量。attestation obligations 携带 `suite_mode` + `selection_sha256`；
+仅 `explicit_full` 可写 `full_suite=True`。`test` 与 `agent-framework-reports` 检查名不变并复用
+同一选择证据。蓝绿 `verify.sh` check1 仍为部署时全量集成测试，与 CI 选测分工不同。生产
+`InstalledPolicy` 必须同时刷新 `workflow_blob_sha` 与 `producer_manifest_blob_sha` 后才能消费
+新证据形状。
+
+native H/G 在 read-only、nonroot、无网络/
+daemon socket/credentials/host PID 的固定 image 容器按选择结果运行 pytest（或 docs_only 证据捕获）；只有 candidate copy
 和 tmp 可写。controller 从 daemon wait/inspect/logs 捕获实际 exit/output，session 文件仍是
 待核验数据；容器退出并删除后才验证/发布。candidate 日志绝不原样进入 Actions log command
 或 attestation channel。timeout/OOM/不明 exit/缺 session/logs 均失败，controller 死亡无 proof。

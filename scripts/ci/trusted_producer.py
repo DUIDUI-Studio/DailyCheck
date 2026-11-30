@@ -445,7 +445,8 @@ def parse_manifest(raw: bytes, expected_blob: str) -> dict:
     files = value["files"]
     required = {"scripts/ci/trusted_producer.py", "scripts/ci/pytest_evidence.py",
                 "scripts/ci/merge_group.py", "scripts/ci/candidate_binding.py",
-                "scripts/ci/pytest_summary.py", "scripts/check_known_failures.py",
+                "scripts/ci/pytest_summary.py", "scripts/ci/select_affected_tests.py",
+                "scripts/check_known_failures.py",
                 "tests/known_failures.txt", "scripts/mcp_contracts.py",
                 "scripts/dev_smoke_t11_e2e.py", "scripts/hosting.py"}
     required |= {"scripts/agent_framework/" + name for name in (
@@ -481,6 +482,15 @@ def identity(manifest: dict, manifest_blob: str) -> dict:
             "runtime": manifest["runtime"]}
 
 
+def validate_selection(selection: object) -> dict:
+    from scripts.ci.merge_group import selection_obligations
+
+    if not isinstance(selection, dict):
+        raise ValueError("missing trusted test selection")
+    selection_obligations(selection)
+    return selection
+
+
 def validate_producer(producer: dict, manifest: dict, manifest_blob: str,
                       envelope: dict, context: str) -> None:
     """Data validation is meaningful only with the pinned, authenticated job log."""
@@ -488,9 +498,18 @@ def validate_producer(producer: dict, manifest: dict, manifest_blob: str,
 
     binding = envelope["binding"]
     decode_result(envelope, binding)
-    if (not isinstance(producer, dict) or set(producer) != {"identity", "lint_capture", "test_capture", "gates"}
+    if (not isinstance(producer, dict)
+            or set(producer) != {"identity", "lint_capture", "test_capture", "gates", "selection"}
             or producer["identity"] != identity(manifest, manifest_blob)):
         raise ValueError("unapproved executed producer closure/runtime")
+    selection = validate_selection(producer["selection"])
+    mode = "docs_only" if selection["status"] == "empty_diff" else selection["suite_mode"]
+    session = envelope["evidence"]["session"]
+    if mode == "docs_only":
+        if session.get("suite_mode") != "docs_only":
+            raise ValueError("docs_only selection missing session marker")
+    elif session.get("suite_mode") not in (None, mode):
+        raise ValueError("selection/session suite_mode mismatch")
     capture = producer["test_capture"]
     evidence = envelope["evidence"]
     validate_capture(producer["lint_capture"], manifest, binding, "lint", "test")
@@ -501,6 +520,11 @@ def validate_producer(producer: dict, manifest: dict, manifest_blob: str,
             or capture["stdout_sha256"] != evidence["raw_output_sha256"]
             or capture["session_sha256"] != digest(evidence["session"])):
         raise ValueError("envelope differs from externally captured native proof")
+    if mode == "docs_only":
+        if evidence["session"].get("selected") != 0 or capture["native_exit"] != 0:
+            raise ValueError("docs_only capture must select zero tests")
+    elif mode == "affected" and evidence["session"].get("selected", 0) < 1:
+        raise ValueError("affected capture selected no tests")
     gates = producer["gates"]
     if context == "test":
         if gates != []:
@@ -1089,7 +1113,8 @@ def make_test_envelope(raw: bytes, session: dict, capture: dict, binding: dict) 
 def attest(envelope: dict, members: list[dict], context: str, producer: dict) -> dict:
     from scripts.ci.merge_group import make_attestation
 
-    record = make_attestation(envelope, members, context)
+    selection = validate_selection(producer.get("selection"))
+    record = make_attestation(envelope, members, context, selection)
     record.pop("artifact_sha256")
     # Reports references the exact TEST artifact, including its producer proof.
     if context == "agent-framework-reports":
@@ -1236,7 +1261,13 @@ def job(args):
              else manifest["runtime"]["image"])
     runner = DockerCapture(docker, manifest, AUTHORITY, work, image=image, diagnostic_source=repo)
     if args.context == "test":
+        from scripts.ci.select_affected_tests import pytest_argv, select
+
         base = binding["CI_BASE_SHA"]
+        _stage("select-affected")
+        selection = select(repo, base, binding["tested_sha"])
+        if selection.get("status") not in {"ok", "empty_diff"}:
+            raise ValueError(selection.get("error") or selection.get("status") or "selection failed")
         changed = subprocess.check_output(["git", "diff", "--name-only", "--diff-filter=d", "-z",
                                            base + "..." + binding["tested_sha"], "--", "*.py"], cwd=repo).decode().split("\0")
         files = [p for p in changed if p]
@@ -1249,17 +1280,34 @@ def job(args):
         _stage("pytest-capture")
         clear_pytest_junit(candidate)
         try:
-            capture, output, session = runner.capture(candidate, binding, "pytest", "test",
-                ["python3", "-P", "-m", "pytest", "--basetemp=/tmp/pytest", "-q", "--tb=no", "-rfE", "--color=no",
-                 "-p", "dc_approved_evidence", "--dc-evidence=/candidate/.dc-session.json",
-                 "--junitxml=/candidate/" + PYTEST_JUNIT_NAME], {})
+            paths = pytest_argv(selection)
+            if paths is None:
+                # docs_only: real container capture writes zero-selection session + footer.
+                capture, output, session = runner.capture(
+                    candidate, binding, "pytest", "test",
+                    ["python3", "-P", "-c",
+                     "import json; from pathlib import Path; "
+                     "s={'schema_version':1,'pytest_exit':0,'selected':0,'selected_unique':0,"
+                     "'completed':0,'uncompleted':[],'unexpected':[],"
+                     "'counts':{'passed':0,'failed':0,'skipped':0,'xfailed':0,'xpassed':0,'error':0},"
+                     "'failed_nodeids':[],'error_nodeids':[],'suite_mode':'docs_only'}; "
+                     "Path('/candidate/.dc-session.json').write_text(json.dumps(s,sort_keys=True)); "
+                     "print('docs_only: 0 selected; no pytest'); print('0 passed in 0.00s')"],
+                    {})
+            else:
+                capture, output, session = runner.capture(
+                    candidate, binding, "pytest", "test",
+                    ["python3", "-P", "-m", "pytest", *paths, "--basetemp=/tmp/pytest",
+                     "-q", "--tb=no", "-rfE", "--color=no",
+                     "-p", "dc_approved_evidence", "--dc-evidence=/candidate/.dc-session.json",
+                     "--junitxml=/candidate/" + PYTEST_JUNIT_NAME], {})
             _stage("evidence")
             envelope = make_test_envelope(output, session, capture, binding)
         except Exception:
             retain_pytest_diagnostics(work, runner.pytest_diagnostics)
             raise
         producer = {"identity": identity(manifest, manifest_blob), "lint_capture": lint,
-                    "test_capture": capture, "gates": []}
+                    "test_capture": capture, "gates": [], "selection": selection}
     else:
         _stage("upstream")
         upstream = json.loads(base64.b64decode(os.environ["NATIVE_TEST_B64"], validate=True))

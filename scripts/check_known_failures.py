@@ -79,14 +79,26 @@ def footer_counts(text: str) -> dict[str, int]:
 
 
 def validate_completion(text: str, native_exit: int, session: dict) -> dict[str, int]:
-    """Bind native completion, independent pytest reports, and raw terminal output."""
+    """Bind native completion, independent pytest reports, and raw terminal output.
+
+    suite_mode=docs_only allows selected=0 with native exit 0 and empty outcomes.
+    It must never be reported as a full-suite pass.
+    """
     if type(native_exit) is not int or native_exit not in (0, 1):
         raise ValueError(f"pytest native exit must be 0/1, got {native_exit!r}")
     if not isinstance(session, dict) or type(session.get("schema_version")) is not int or session["schema_version"] != 1:
         raise ValueError("missing/invalid pytest session evidence")
     if type(session.get("pytest_exit")) is not int or session["pytest_exit"] != native_exit:
         raise ValueError("native exit disagrees with pytest session exit")
-    selected = _integer(session.get("selected"), "selected", minimum=1)
+    docs_only = session.get("suite_mode") == "docs_only"
+    if docs_only:
+        selected = _integer(session.get("selected"), "selected", minimum=0)
+        if selected != 0 or native_exit != 0:
+            raise ValueError("docs_only evidence requires selected=0 and native exit 0")
+    else:
+        if session.get("suite_mode") not in (None, "affected", "explicit_full"):
+            raise ValueError("unsupported suite_mode in pytest session")
+        selected = _integer(session.get("selected"), "selected", minimum=1)
     if _integer(session.get("selected_unique"), "selected_unique") != selected:
         raise ValueError("duplicate/inconsistent collected nodeids")
     if _integer(session.get("completed"), "completed") != selected or session.get("uncompleted") != [] or session.get("unexpected") != []:

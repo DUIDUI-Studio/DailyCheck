@@ -1,7 +1,8 @@
 # DailyCheck CI：测试门禁 + 四报告门禁。部署不在此工作流——蓝绿部署由 Prod Agent
 #
 # 零新增失败门禁：tests/known_failures.txt 是已知 pre-existing 失败基线（只许收缩）。
-# 全量包含 tests/mcp_server；MCP 测试使用临时 SQLite 与日志，不依赖容器或真实库。
+# Issue #65：按可信 base...head 选择受影响测试；禁止静默退回全量。共享配置命中时
+# suite_mode=explicit_full 显式选 tests/。纯文档 docs_only 不跑 pytest。
 name: CI
 
 env:
@@ -9,8 +10,8 @@ env:
   CI_RUN_ID: ${{ github.run_id }}
   CI_RUN_ATTEMPT: ${{ github.run_attempt || '1' }}
   CI_EVENT: ${{ github.event_name }}
-  CI_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-  CI_BASE_SHA: ${{ github.event.merge_group.base_sha || github.event.pull_request.base.sha }}
+  CI_HEAD_SHA: ${{ github.event.inputs.head_sha || github.event.pull_request.head.sha || github.sha }}
+  CI_BASE_SHA: ${{ github.event.inputs.base_sha || github.event.merge_group.base_sha || github.event.pull_request.base.sha || github.event.before }}
   CI_GROUP_SHA: ${{ github.event.merge_group.head_sha }}
   CI_EVENT_SHA: ${{ github.sha }}
   CI_NATIVE_PRODUCER: ${{ github.server_url == 'https://github.com' && (github.event_name == 'pull_request' || github.event_name == 'merge_group') }}
@@ -33,6 +34,16 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      base_sha:
+        description: Trusted compare base (40-char SHA); required for affected selection
+        required: true
+        type: string
+      head_sha:
+        description: Trusted compare head (40-char SHA); defaults to workflow sha if empty
+        required: false
+        type: string
+        default: ""
 
 jobs:
   test:
@@ -167,7 +178,7 @@ jobs:
         id: native_producer
         if: env.CI_NATIVE_PRODUCER == 'true'
         env:
-          CI_PRODUCER_MANIFEST_BLOB: 391ade328b7ed3ac5805b7ad90ac7dacd276af5e
+          CI_PRODUCER_MANIFEST_BLOB: d0f8fed44fda7a93d67ce9a0870c5d24d8b8f9f2
           NATIVE_QUEUE_READ_TOKEN: ${{ github.token }}
           NATIVE_CONTEXT: test
         run: |
@@ -244,17 +255,16 @@ jobs:
       - name: Ruff (changed .py files only)
         if: env.CI_NATIVE_PRODUCER != 'true'
         run: |
-          if [ "${{ github.event_name }}" = "pull_request" ]; then
-            # 三点 diff（merge-base）只算「本分支引入的改动」。用两点会把 base
-            # 之后 main 上别人合入的改动也列进来 —— 2026-10-24 PR #22 实测：
-            # 分支落后 main 一个提交，于是列出了已被删除的
-            # tests/test_store_ordering_board.py，ruff 报 E902 整步失败。
-            # --diff-filter=d 再兜一层：本分支自己删掉的 .py 不喂给 ruff。
-            FILES=$(git diff --name-only --diff-filter=d \
-              "${CI_BASE_SHA}...HEAD" -- '*.py')
-          else
-            FILES=$(git diff --name-only --diff-filter=d "HEAD~1" -- '*.py')
+          set -euo pipefail
+          if [ -z "${CI_BASE_SHA:-}" ]; then
+            echo "no trusted base for ruff selection" >&2
+            exit 1
           fi
+          # 三点 diff（merge-base）只算「本分支引入的改动」。用两点会把 base
+          # 之后 main 上别人合入的改动也列进来 —— 2026-10-24 PR #22 实测。
+          # --diff-filter=d：本分支自己删掉的 .py 不喂给 ruff。
+          FILES=$(git diff --name-only --diff-filter=d \
+            "${CI_BASE_SHA}...${CI_HEAD_SHA}" -- '*.py')
           if [ -n "$FILES" ]; then
             echo "ruff checking: $FILES"
             ${CI_ROOT}/venv/bin/ruff check $FILES
@@ -262,21 +272,73 @@ jobs:
             echo "no python files changed, skip"
           fi
 
-      - name: Pytest (full suite, including MCP)
+      - name: Select affected tests
+        if: env.CI_NATIVE_PRODUCER != 'true'
+        run: |
+          set -euo pipefail
+          if [ -z "${CI_BASE_SHA:-}" ] || [ -z "${CI_HEAD_SHA:-}" ]; then
+            echo "no trusted compare range for affected selection" >&2
+            exit 1
+          fi
+          ${CI_ROOT}/venv/bin/python scripts/ci/select_affected_tests.py \
+            --base "${CI_BASE_SHA}" --head "${CI_HEAD_SHA}" \
+            --json-out "${CI_ROOT}/selection.json" --require-ok
+          python3 - <<'PY'
+          import json, os
+          selection = json.loads(open(os.environ["CI_ROOT"] + "/selection.json", encoding="utf-8").read())
+          print("suite_mode=", selection.get("suite_mode"))
+          print("status=", selection.get("status"))
+          print("selected_paths=", selection.get("selected_paths"))
+          print("reasons=", selection.get("reasons"))
+          PY
+
+      - name: Pytest (selected affected suite, including MCP when selected)
         if: env.CI_NATIVE_PRODUCER != 'true'
         run: |
           set -euo pipefail
           TEST_DB_DIR="$(mktemp -d)"
-          python3 -c 'import os; from pathlib import Path; [Path(os.environ["CI_ROOT"], p).unlink(missing_ok=True) for p in ["pytest-session.json", "pytest-native.exit", "pytest-evidence.json"]]'
-          set +e
-          DAILYCHECK_DB_DIR="${TEST_DB_DIR}" \
-            ${CI_ROOT}/venv/bin/python -m pytest --basetemp=${CI_ROOT}/pytest-dc -q --tb=no -rfE --color=no \
-            -p scripts.ci.pytest_evidence --dc-evidence=${CI_ROOT}/pytest-session.json \
-            > ${CI_ROOT}/pytest-output.txt 2>&1
-          PYTEST_EXIT=$?
-          set -e
-          printf '%s\n' "${PYTEST_EXIT}" > ${CI_ROOT}/pytest-native.exit
-          tail -3 ${CI_ROOT}/pytest-output.txt
+          python3 -c 'import os; from pathlib import Path; [Path(os.environ["CI_ROOT"], p).unlink(missing_ok=True) for p in ["pytest-session.json", "pytest-native.exit", "pytest-evidence.json", "pytest-args.txt"]]'
+          ${CI_ROOT}/venv/bin/python - <<'PY'
+          import json, os
+          from pathlib import Path
+          from scripts.ci.select_affected_tests import pytest_argv
+          root = Path(os.environ["CI_ROOT"])
+          selection = json.loads((root / "selection.json").read_text(encoding="utf-8"))
+          paths = pytest_argv(selection)
+          if paths is None:
+              (root / "pytest-args.txt").write_text("DOCS_ONLY\n", encoding="utf-8")
+          else:
+              (root / "pytest-args.txt").write_text("\0".join(paths) + "\0", encoding="utf-8")
+          PY
+          MODE=$(head -c 9 "${CI_ROOT}/pytest-args.txt" || true)
+          if [ "$MODE" = "DOCS_ONLY" ]; then
+            python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          root = Path(os.environ["CI_ROOT"])
+          session = {
+              "schema_version": 1, "pytest_exit": 0, "selected": 0, "selected_unique": 0,
+              "completed": 0, "uncompleted": [], "unexpected": [],
+              "counts": {"passed": 0, "failed": 0, "skipped": 0, "xfailed": 0, "xpassed": 0, "error": 0},
+              "failed_nodeids": [], "error_nodeids": [], "suite_mode": "docs_only",
+          }
+          (root / "pytest-session.json").write_text(json.dumps(session, sort_keys=True), encoding="utf-8")
+          (root / "pytest-output.txt").write_text("docs_only: 0 selected; no pytest\n0 passed in 0.00s\n", encoding="utf-8")
+          (root / "pytest-native.exit").write_text("0\n", encoding="utf-8")
+          print("docs_only: pytest not executed")
+          PY
+          else:
+            mapfile -d '' -t PYTEST_PATHS < "${CI_ROOT}/pytest-args.txt"
+            set +e
+            DAILYCHECK_DB_DIR="${TEST_DB_DIR}" \
+              ${CI_ROOT}/venv/bin/python -m pytest "${PYTEST_PATHS[@]}" --basetemp=${CI_ROOT}/pytest-dc -q --tb=no -rfE --color=no \
+              -p scripts.ci.pytest_evidence --dc-evidence=${CI_ROOT}/pytest-session.json \
+              > ${CI_ROOT}/pytest-output.txt 2>&1
+            PYTEST_EXIT=$?
+            set -e
+            printf '%s\n' "${PYTEST_EXIT}" > ${CI_ROOT}/pytest-native.exit
+            tail -3 ${CI_ROOT}/pytest-output.txt
+          fi
 
       - name: Zero-new-failure gate
         if: env.CI_NATIVE_PRODUCER != 'true'
@@ -372,7 +434,7 @@ jobs:
         id: native_producer
         if: env.CI_NATIVE_PRODUCER == 'true'
         env:
-          CI_PRODUCER_MANIFEST_BLOB: 391ade328b7ed3ac5805b7ad90ac7dacd276af5e
+          CI_PRODUCER_MANIFEST_BLOB: d0f8fed44fda7a93d67ce9a0870c5d24d8b8f9f2
           NATIVE_QUEUE_READ_TOKEN: ${{ github.token }}
           NATIVE_CONTEXT: agent-framework-reports
           UPSTREAM_RESULT: ${{ needs.test.result }}
