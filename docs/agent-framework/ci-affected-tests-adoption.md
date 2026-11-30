@@ -7,10 +7,10 @@
 
 | 钉 | 含义 | 合并前 main（`26ae90f…`）值 |
 | --- | --- | --- |
-| Workflow blob | `H:.github/workflows/ci.yml` 的 Git blob | 以当时 main 树为准（本 PR 会改） |
+| Workflow blob | `H:.github/workflows/ci.yml` 的 Git blob | 以采用前 main 树为准 |
 | Producer manifest blob | `CI_PRODUCER_MANIFEST_BLOB` / `ProducerPolicy.producer_manifest_blob_sha` | `391ade328b7ed3ac5805b7ad90ac7dacd276af5e` |
 
-本 PR 合并后，以上两钉均变为 PR 合并提交树上的新值；以该提交的
+采用后，两项均取自新 main 提交树；以该提交的
 `git rev-parse <H>:.github/workflows/ci.yml` 与 workflow 内字面
 `CI_PRODUCER_MANIFEST_BLOB` 为准。
 
@@ -25,10 +25,11 @@
 
 ## 批准动作（Peter）
 
-1. 对流程维护分支的精确 H 运行 GitHub `CI` 的 `workflow_dispatch`。以当前 `main`
+1. 流程维护分支 `ci/issue-65-peter-maintenance` 推送精确 H 后触发 GitHub `CI`；
+   手动 `workflow_dispatch` 可验证同一实现。以当前 `main`
    为 B，运行中的两个 job 都核对 H/B、分支上实际取到的提交及维护范围。确认 `test`
    执行了实际选中的测试，`agent-framework-reports` 读回同一运行的测试证据并核对变更范围。
-2. 从合并后的 main tip `H` 读取：
+2. 从采用后的 main 提交 `H` 读取：
    - `workflow_blob_sha=$(git rev-parse H:.github/workflows/ci.yml)`
    - `producer_manifest_blob_sha=` workflow 中字面 `CI_PRODUCER_MANIFEST_BLOB`
 3. 在实际启用 InstalledPolicy 的环境更新它的两字段，保留现有 identity、App 和

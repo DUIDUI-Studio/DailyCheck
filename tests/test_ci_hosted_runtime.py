@@ -912,7 +912,7 @@ def test_low_disk_blocks_capture_and_load(monkeypatch, tmp_path):
     assert calls == []
 
 
-def test_workflow_uses_arm_runner_and_skips_only_github_push():
+def test_workflow_uses_arm_runner_and_limits_github_push_to_maintenance():
     workflow = _workflow()
     test, reports = workflow["jobs"]["test"], workflow["jobs"]["agent-framework-reports"]
     assert "ubuntu-24.04-arm" in test["runs-on"] and "ubuntu-latest" in test["runs-on"]
@@ -925,7 +925,14 @@ def test_workflow_uses_arm_runner_and_skips_only_github_push():
     assert "pull_request" in native_env and "merge_group" in native_env
     assert test["timeout-minutes"] == native_env.removesuffix(" }}") + " && 75 || 60 }}"
     assert reports["timeout-minutes"] == "60"
-    assert workflow["on"]["push"]["branches"] == ["main"]
+    maintenance = "ci/issue-65-peter-maintenance"
+    assert workflow["on"]["push"]["branches"] == ["main", maintenance]
+    for job in (test, reports):
+        assert f"github.ref == 'refs/heads/{maintenance}'" in job["if"]
+        bind = next(step for step in job["steps"] if step["name"].startswith("Bind maintenance"))
+        assert bind["if"] == "env.CI_GITHUB_MAINTENANCE == 'true'"
+        assert "git ls-remote origin refs/heads/main" in bind["run"]
+        assert 'test "$CI_HEAD_SHA" = "$CI_EVENT_SHA"' in bind["run"]
 
 
 def test_native_steps_use_literal_pins_sudo_and_affected_pytest():
@@ -1545,7 +1552,7 @@ def test_failure_diagnostics_upload_is_narrow_pinned_and_failure_only():
                if step.get("uses", "").startswith("actions/upload-artifact@")) == 2
     assert workflow["permissions"] == {"contents": "read", "pull-requests": "read"}
     assert set(workflow["jobs"]) == {"test", "agent-framework-reports"}
-    assert workflow["on"]["push"]["branches"] == ["main"]
+    assert workflow["on"]["push"]["branches"] == ["main", "ci/issue-65-peter-maintenance"]
 
 
 def test_job_pytest_command_uses_affected_selection_and_one_junit():

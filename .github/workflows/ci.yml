@@ -15,6 +15,7 @@ env:
   CI_GROUP_SHA: ${{ github.event.merge_group.head_sha }}
   CI_EVENT_SHA: ${{ github.sha }}
   CI_NATIVE_PRODUCER: ${{ github.server_url == 'https://github.com' && (github.event_name == 'pull_request' || github.event_name == 'merge_group') }}
+  CI_GITHUB_MAINTENANCE: ${{ github.server_url == 'https://github.com' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/ci/issue-65-peter-maintenance')) }}
   PIP_INDEX_URL: https://mirrors.aliyun.com/pypi/simple/
   PIP_TRUSTED_HOST: mirrors.aliyun.com
 
@@ -32,7 +33,7 @@ on:
   merge_group:
     types: [checks_requested]
   push:
-    branches: [main]
+    branches: [main, ci/issue-65-peter-maintenance]
   workflow_dispatch:
     inputs:
       base_sha:
@@ -44,9 +45,8 @@ on:
 jobs:
   test:
     # GitHub native H/G runs on the standard arm64 VM that matches the tested
-    # runtime. Gitea keeps its original runner and push behavior; only the
-    # redundant full GitHub main-push run is skipped.
-    if: github.server_url != 'https://github.com' || github.event_name != 'push'
+    # runtime. The dedicated GitHub maintenance branch can produce push checks.
+    if: github.event_name != 'push' || (github.server_url == 'https://github.com' && github.ref == 'refs/heads/ci/issue-65-peter-maintenance') || (github.server_url != 'https://github.com' && github.ref == 'refs/heads/main')
     runs-on: ${{ github.server_url == 'https://github.com' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
     # Match the native producer selector above and reserve 15 minutes outside pytest.
     timeout-minutes: ${{ github.server_url == 'https://github.com' && (github.event_name == 'pull_request' || github.event_name == 'merge_group') && 75 || 60 }}
@@ -167,12 +167,14 @@ jobs:
           python-version: '3.12'
 
       - name: Bind maintenance to the checked-out commit and current main
-        if: env.CI_NATIVE_PRODUCER != 'true' && github.server_url == 'https://github.com' && github.event_name == 'workflow_dispatch'
+        if: env.CI_GITHUB_MAINTENANCE == 'true'
         run: |
           set -euo pipefail
           BASE=$(git ls-remote origin refs/heads/main | cut -f1)
           [[ "$BASE" =~ ^[0-9a-f]{40}$ && "$CI_HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]
-          test -z "$CI_BASE_SHA" || test "$CI_BASE_SHA" = "$BASE"
+          if [ "$CI_EVENT" = workflow_dispatch ]; then
+            test -z "$CI_BASE_SHA" || test "$CI_BASE_SHA" = "$BASE"
+          fi
           test "$(git rev-parse HEAD)" = "$CI_HEAD_SHA"
           test "$CI_HEAD_SHA" = "$CI_EVENT_SHA"
           git merge-base --is-ancestor "$BASE" "$CI_HEAD_SHA"
@@ -373,7 +375,7 @@ jobs:
     needs: test
     runs-on: ${{ github.server_url == 'https://github.com' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
     timeout-minutes: 60
-    if: always() && (github.event_name == 'pull_request' || github.event_name == 'merge_group' || (github.server_url == 'https://github.com' && github.event_name == 'workflow_dispatch'))
+    if: always() && (github.event_name == 'pull_request' || github.event_name == 'merge_group' || (github.server_url == 'https://github.com' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/ci/issue-65-peter-maintenance'))))
     steps:
       - name: Require successful complete upstream
         env:
@@ -508,12 +510,14 @@ jobs:
           printf 'CI_MEMBER_MANIFEST=%s/members.json\n' "$CI_ROOT" >> "$GITHUB_ENV"
 
       - name: Bind maintenance to the checked-out commit and current main
-        if: env.CI_NATIVE_PRODUCER != 'true' && github.server_url == 'https://github.com' && github.event_name == 'workflow_dispatch'
+        if: env.CI_GITHUB_MAINTENANCE == 'true'
         run: |
           set -euo pipefail
           BASE=$(git ls-remote origin refs/heads/main | cut -f1)
           [[ "$BASE" =~ ^[0-9a-f]{40}$ && "$CI_HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]
-          test -z "$CI_BASE_SHA" || test "$CI_BASE_SHA" = "$BASE"
+          if [ "$CI_EVENT" = workflow_dispatch ]; then
+            test -z "$CI_BASE_SHA" || test "$CI_BASE_SHA" = "$BASE"
+          fi
           test "$(git rev-parse HEAD)" = "$CI_HEAD_SHA"
           test "$CI_HEAD_SHA" = "$CI_EVENT_SHA"
           git merge-base --is-ancestor "$BASE" "$CI_HEAD_SHA"
@@ -640,7 +644,7 @@ jobs:
             --branch "${PR_BRANCH}" --base "${BASE_SHA}" --body-file ${CI_ROOT}/pr/body.md
 
       - name: Validate workflow maintenance scope and test evidence
-        if: env.CI_NATIVE_PRODUCER != 'true' && github.server_url == 'https://github.com' && github.event_name == 'workflow_dispatch'
+        if: env.CI_GITHUB_MAINTENANCE == 'true'
         run: |
           set -euo pipefail
           [[ "$CI_BASE_SHA" =~ ^[0-9a-f]{40}$ && "$CI_HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]
@@ -663,6 +667,6 @@ jobs:
           PY
 
       - name: Attest reports evidence for independent Prod reader
-        if: env.CI_NATIVE_PRODUCER != 'true' && github.server_url == 'https://github.com' && github.event_name != 'workflow_dispatch'
+        if: env.CI_NATIVE_PRODUCER != 'true' && github.server_url == 'https://github.com' && (github.event_name == 'pull_request' || github.event_name == 'merge_group')
         run: |
           python3 scripts/ci/merge_group.py attest --context agent-framework-reports --manifest "${CI_ROOT}/members.json"
