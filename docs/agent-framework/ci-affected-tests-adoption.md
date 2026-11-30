@@ -23,27 +23,29 @@
 | 代码读者 | `scripts/prod_agent/github_readiness.py` → `_validate_native_runs`；加载侧 `scripts/prod_agent/native_ports.py` `InstalledPolicy` |
 | 说明 | [`deploy/native/README.md`](../../deploy/native/README.md) |
 
-## 批准动作（Peter / 受权发布 Worker）
+## 批准动作（Peter）
 
-1. 确认本 PR 的 GitHub 两项检查对精确 H 成功，且 job log / attestation 含真实
-   `suite_mode` + `selection_sha256`（不得仅凭检查名绿）。
+1. 对流程维护分支的精确 H 运行 GitHub `CI` 的 `workflow_dispatch`。以当前 `main`
+   为 B，运行中的两个 job 都核对 H/B、分支上实际取到的提交及维护范围。确认 `test`
+   执行了实际选中的测试，`agent-framework-reports` 读回同一运行的测试证据并核对变更范围。
 2. 从合并后的 main tip `H` 读取：
    - `workflow_blob_sha=$(git rev-parse H:.github/workflows/ci.yml)`
    - `producer_manifest_blob_sha=` workflow 中字面 `CI_PRODUCER_MANIFEST_BLOB`
-3. 在受控变更窗口更新 `/etc/dailycheck-native/policy.json` 上述两字段（保留其余
-   identity / App / workflow_id），按既有 CAS/备份规程写回。
-4. 用只读 `NativeGitHubFacts` / 现有 admission 预检核对：新 H 的证据可被新 policy
-   接受；旧 workflow blob 的证据在新 policy 下应因 pin 不匹配被拒（预期）。
+3. 在实际启用 InstalledPolicy 的环境更新它的两字段，保留现有 identity、App 和
+   workflow_id。Relay 环境按实际已安装的准入读取端核对同提交的 GitHub 两项检查；
+   采用之前先确定当前入口类型和文件，避免在没有启用 native 策略的主机创建空策略。
+4. 采用后核对可信 workflow 及 producer manifest，并在现有业务或纯文档候选读取真实选测结果。
 
 ## 迁移次序（不降低门禁）
 
-1. **合并本 PR 到 main**（保护检查名不变；CI 开始产出选测义务）。
+1. Peter 按 Owner 授权通过管理入口将已通过两项检查的精确维护提交写入 `main`。
+   流程维护不用新建 PR。保留两项 required checks 和候选验证证据。
 2. **在刷新 InstalledPolicy 之前**：发布读者仍钉旧 pin → 拒收新证据。这是预期
    窗口，不是缺口；期间不要用旁路或关闭保护放行。
 3. **Peter 刷新两钉**（上节批准动作）。
 4. **用真实 GitHub 运行的所选/所跑范围做验收**（`selection.json` / attestation
    `suite_mode` / pytest 路径计数），再进入后续发布。
-5. 蓝绿 `verify.sh` check1 **保持部署时全量**，与 CI 选测分工不变。
+5. 蓝绿 `verify.sh` 继续复用同一 H 的 GitHub 检查，VPS 按应用影响执行现场验证。
 
 ## 回滚
 

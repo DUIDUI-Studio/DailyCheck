@@ -33,17 +33,10 @@ DEPENDENCY_NAMES = frozenset({
     "environment.yml", "environment.yaml", "conda-lock.yml", "requirements.txt",
 })
 EXPLICIT_FULL_EXACT = frozenset({
-    "app.py", "config.py", "permissions.py", "permissions_manifest.py",
-    "cli.py", "wsgi.py", "requirements.txt",
-    ".github/workflows/ci.yml",
-    "scripts/check_known_failures.py",
+    "app.py", "config.py", "permissions.py", "wsgi.py", "requirements.txt",
     "tests/conftest.py",
     "tests/known_failures.txt",
 })
-EXPLICIT_FULL_PREFIXES = (
-    "db/", "migrations/", "tests/fixtures/",
-    "scripts/ci/",
-)
 EXPLICIT_FULL_CONFTTEST = re.compile(r"^tests/.+/conftest\.py$")
 CI_SELF_TESTS = (
     "tests/test_ci_hosted_runtime.py",
@@ -132,9 +125,6 @@ def is_explicit_full(path: str) -> str | None:
         return f"shared:{path}"
     if is_dependency_path(path):
         return f"dependency:{path}"
-    for prefix in EXPLICIT_FULL_PREFIXES:
-        if path.startswith(prefix):
-            return f"shared_prefix:{prefix}"
     if EXPLICIT_FULL_CONFTTEST.fullmatch(path):
         return f"conftest:{path}"
     if path.startswith("tests/") and path.endswith("/__init__.py"):
@@ -144,6 +134,24 @@ def is_explicit_full(path: str) -> str | None:
 
 def existing(repo: Path, paths: list[str]) -> list[str]:
     return [p for p in paths if (repo / p).is_file() or (repo / p).is_dir()]
+
+
+def test_globs(repo: Path, *patterns: str) -> list[str]:
+    return sorted({file.relative_to(repo).as_posix()
+                   for pattern in patterns for file in repo.glob(pattern) if file.is_file()})
+
+
+def map_database(repo: Path, path: str) -> list[str] | None:
+    stem = PurePosixPath(path).stem
+    if path.startswith("migrations/") and stem != "__init__":
+        direct = test_globs(repo, f"tests/test_*{stem}*.py")
+        if direct:
+            return sorted(set(direct + ["tests/test_migration_runner.py"]))
+    direct = test_globs(repo, "tests/test_*migrat*.py", "tests/test_*db*.py",
+                        "tests/test_*schema*.py", "tests/test_external_warehouse_paths.py")
+    if (repo / "tests/mcp_server/test_data").is_dir():
+        direct.append("tests/mcp_server/test_data/")
+    return direct or None
 
 
 def map_blueprint(repo: Path, path: str) -> list[str] | None:
@@ -252,6 +260,26 @@ def map_path(repo: Path, path: str) -> tuple[list[str] | None, str | None]:
     reason = is_explicit_full(path)
     if reason:
         return ["tests/"], reason
+    if path == ".github/workflows/ci.yml":
+        return list(CI_SELF_TESTS), f"ci_workflow:{path}"
+    if path == "cli.py":
+        paths = test_globs(repo, "tests/test_*cli*.py", "tests/test_master_db_migrate.py",
+                           "tests/test_bot_admin_migration.py")
+        return (paths, f"cli:{path}") if paths else (None, None)
+    if path == "permissions_manifest.py":
+        paths = test_globs(repo, "tests/test_*permission*.py", "tests/test_mcp_registry.py",
+                           "tests/test_owner_approvals.py", "tests/test_ops_dashboard.py")
+        return (paths, f"permissions:{path}") if paths else (None, None)
+    if path.startswith(("db/", "migrations/")):
+        paths = map_database(repo, path)
+        return (paths, f"database:{path}") if paths else (None, None)
+    if path == "tests/fixtures/mcp-declarations-sha256.json":
+        return ["tests/test_mcp_registry.py", "tests/test_mcp_impact_gate.py"], f"mcp_fixture:{path}"
+    if path.startswith("tests/fixtures/"):
+        fixture = PurePosixPath(path).name
+        consumers = [test for test in test_globs(repo, "tests/**/test_*.py")
+                     if fixture in (repo / test).read_text(encoding="utf-8")]
+        return (consumers, f"fixture:{path}") if consumers else (None, None)
     if path in {
         "docs/integrations/dailycheck-mcp/registry.json",
         "docs/integrations/dailycheck-mcp/tools.json",

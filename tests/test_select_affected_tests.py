@@ -168,6 +168,21 @@ def test_github_readiness_maps_to_native_contract_tests():
     assert reason and reason.startswith("script:")
 
 
+@pytest.mark.parametrize(("changed", "expected"), [
+    (".github/workflows/ci.yml", "tests/test_ci_hosted_runtime.py"),
+    ("scripts/ci/select_affected_tests.py", "tests/test_select_affected_tests.py"),
+    ("cli.py", "tests/test_master_db_migrate.py"),
+    ("db/__init__.py", "tests/test_master_db_migrate.py"),
+    ("permissions_manifest.py", "tests/test_route_permission_matrix.py"),
+    ("tests/fixtures/mcp-declarations-sha256.json", "tests/test_mcp_registry.py"),
+])
+def test_control_paths_have_targeted_contracts(changed, expected):
+    repo = Path(__file__).resolve().parents[1]
+    mapped, reason = sat.map_path(repo, changed)
+    assert mapped and expected in mapped and "tests/" not in mapped
+    assert reason
+
+
 def test_root_requirements_txt_is_explicit_full_not_docs(tmp_path):
     repo = _init_repo(tmp_path)
     (repo / "requirements.txt").write_text("flask==0\n")

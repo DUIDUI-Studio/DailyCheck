@@ -1730,16 +1730,14 @@ venv/helper。approved bootstrap 生成空 package init，防止 candidate `scri
 初始化代码进入 verifier。closure 包括 capture/session/checker/baseline/binding/summary/member/
 report/MCP/preview helpers、`select_affected_tests.py` 及未修改的 hosting 依赖。
 
-**Issue #65 受影响测试选择（GitHub CI）**：常规 `pull_request` / `merge_group` / 带明确
-`base_sha`（及可选 `head_sha`）的 `workflow_dispatch` 不再无条件全量 pytest。选择器对可信
+**Issue #65 受影响测试选择（GitHub CI）**：`pull_request`、`merge_group` 和流程维护的
+`workflow_dispatch` 均按可信比较范围选测。维护运行以当前 `main` 为基线，GitHub 事件提交为候选，两个检查分别核对其身份。选择器对可信
 `base...head` 三点 diff 做显式映射：`docs_only`（含空可信 diff）不跑 pytest并写
-`suite_mode=docs_only` 零选中证据；`affected` 仅跑映射到的路径；共享配置/夹具/依赖/CI 闭包等
-命中规则时 `explicit_full` 显式选 `tests/`（含 MCP）。`scripts/prod_agent/github_readiness.py`
+`suite_mode=docs_only` 零选中证据；`affected` 仅跑映射到的路径。CI 脚本、CLI、数据库入口、迁移、权限清单和夹具分别选相关契约或使用它们的测试。影响整个测试进程的共享配置或依赖清单按规则使用 `explicit_full`。`scripts/prod_agent/github_readiness.py`
 等发布读者映射到 `tests/test_native_queue_contract.py` 等契约测。无可信比较范围或不可映射
 路径硬失败，禁止静默全绿或偷偷退回全量。attestation obligations 携带 `suite_mode` +
 `selection_sha256`；仅 `explicit_full` 可写 `full_suite=True`。`test` 与
-`agent-framework-reports` 检查名不变并复用同一选择证据。蓝绿 `verify.sh` check1 仍为部署时
-全量集成测试，与 CI 选测分工不同。生产 `InstalledPolicy` 必须同时刷新 `workflow_blob_sha`
+`agent-framework-reports` 检查名不变并复用同一选择证据。蓝绿 `verify.sh` 复用同一候选的 GitHub 结果并执行适用的现场验证。启用原生 `InstalledPolicy` 的环境须同时刷新 `workflow_blob_sha`
 与 `producer_manifest_blob_sha` 后才能消费新证据形状。依赖清单与 `docs/integrations/dailycheck-mcp/*` 机器契约优先于文档后缀启发式，避免 `requirements.txt` / `tools.json` 被误判为 docs_only。 闭包脚本保持 Ruff 干净以便 native lint-gate 通过。详见
 `docs/agent-framework/ci-affected-tests-adoption.md`。
 

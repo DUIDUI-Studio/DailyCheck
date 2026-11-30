@@ -10,7 +10,7 @@ env:
   CI_RUN_ID: ${{ github.run_id }}
   CI_RUN_ATTEMPT: ${{ github.run_attempt || '1' }}
   CI_EVENT: ${{ github.event_name }}
-  CI_HEAD_SHA: ${{ github.event.inputs.head_sha || github.event.pull_request.head.sha || github.sha }}
+  CI_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
   CI_BASE_SHA: ${{ github.event.inputs.base_sha || github.event.merge_group.base_sha || github.event.pull_request.base.sha || github.event.before }}
   CI_GROUP_SHA: ${{ github.event.merge_group.head_sha }}
   CI_EVENT_SHA: ${{ github.sha }}
@@ -36,11 +36,7 @@ on:
   workflow_dispatch:
     inputs:
       base_sha:
-        description: Trusted compare base (40-char SHA); required for affected selection
-        required: true
-        type: string
-      head_sha:
-        description: Trusted compare head (40-char SHA); defaults to workflow sha if empty
+        description: Expected main commit (40-char SHA); defaults to current main
         required: false
         type: string
         default: ""
@@ -170,6 +166,18 @@ jobs:
         with:
           python-version: '3.12'
 
+      - name: Bind maintenance to the checked-out commit and current main
+        if: env.CI_NATIVE_PRODUCER != 'true' && github.server_url == 'https://github.com' && github.event_name == 'workflow_dispatch'
+        run: |
+          set -euo pipefail
+          BASE=$(git ls-remote origin refs/heads/main | cut -f1)
+          [[ "$BASE" =~ ^[0-9a-f]{40}$ && "$CI_HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]
+          test -z "$CI_BASE_SHA" || test "$CI_BASE_SHA" = "$BASE"
+          test "$(git rev-parse HEAD)" = "$CI_HEAD_SHA"
+          test "$CI_HEAD_SHA" = "$CI_EVENT_SHA"
+          git merge-base --is-ancestor "$BASE" "$CI_HEAD_SHA"
+          printf 'CI_BASE_SHA=%s\n' "$BASE" >> "$GITHUB_ENV"
+
       - name: Python on Gitea (runner image)
         if: github.server_url != 'https://github.com'
         run: python3 --version && python3 -m pip --version
@@ -178,7 +186,7 @@ jobs:
         id: native_producer
         if: env.CI_NATIVE_PRODUCER == 'true'
         env:
-          CI_PRODUCER_MANIFEST_BLOB: 186b0494fec712e7674ca653a33c92b502a046f5
+          CI_PRODUCER_MANIFEST_BLOB: 7f6b14f526a0060df175e1dc53f7ac65474c5932
           NATIVE_QUEUE_READ_TOKEN: ${{ github.token }}
           NATIVE_CONTEXT: test
         run: |
@@ -362,7 +370,7 @@ jobs:
     needs: test
     runs-on: ${{ github.server_url == 'https://github.com' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
     timeout-minutes: 60
-    if: always() && (github.event_name == 'pull_request' || github.event_name == 'merge_group')
+    if: always() && (github.event_name == 'pull_request' || github.event_name == 'merge_group' || (github.server_url == 'https://github.com' && github.event_name == 'workflow_dispatch'))
     steps:
       - name: Require successful complete upstream
         env:
@@ -434,7 +442,7 @@ jobs:
         id: native_producer
         if: env.CI_NATIVE_PRODUCER == 'true'
         env:
-          CI_PRODUCER_MANIFEST_BLOB: 186b0494fec712e7674ca653a33c92b502a046f5
+          CI_PRODUCER_MANIFEST_BLOB: 7f6b14f526a0060df175e1dc53f7ac65474c5932
           NATIVE_QUEUE_READ_TOKEN: ${{ github.token }}
           NATIVE_CONTEXT: agent-framework-reports
           UPSTREAM_RESULT: ${{ needs.test.result }}
@@ -495,6 +503,18 @@ jobs:
           test -n "${UPSTREAM_MEMBER_MANIFEST_B64}"
           python3 scripts/ci/merge_group.py manifest --manifest "${CI_ROOT}/members.json"
           printf 'CI_MEMBER_MANIFEST=%s/members.json\n' "$CI_ROOT" >> "$GITHUB_ENV"
+
+      - name: Bind maintenance to the checked-out commit and current main
+        if: env.CI_NATIVE_PRODUCER != 'true' && github.server_url == 'https://github.com' && github.event_name == 'workflow_dispatch'
+        run: |
+          set -euo pipefail
+          BASE=$(git ls-remote origin refs/heads/main | cut -f1)
+          [[ "$BASE" =~ ^[0-9a-f]{40}$ && "$CI_HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]
+          test -z "$CI_BASE_SHA" || test "$CI_BASE_SHA" = "$BASE"
+          test "$(git rev-parse HEAD)" = "$CI_HEAD_SHA"
+          test "$CI_HEAD_SHA" = "$CI_EVENT_SHA"
+          git merge-base --is-ancestor "$BASE" "$CI_HEAD_SHA"
+          printf 'CI_BASE_SHA=%s\n' "$BASE" >> "$GITHUB_ENV"
 
       - name: Bind tested H and event H/B to this run
         if: env.CI_NATIVE_PRODUCER != 'true'
@@ -616,7 +636,30 @@ jobs:
           ${CI_ROOT}/venv/bin/python scripts/agent_framework/check_pr_hygiene.py \
             --branch "${PR_BRANCH}" --base "${BASE_SHA}" --body-file ${CI_ROOT}/pr/body.md
 
+      - name: Validate workflow maintenance scope and test evidence
+        if: env.CI_NATIVE_PRODUCER != 'true' && github.server_url == 'https://github.com' && github.event_name == 'workflow_dispatch'
+        run: |
+          set -euo pipefail
+          [[ "$CI_BASE_SHA" =~ ^[0-9a-f]{40}$ && "$CI_HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]
+          test "$(git rev-parse HEAD)" = "$CI_HEAD_SHA"
+          test "$CI_HEAD_SHA" = "$CI_EVENT_SHA"
+          test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$CI_BASE_SHA"
+          python3 - <<'PY'
+          import os, subprocess
+          paths = subprocess.check_output([
+              "git", "diff", "--no-renames", "--name-only", "-z",
+              os.environ["CI_BASE_SHA"], os.environ["CI_HEAD_SHA"], "--",
+          ]).split(b"\0")[:-1]
+          isolated = {b".github/workflows/ci.yml", b"scripts/check_known_failures.py",
+                      b"scripts/prod_agent/github_readiness.py", b"docs/ARCHITECTURE.md",
+                      b"docs/agent-framework/ci-affected-tests-adoption.md"}
+          if not paths or any(path not in isolated and not path.startswith((b"scripts/ci/", b"tests/"))
+                              for path in paths):
+              raise SystemExit("workflow maintenance contains application changes")
+          print("Verified workflow-only maintenance paths:", len(paths))
+          PY
+
       - name: Attest reports evidence for independent Prod reader
-        if: env.CI_NATIVE_PRODUCER != 'true' && (github.server_url == 'https://github.com')
+        if: env.CI_NATIVE_PRODUCER != 'true' && github.server_url == 'https://github.com' && github.event_name != 'workflow_dispatch'
         run: |
           python3 scripts/ci/merge_group.py attest --context agent-framework-reports --manifest "${CI_ROOT}/members.json"
