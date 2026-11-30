@@ -75,7 +75,7 @@ def _assert_diagnostic_upload_contract(workflow: str) -> None:
     _require("artifact@v4" not in workflow)
     _require(set(document["jobs"]) == {"test", "agent-framework-reports"})
     _require(document["permissions"] == {"contents": "read", "pull-requests": "read"})
-    _require(document["on"]["push"]["branches"] == ["main"])
+    _require(document["on"]["push"]["branches"] == ["main", "ci/issue-65-peter-maintenance"])
     uploads = []
     for job_name, job in document["jobs"].items():
         for index, step in enumerate(job["steps"]):

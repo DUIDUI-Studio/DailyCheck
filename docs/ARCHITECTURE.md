@@ -1732,7 +1732,8 @@ report/MCP/preview helpers、`select_affected_tests.py` 及未修改的 hosting 
 
 **Issue #65 受影响测试选择（GitHub CI）**：`pull_request`、`merge_group`、流程维护的
 `workflow_dispatch` 和专用维护分支的 `push` 均按可信比较范围选测。维护运行以当前
-`main` 为基线，GitHub 事件提交为候选，两个检查分别核对身份。选择器对可信
+`main` 为基线，GitHub 事件提交为候选，两个检查分别核对身份。诊断制品仍仅在原生作业失败时上传。
+选择器对可信
 `base...head` 三点 diff 做显式映射：`docs_only`（含空可信 diff）不跑 pytest并写
 `suite_mode=docs_only` 零选中证据；`affected` 仅跑映射到的路径。CI 脚本、CLI、数据库入口、迁移、权限清单和夹具分别选相关契约或使用它们的测试。影响整个测试进程的共享配置或依赖清单按规则使用 `explicit_full`。`scripts/prod_agent/github_readiness.py`
 等发布读者映射到 `tests/test_native_queue_contract.py` 等契约测。无可信比较范围或不可映射
