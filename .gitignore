@@ -19,6 +19,7 @@ uploads/
 # git, but the actual db files stay local.
 db/master.db
 db/warehouses/*.db
+db/warehouses/*.migration.lock
 master.db
 wh_*.db
 
