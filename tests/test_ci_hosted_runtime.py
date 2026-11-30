@@ -930,7 +930,7 @@ def test_workflow_uses_arm_runner_and_limits_github_push_to_maintenance():
     for job in (test, reports):
         assert f"github.ref == 'refs/heads/{maintenance}'" in job["if"]
         bind = next(step for step in job["steps"] if step["name"].startswith("Bind maintenance"))
-        assert bind["if"] == "env.CI_GITHUB_MAINTENANCE == 'true'"
+        assert bind["if"] == "env.CI_NATIVE_PRODUCER != 'true' && env.CI_GITHUB_MAINTENANCE == 'true'"
         assert "git ls-remote origin refs/heads/main" in bind["run"]
         assert 'test "$CI_HEAD_SHA" = "$CI_EVENT_SHA"' in bind["run"]
 

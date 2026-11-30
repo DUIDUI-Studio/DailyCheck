@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 import yaml
 
+from scripts.ci.merge_group import write_preview_report
 from scripts.ci.trusted_producer import (
     attest,
     blob_id,
@@ -28,6 +29,21 @@ from scripts.ci.trusted_producer import (
 )
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_docs_only_report_skips_smoke_only_for_trusted_selection(tmp_path, monkeypatch):
+    commands = []
+    monkeypatch.setattr(subprocess, "run", lambda command, **kwargs: commands.append(command))
+    env = {"HEAD_SHA": "a" * 40}
+    with pytest.raises(ValueError, match="authenticated selection"):
+        write_preview_report(tmp_path, 63, env, trusted=False, docs_only=True)
+    write_preview_report(tmp_path, 63, env, trusted=True, docs_only=True)
+    report = (tmp_path / "reports/pr-63/04-local-deploy-preview.md").read_text()
+    assert "不适用" in report and "## 3. 启动日志摘要" in report and "## 7. 报告签名" in report
+    assert env["HEAD_SHA"] in report and commands == []
+
+    write_preview_report(tmp_path, 64, env, trusted=True)
+    assert commands == [["bash", "scripts/agent_framework/preview.sh", "64", "--trusted-ci"]]
 
 
 def approved():

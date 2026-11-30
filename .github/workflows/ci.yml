@@ -167,7 +167,7 @@ jobs:
           python-version: '3.12'
 
       - name: Bind maintenance to the checked-out commit and current main
-        if: env.CI_GITHUB_MAINTENANCE == 'true'
+        if: env.CI_NATIVE_PRODUCER != 'true' && env.CI_GITHUB_MAINTENANCE == 'true'
         run: |
           set -euo pipefail
           BASE=$(git ls-remote origin refs/heads/main | cut -f1)
@@ -188,7 +188,7 @@ jobs:
         id: native_producer
         if: env.CI_NATIVE_PRODUCER == 'true'
         env:
-          CI_PRODUCER_MANIFEST_BLOB: 7f6b14f526a0060df175e1dc53f7ac65474c5932
+          CI_PRODUCER_MANIFEST_BLOB: ca3ab9ca93cff63757ded7084b60d60fb78406b2
           NATIVE_QUEUE_READ_TOKEN: ${{ github.token }}
           NATIVE_CONTEXT: test
         run: |
@@ -447,7 +447,7 @@ jobs:
         id: native_producer
         if: env.CI_NATIVE_PRODUCER == 'true'
         env:
-          CI_PRODUCER_MANIFEST_BLOB: 7f6b14f526a0060df175e1dc53f7ac65474c5932
+          CI_PRODUCER_MANIFEST_BLOB: ca3ab9ca93cff63757ded7084b60d60fb78406b2
           NATIVE_QUEUE_READ_TOKEN: ${{ github.token }}
           NATIVE_CONTEXT: agent-framework-reports
           UPSTREAM_RESULT: ${{ needs.test.result }}
@@ -510,7 +510,7 @@ jobs:
           printf 'CI_MEMBER_MANIFEST=%s/members.json\n' "$CI_ROOT" >> "$GITHUB_ENV"
 
       - name: Bind maintenance to the checked-out commit and current main
-        if: env.CI_GITHUB_MAINTENANCE == 'true'
+        if: env.CI_NATIVE_PRODUCER != 'true' && env.CI_GITHUB_MAINTENANCE == 'true'
         run: |
           set -euo pipefail
           BASE=$(git ls-remote origin refs/heads/main | cut -f1)
@@ -644,7 +644,7 @@ jobs:
             --branch "${PR_BRANCH}" --base "${BASE_SHA}" --body-file ${CI_ROOT}/pr/body.md
 
       - name: Validate workflow maintenance scope and test evidence
-        if: env.CI_GITHUB_MAINTENANCE == 'true'
+        if: env.CI_NATIVE_PRODUCER != 'true' && env.CI_GITHUB_MAINTENANCE == 'true'
         run: |
           set -euo pipefail
           [[ "$CI_BASE_SHA" =~ ^[0-9a-f]{40}$ && "$CI_HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]

@@ -1126,11 +1126,12 @@ def attest(envelope: dict, members: list[dict], context: str, producer: dict) ->
 
 def report_inner(candidate: Path, context: str):
     """Executed in a disposable container; never in the authority/controller."""
-    from scripts.ci.merge_group import member_gates
+    from scripts.ci.merge_group import member_gates, write_preview_report
 
     os.chdir(candidate)
     data = json.loads(Path("/input/data.json").read_text())
     members, binding = data["members"], data["binding"]
+    docs_only = data.get("docs_only") is True
     proof = Path("/input")
     env = {**os.environ, "CI_ROOT": "/tmp", "DAILYCHECK_CI_TMP": "/tmp",
            "DAILYCHECK_CI_AUTHORITY": str(AUTHORITY),
@@ -1149,7 +1150,7 @@ def report_inner(candidate: Path, context: str):
     if binding["phase"] == "G":
         os.environ.update(env)
         member_gates(candidate, data["manifest"], {m["number"]: m["body"] for m in members},
-                     proof / "evidence.json", proof / "output.txt", trusted=True)
+                     proof / "evidence.json", proof / "output.txt", trusted=True, docs_only=docs_only)
     else:
         run(python_gate_command("mcp", candidate, "--check"))
         member = members[0]
@@ -1164,7 +1165,8 @@ def report_inner(candidate: Path, context: str):
         extra = {"PR_NUM": str(member["number"]), "BASE_SHA": binding["CI_BASE_SHA"],
                  "HEAD_SHA": binding["tested_sha"], "PR_BODY_FILE": body}
         run(["bash", "scripts/agent_framework/generate_reports.sh"], extra)
-        run(["bash", "scripts/agent_framework/preview.sh", str(member["number"]), "--trusted-ci"], extra)
+        write_preview_report(candidate, member["number"], {**env, **extra},
+                             trusted=True, docs_only=docs_only)
 
 
 def _hosted_snapshot_permissions(destination: Path):
@@ -1322,7 +1324,10 @@ def job(args):
         (proof / "evidence.json").write_text(json.dumps(envelope["evidence"]))
         for member in members:
             (proof / f'body-{member["number"]}.md').write_text(member["body"])
-        (proof / "data.json").write_text(json.dumps({"members": members, "binding": binding, "manifest": members_manifest}))
+        (proof / "data.json").write_text(json.dumps({
+            "members": members, "binding": binding, "manifest": members_manifest,
+            "docs_only": upstream["obligations"]["docs_only"],
+        }))
         gates = []
         for kind in ("report-generate", "report-verify"):
             _stage(kind)
