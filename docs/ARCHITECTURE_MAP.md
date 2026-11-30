@@ -13,7 +13,7 @@
 ## 0. 一览
 
 - 蓝图 25 个（已装配 24 / 未装配 1）
-- 路由 **205** 条（按鉴权强度：平台超管 61 · 登录 53 · 权限点 41 · 角色 29 · 配送中心 11 · 公开 6 · Agent 令牌 3 · 任一权限 1）
+- 路由 **205** 条（按鉴权强度：平台超管 60 · 登录 53 · 权限点 42 · 角色 29 · 配送中心 11 · 公开 6 · Agent 令牌 3 · 任一权限 1）
 - 数据表 **68** 张，`WAREHOUSE_SCHEMA_VERSION = 8`
 - MCP 工具域 11 个
 - ⚠️ 静态解析到但矩阵未登记的路由 5 条（见 §5）
@@ -278,7 +278,7 @@
 | `recipe_cost.recipe_publish` | POST | `/recipe-cost/recipes/<int:recipe_id>/publish` | 平台超管 |  |
 | `recipe_cost.recipe_publish_event_action` | POST | `/recipe-cost/<recipe_type>/<int:recipe_id>/events/<int:event_id>/<action>` | 平台超管 |  |
 | `recipe_cost.recipe_publish_preview` | GET | `/recipe-cost/<recipe_type>/<int:recipe_id>/versions/<int:version_id>/preview` | 权限点 | recipe.rd.edit |
-| `recipe_cost.recipe_store_versions` | GET | `/recipe-cost/<recipe_type>/<int:recipe_id>/store-versions` | 平台超管 |  |
+| `recipe_cost.recipe_store_versions` | GET | `/recipe-cost/<recipe_type>/<int:recipe_id>/store-versions` | 权限点 | recipe.rd.edit |
 | `recipe_cost.recipe_submit` | POST | `/recipe-cost/<recipe_type>/<int:recipe_id>/versions/<int:version_id>/submit` | 权限点 | recipe.rd.edit |
 | `recipe_cost.recipe_versions_history` | GET | `/recipe-cost/<recipe_type>/<int:recipe_id>/versions` | 登录 |  |
 | `recipe_cost.recipes_export_csv` | GET | `/recipe-cost/recipes/export.csv` | 权限点 | report.cost.view |

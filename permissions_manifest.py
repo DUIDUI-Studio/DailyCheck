@@ -317,7 +317,7 @@ ROUTE_MATRIX: dict[str, str] = {
     "recipe_cost.recipe_submit": perm("recipe.rd.edit"),
     "recipe_cost.recipe_approve": perm("recipe.rd.approve"),
     "recipe_cost.recipe_publish_preview": perm("recipe.rd.edit"),
-    "recipe_cost.recipe_store_versions": PLATFORM,
+    "recipe_cost.recipe_store_versions": perm("recipe.rd.edit"),
     "recipe_cost.recipe_publish_event_action": PLATFORM,
     "recipe_cost.recipe_versions_history": LOGIN,
     # F1 全品牌成本总览（2026-10-16）：读挂 report.cost.view（与 CSV 导出同口径）

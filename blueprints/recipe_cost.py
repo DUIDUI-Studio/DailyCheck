@@ -1571,8 +1571,9 @@ def recipe_publish_preview(recipe_type, recipe_id, version_id):
 
 
 @bp.route("/recipe-cost/<recipe_type>/<int:recipe_id>/store-versions", methods=["GET"])
-@require_platform_admin
+@require_permission("recipe.rd.edit")
 def recipe_store_versions(recipe_type, recipe_id):
+    """Read back applied store versions for granted storefronts (not business adoption)."""
     from blueprints.publish_recipe_pure import RECIPE_TYPES, validate_publish_targets
 
     source = _rd_source()
@@ -1583,6 +1584,11 @@ def recipe_store_versions(recipe_type, recipe_id):
         codes = validate_publish_targets(master, request.args.getlist("warehouse_codes"))
     except ValueError as exc:
         return {"error": str(exc)}, 400
+    allowed = {warehouse["code"] for warehouse in _list_storefront_warehouses()}
+    if g.user["is_admin"]:
+        allowed |= set(codes)
+    if not set(codes) <= allowed:
+        abort(403)
     return {
         "stores": [_store_readback(master, code, source, recipe_type, recipe_id) for code in codes],
         "business_adoption": "unverified",
