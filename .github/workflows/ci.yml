@@ -178,7 +178,7 @@ jobs:
         id: native_producer
         if: env.CI_NATIVE_PRODUCER == 'true'
         env:
-          CI_PRODUCER_MANIFEST_BLOB: 599c003c2d4d59c7690d9b407b98da44d1114ceb
+          CI_PRODUCER_MANIFEST_BLOB: b8ad55c79185160c6b997cc72e1189b16348ea8b
           NATIVE_QUEUE_READ_TOKEN: ${{ github.token }}
           NATIVE_CONTEXT: test
         run: |
@@ -434,7 +434,7 @@ jobs:
         id: native_producer
         if: env.CI_NATIVE_PRODUCER == 'true'
         env:
-          CI_PRODUCER_MANIFEST_BLOB: 599c003c2d4d59c7690d9b407b98da44d1114ceb
+          CI_PRODUCER_MANIFEST_BLOB: b8ad55c79185160c6b997cc72e1189b16348ea8b
           NATIVE_QUEUE_READ_TOKEN: ${{ github.token }}
           NATIVE_CONTEXT: agent-framework-reports
           UPSTREAM_RESULT: ${{ needs.test.result }}

@@ -97,11 +97,18 @@ def changed_paths(repo: Path, base: str, head: str) -> list[str]:
 def is_docs_path(path: str) -> bool:
     file = PurePosixPath(path)
     name = file.name.lower()
+    # Dependency manifests and machine ledgers are never pure documentation.
+    if is_dependency_path(path):
+        return False
     if name in DOC_NAMES:
         return True
     if path.startswith(DOC_PREFIXES):
         # Architecture map / machine ledgers are not pure docs for selection.
-        if path in {"docs/ARCHITECTURE_MAP.md", "docs/integrations/dailycheck-mcp/registry.json"}:
+        if path in {
+            "docs/ARCHITECTURE_MAP.md",
+            "docs/integrations/dailycheck-mcp/registry.json",
+            "docs/integrations/dailycheck-mcp/tools.json",
+        } or path.startswith("docs/integrations/dailycheck-mcp/"):
             return False
         return True
     return file.suffix.lower() in DOC_SUFFIXES and not path.startswith((
@@ -241,11 +248,18 @@ def map_scripts(repo: Path, path: str) -> list[str] | None:
 
 def map_path(repo: Path, path: str) -> tuple[list[str] | None, str | None]:
     """Return (selected_paths_or_None, reason_or_unmapped_None)."""
-    if is_docs_path(path):
-        return [], f"docs:{path}"
+    # Shared/dependency rules must win before docs suffix heuristics (.txt etc.).
     reason = is_explicit_full(path)
     if reason:
         return ["tests/"], reason
+    if path in {
+        "docs/integrations/dailycheck-mcp/registry.json",
+        "docs/integrations/dailycheck-mcp/tools.json",
+    } or path.startswith("docs/integrations/dailycheck-mcp/"):
+        return ["tests/test_mcp_registry.py", "tests/test_mcp_impact_gate.py",
+                "tests/test_mcp_list_pagination.py"], f"mcp_ledger:{path}"
+    if is_docs_path(path):
+        return [], f"docs:{path}"
     if path.startswith("tests/"):
         return [path], f"test:{path}"
     if path.startswith("blueprints/"):

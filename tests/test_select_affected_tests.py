@@ -166,3 +166,25 @@ def test_github_readiness_maps_to_native_contract_tests():
     assert mapped is not None
     assert "tests/test_native_queue_contract.py" in mapped
     assert reason and reason.startswith("script:")
+
+
+def test_root_requirements_txt_is_explicit_full_not_docs(tmp_path):
+    repo = _init_repo(tmp_path)
+    (repo / "requirements.txt").write_text("flask==0\n")
+    _git(repo, "add", ".")
+    base = _commit(repo, "req-base")
+    (repo / "requirements.txt").write_text("flask==1\n")
+    head = _commit(repo, "req")
+    selection = sat.select(repo, base, head)
+    assert selection["status"] == "ok"
+    assert selection["suite_mode"] == "explicit_full"
+    assert selection["selected_paths"] == ["tests/"]
+
+
+def test_mcp_tools_json_is_not_docs_only():
+    repo = Path(__file__).resolve().parents[1]
+    mapped, reason = sat.map_path(repo, "docs/integrations/dailycheck-mcp/tools.json")
+    assert mapped is not None and mapped
+    assert reason and reason.startswith("mcp_ledger:")
+    assert not sat.is_docs_path("docs/integrations/dailycheck-mcp/tools.json")
+    assert not sat.is_docs_path("requirements.txt")
