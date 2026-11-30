@@ -230,7 +230,7 @@ def prepare_ci_tools(repo: Path, root: Path) -> None:
     for name in ("check_mcp_impact.py", "check_redlines.py", "check_pr_hygiene.py", "check_reports.py", "generate_reports.sh", "preview.sh"):
         raw = (ROOT / "scripts/agent_framework" / name).read_text()
         (gate_dir / name).write_text(raw.replace("/tmp/", str(root / "gate-tmp") + "/"))
-    for name in ("candidate_binding.py", "pytest_summary.py"):
+    for name in ("candidate_binding.py", "pytest_summary.py", "select_affected_tests.py"):
         shutil.copy2(ROOT / "scripts/ci" / name, repo / "scripts/ci" / name)
     raw = (ROOT / "scripts/ci/merge_group.py").read_text()
     # TEST ONLY: the actual CLI/gates consume synthetic queue-read facts. This
@@ -314,6 +314,12 @@ def tiny_full_ci(repo: Path, root: Path, manifest: dict, policy: ProducerPolicy)
             env["CI_FIXTURE_FACTS"] = str(facts_path)
             binding_file = jobroot / "binding.json"
             checked([sys.executable, ROOT / "scripts/ci/candidate_binding.py", binding_file], cwd=repo, env=env)
+            selection = {"version": 1, "status": "ok", "suite_mode": "affected",
+                         "base_sha": manifest["creation_base_sha"], "head_sha": head,
+                         "changed_paths": ["tests/test_fixture.py"], "selected_paths": ["tests/test_fixture.py"],
+                         "reasons": ["fixture:tests/test_fixture.py"]}
+            selection["selection_sha256"] = digest(selection)
+            (jobroot / "selection.json").write_text(json.dumps(selection))
             steps = {step["name"]: step for step in workflow["jobs"][context]["steps"]}
             logs, executed = [], []
 
@@ -324,7 +330,7 @@ def tiny_full_ci(repo: Path, root: Path, manifest: dict, policy: ProducerPolicy)
                 return result
 
             if context == "test":
-                run_step("Pytest (full suite, including MCP)")
+                run_step("Pytest (selected affected suite, including MCP when selected)")
                 run_step("Zero-new-failure gate")
                 run_step("Create compact pytest summary output")
                 upstream_outputs = dict(line.split("=", 1) for line in Path(env["GITHUB_OUTPUT"]).read_text().splitlines())
@@ -360,7 +366,7 @@ def tiny_full_ci(repo: Path, root: Path, manifest: dict, policy: ProducerPolicy)
                     "stdout_sha256": __import__("hashlib").sha256(raw).hexdigest(),
                     "session_sha256": digest(record["envelope"]["evidence"]["session"]),
                     "exited": True, "removed": True, "oom_killed": False}
-                producer = {"identity": identity(approved, pin), "test_capture": capture,
+                producer = {"identity": identity(approved, pin), "test_capture": capture, "selection": selection,
                             "lint_capture": {**capture, "kind": "lint", "native_exit": 0, "session_sha256": None}, "gates": []}
             else:
                 producer = {**producer, "gates": [{**capture, "kind": kind, "context": context,
