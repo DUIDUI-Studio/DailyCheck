@@ -1,435 +1,135 @@
 # DailyCheck Agent 协作工作流
 
-## 当前发布约定（Eric，2026-11-24）
+## 当前发布约定（Eric，2026-11-26）
 
-本节为当前 GitHub 发布规则。后文的旧 Gitea、自动 Prod Agent 和部署全量复跑流程供历史追溯。
+DailyCheck 在 GitHub 开发和验收，按原工单人工交接发布。ORCA 完成工程验证和独审，GitHub Actions 结算精确候选，Peter 指派正式 Lucy V2 本地发布 Writer。Writer 先验证并切流，观察通过后才受保护合并和关联回执。
 
-- ORCA 负责需求实现、工程校验、独立审查和 PR 回传。开发从已核实基线建立新分支和独立 worktree。开发端执行与改动相关的针对性检查。
-- GitHub Actions 对实际待合并的精确 PR 提交执行一次全量测试（含 MCP）及零新增失败门禁。两项必需检查 `test`、`agent-framework-reports` 必须对应当前 H；确实依赖 Linux root 的用例在隔离环境定向补测。提交变化时核对新 H 的 CI。
-- PR 提交后由 Peter 按正式台账触发发布。经过正式验收的独立 V2 Worker 接替 Peter 执行实际发布。VPS 旧 Prod Agent 的 webhook、自动扫描与发布队列触发保持停用。
-- 本机发布入口核对来源工单、精确 H/B、双 CI 和实际保护规则，再通过固定受限 SSH 将候选交付 VPS。取码可用完整可校验的增量 Git 对象包。发布时持同一尝试锁，长步骤持续续期。
-- 绿组先用数据库副本启动。VPS 核验同 H 的 GitHub 全量证据，按影响触发模拟用户路径；所有执行入口调用同一个 curl 绿组回环探针，使用真实会话与 CSRF，按最终 URL 路径验收。纯开发文档候选记录不适用。验证绿蓝健康、性能、回滚、资源、数据副本及生产入口。转正时启动配置中的数据库路径及 DRY_RUN 必须与受控模板和实际进程一致，审计文件核验通过后方可切流。
-- 实际 Web/MCP 切流后连续观察至少 600 秒。观察通过后本机取得当前有效的合并授权，按同一 H 执行受保护的精确合并。读取 GitHub main、VPS 在服版本及最终回执，确认正式结算。遇到未知写入结果按原尝试核对，已有失败 H 的再次发布须保留历史并有明确授权。
-- 发布失败必须记录实际阶段、线上版本及回退回执。回执交付按批准的 GitHub 身份一次写入并读回关联。发布报告和备份按尝试独立保存。发布流程补充 PR #52 由 Peter 把 #51 实测修复纳入同一 PR，再实际发布验证一次（Eric，2026-11-24）。以后流程改动同样核对运行时与基线。
+能用现有已部署功能完成的操作，按原工单和既有授权直接办理并验证结果；应用代码和新功能走应用发布流程。Peter 经 Owner 明确授权可直接维护发布流程，记录实际生效的版本和证据，再同步仓库说明。
 
-正式先导证据：PR #51（H `bf7273dbb2e48f9d50e67d78fa6cb9cc0acf5712`），GitHub CI 45151355453，VPS 验证 14 秒，正式观察 601 秒/20 次采样，2026-11-24 12:45 北京时间精确合并，发布回执 `efaa6f5f-c63d-41ca-8f5d-897afc0869a7`，GitHub 评论 7122325548。
-
-
-> 版本：2026-10-15 定稿（Eric 口述对齐 + 实况核对；同日二次修订——push 政策放开、merge 政策改为 Prod 判定）。2026-10-25 修订——新增 §四「merge 后删除源分支」与 §三批量清理豁免（Eric 拍板）。2026-10-27 修订——全局化「CI 绿不是终态」，要求手动与定时 Coordinator 跟踪到部署成功。
-> 新/旧 agent session 接入本机制的提示词见 [`session-bootstrap.md`](session-bootstrap.md)。
-> 本文档是 Dev / Coordinator / Prod / Owner 四方协作的权威口径；与本文冲突的口头约定以本文为准。
-> 机制细节的演进史见 `docs/agent-framework/v0.1.md`。
+本文是发布现行规范。其他文档引用的章号仍可用于定位；旧接入提示、试验方案和执行命令以 Git 历史追溯。VPS 旧 webhook、定时扫描和发布队列保持停用，Actions 不触发生产发布。
 
 ## 一、角色分工
 
-| 角色 | 载体 | 职责 | 绝不碰 |
-|------|------|------|--------|
-| **Dev Agent** | 本地开发机 | 开发、测试、提 PR（含「生产侧事项」段落，见 §三） | merge（由 Prod Agent 执行，§四）、生产环境（VPS 只读排查需 owner 授权） |
-| **Coordinator / Triage** | 本地 Orca（手动或定时） | Issue 认领、分派 writer/reviewer、跟踪冲突/CI/部署终态、回流失败 | 业务代码（分派后由 writer 写）、merge、部署、生产环境、Issue 关闭 |
-| **Prod Agent** | VPS (wdg_vps) | **merge 判定**、部署执行、生产验证、灰度切流、回滚、清理 | 仓库治理决策（主动改 main 内容、开非常规 PR；对 PR 内容有异议 → 打回/开 Issue，不自行改代码） |
-| **Owner (Eric)** | — | 需求拍板、方案拍板、红线内政策的最终决定 | — |
+| 角色 | 职责 |
+|---|---|
+| ORCA 开发与协调 | 核对来源和范围，隔离开发，定向检查，交独审并送 PR；跟踪精确 CI 和发布结算，按实际失败阶段组织返工。 |
+| ORCA 独立审核者 | 在独立会话只读复核精确候选的正确性、测试、影响和回退风险，交回结论；阻塞由原 writer 修复并复审。 |
+| Peter（发布交接） | 查证 ORCA 回执并登记到原单；确认准备、批准范围和精确目标，指派正式 Lucy V2 本地发布 Writer，验收回传并跟进业务验收。 |
+| Lucy V2 本地发布 Writer | 沿原单在批准的本机入口执行，使用受保护 VPS 发布器，完成现场验证、合并、回执与读回；失败时保留状态并回交 Peter。Peter 可在已获准的范围内亲自执行。 |
+| Owner（Eric） | 决定需求、风险例外、红线和授权；争议或受保护入口能力不足时拍板。 |
 
-需求来源两条：owner 直接提需求；或 Prod Agent 在生产验证中发现问题 → 开 Issue → 转 Dev。
+每张新发布工单由 Peter 启动独立的 ORCA 项目经理会话并交付完整工程目标；项目经理负责开发、适用检查、独立审核、PR 和最终同 H 的双检查，全部结算后一次性交接。已结工单及其执行会话不因新需求重开；未结工单沿原所有权续办。
 
 ## 二、端到端流程
 
-```
-① 需求/Issue ──► ② Dev 开发 + 本地门禁 ──► ③ 提 PR（模板 + 生产侧事项）──► ④ CI 门禁
-                                                                              │ 全绿
-   ┌──────────────────────────────────────────────────────────────────────────┘
-   ▼
-⑤ 自动交接 Prod Agent：独立审查 + 候选部署（§四）
-   │
-   ├─ 失败 ──► Coordinator 按 code/review/env 回流后重跑
-   ▼
-⑥ 部署 + 观察窗（蓝绿，§五）──► ⑦ merge / Issue 关闭 / 生产验证
-   │
-   └─ 部署结果成功 = 交付终态；CI 绿与 merge 均不是终态
-```
+应用变更依次经过来源确认、隔离开发与独审、GitHub 双检查、Peter 派工、VPS 蓝绿验证与切流观察、受保护合并与回执关联，以及技术结算和业务验收。纯文档走 §五 的合入规则。
 
-### ② 开发 + 本地门禁（Dev Agent）
+### ②′ 开工规范
 
-提交前 SOP，缺一不可：
+1. 在原单核对范围、最后状态、已有 PR、远程分支及 `git worktree list`；能复现的问题先取证。一个 PR 应能单独回退，同根因的改动可一起提交，其他问题走独立工单。
+2. 核实 `origin` 指向 GitHub 正式仓库，从已核实的 `origin/main` 完整提交建立新分支和独立 worktree；不在主工作树提交。记录目标基线 **B**、PR head **H** 和 H 的 Git tree。正式提交前确认改动范围与基线；B 漂移时按原单重新对齐和核对证据。
+3. 分支名用 `{fix|feat|chore|docs|ci|test|refactor|perf}/issue-<N>-<slug>`，PR 用同号 `Closes #N` 或 `Part-Of: #N`。非工单杂项的 `No-Issue: <理由>` 仅满足对应的卫生检查，不能取代生产来源。
+4. 按影响跑定向检查：改动代码的 lint 和相关回归，shell 改动的语法与 dry-run，架构子系统变更同步 [`ARCHITECTURE.md`](../ARCHITECTURE.md) 对应章节。必要时在隔离 Linux 环境定向补测 GitHub 环境不能覆盖的生产或 root 特有用例。网页检查默认无头。纯文档按 §五 合入。
+5. 把精确 H/B、tree、范围及检查证据交给独立会话复核。有阻塞先修并复审；H/B 改变后核对新候选及对应证据。独立工程审核与 GitHub 平台要求的人工批准分别记录和核验。
 
-1. 确认分支、确认改动范围
-2. `ruff check` 仅改动文件零告警
-3. pytest **零新增失败**：对比 `tests/known_failures.txt` 基线逐行比对（清单**只许收缩不许扩张**）
-4. 关键断言做**变异验证**：把修复临时还原成 bug 版，确认新测试真实 FAIL（防恒真式假绿）
-5. shell 脚本改动：`bash -n` + dry-run 冒烟
-6. 触及架构子系统必须同步 `docs/ARCHITECTURE.md`（pre-commit hook 强制；helper：`scripts/arch_touched_sections.py`）
+### ③ 提 PR：先绑定来源
 
-### ②′ 开工规范（Dev Agent，2026-10-24 起）
+- 优先沿用批准的原工单。核对公开 GitHub Issue 关联和受保护的生产来源映射，走批准入口登记并读回。原工单已关闭时，可按项目规则作为历史来源引用，不重开旧工单或另开重复单。需要 PR 编号才能完成映射时，仅按准入规则创建草稿，登记确认后才能转为可审。`Closes`、`Part-Of`、评论和口头关联不能替代生产登记；来源缺失、不匹配或登记权限不明时停止正式提交，交 Peter 查证，不为过门禁另开重复单。
+- 使用 [PR 模板](../../.github/PULL_REQUEST_TEMPLATE.md)，三个二级标题「报告 1/4：需求对齐」「Checklist」「生产侧事项」各保留一次；消解 R 表占位，正文不要用字面红叉充当示例。按 §四保留可追溯的 Owner 授权。`check_reports.py` 读取 PR 事件的正文快照；修改正文后要确认新的有效 PR 事件和证据，重跑旧事件不会更新快照。
 
-> 这一节约束「接到 issue 到第一次 commit 之间」。此前只有一句「确认分支、确认改动范围」，没有判据——规矩实际只活在个人记忆里，换 session、换 agent 就丢。标 **[机验]** 的进 CI（`check_pr_hygiene.py`），其余靠 review，但都是硬要求。
+#### MCP 影响评估（Issue #105）
 
-#### 认领与定范围
+业务变更按模板提交 MCP JSON，逐工具声明新增、更新、不变或暂不开放，附原因及测试命令和结果。不变或暂不开放可用空工具列表；纯文档或测试可省略声明，填了仍须有效。Web 变更按实际影响判断是否开放 MCP。
 
-| # | 规则 |
-|---|------|
-| A1 | 开工前确认没人正在做：`git worktree list` + `git branch -r --list '*issue-<N>*'` + 读 issue 最后一条评论 |
-| A2 | **先复现再改**。复现了贴证据；按 A/B/C 试过仍复现不了 → 在 issue 回帖说明，不猜着改 |
-| A3 | 一个 PR 收不了就拆子 issue，不在一个 PR 里堆 |
-
-#### 工作区隔离（硬要求）
-
-| # | 规则 |
-|---|------|
-| B1 | 一律独立 worktree，**禁止在主工作树提交**：`git worktree add /tmp/dc-<N> -b <branch> origin/main` |
-| B2 | 起点固定 `origin/main`，不用本地分支、不用 `HEAD` |
-| B3 | 建完立刻验 upstream：`git rev-parse --abbrev-ref @{u}` 不得是 `github-legacy/*`。本仓 `origin` = Gitea、`github-legacy` 已废弃，无参数 `git push` 会推错地方（2026-10-24 实际发生） |
-| B4 | 分支命名 `{fix\|feat\|chore\|docs\|ci\|test\|refactor\|perf}/issue-<N>-<slug>` **[机验 H1]** |
-| B5 | 一个 issue 一个分支：分支号必须与 body 的 `Closes #N` 或 `Part-Of: #N` 一致 **[机验 H2]**；不带号的杂活必须写 `No-Issue: <理由>` **[机验 H3]** |
-| B6 | 开发端检查改动相关的用例；精确 H 的全量测试和零新增失败证据由 GitHub CI 产生，发布端复用 |
-
-#### 分支卫生
-
-| # | 规则 |
-|---|------|
-| C1 | push 显式写 `git push origin <branch>`，不依赖 upstream —— worktree 的 upstream 可能指错 |
-| C2 | **Gitea 保持既有行为**：生命周期内至少 merge 一次 `origin/main`；落后 >30 个提交时 CI 提示 **[机验 H4，只提示不拦]**。**GitHub native MERGE**：H tip 必须一父；GitHub queue 集成最新 main。未发布分支可 rebase；已发布 merge-tip 可普通 fast-forward 添加一父 child，或另开经审查新分支。不要求 force 更新已发布分支；`--force` / `--force-with-lease` 仍须 Owner 单独批准，此处没有该授权。 |
-
-#### PR 颗粒度
-
-判据不是「小」，是**能单独 revert 而不牵连其他修复**：
-
-| # | 规则 |
-|---|------|
-| D1 | 一个 PR 只解一个 issue；多 issue 仅当**根因相同**才合并 |
-| D2 | 顺手发现的其他 bug **另开 issue**，不在本 PR 修 |
-| D3 | 行为变更与纯重构不混 —— 混了 review 看不出哪一行改了行为 |
-| D4 | 门禁要求的文档同步（`ARCHITECTURE.md`）**必须**混；文档「改进」不能混 |
-| D5 | （不采用）规模阈值（如 >8 文件 / >400 行须写 `Scope-Justification`）。阈值容易误伤，逼人为了过门禁硬拆 PR，反而破坏 D1-D4 真正要判的东西。owner 2026-10-24 明确排除 |
-| D6 | 例外条款：**同根因的多点修改算一个 PR**，防止「一个 bug 修三处要开三个 PR」 |
-
-反面教材：PR #22 把「红线机验 + CI diff 修复 + 文档三处」混成一个 PR，合并后无法单独回滚，而 Prod Agent 提的两条缺陷正好藏在这个混合体里（Issue #24 / #26）。
-
-#### 收尾
-
-| # | 规则 |
-|---|------|
-| F1 | PR body 三段齐全 + `Closes #N` **[机验]** |
-| F2 | Dev 止于 PR，不 merge；Coordinator 接手跟踪到交付终态 |
-| F3 | 在 issue 留阶段结论（不是关单，也不是交付终态） |
-| F4 | worktree 用完删掉。2026-10-24 已积累 50+ 个 worktree、大半 `prunable` —— 每个 `git worktree list` 都变成噪音 |
-| F5 | CI 绿后必须继续跟踪 Prod Agent；部署未成功时不得向 owner 报告“完成”，应报告 `awaiting_deploy` / `deploy_failed` |
-
-#### 为什么不把这些全做成机验
-
-| 条目 | 原因 |
-|------|------|
-| A1 / A2 | 是否真复现、有没有人认领，要读 issue 语义，判据不成立 |
-| B1-B3 / B6 | CI 只看到 checkout 出来那份树，看不到本地 worktree 与 upstream |
-| C1 | push 姿势发生在 CI 之外 |
-| D1-D6 | 「是否一个可独立回滚单元」是语义判断，只能靠 review |
-| F2 / F3 / F4 | merge 权与本地清理都在 CI 之外 |
-
-### ③ 提 PR（模板强制）
-
-- 新建 PR 自动带出 `.github/PULL_REQUEST_TEMPLATE.md`
-- body 必含 h2 级「**## 报告 1/4：需求对齐**」+「**## Checklist**」+「**## 生产侧事项**」；R 表占位为「红叉 + 待填」，**没填 = 门禁红，全部换成对勾 = 门禁绿**
-- ⚠️ 已知坑零（2026-10-24 owner 拍板 A 后确立，优先级最高）：上面三个标题的字面文本在 body 里**只能各出现一次**。门禁是 `pr_body.split("## 报告 1/4")[1]`，`split` 每遇一处匹配就切一刀 —— 注释里再写一次标题，`[1]` 就变成「两处标题之间的注释残余」，**R 表整段被挤到 `[2]`、完全不被检查**（漏检）；注释残余里若带红叉则反过来恒红、作者改 R 表无法自救。旧模板「一建 PR 就红且改代码无用」和 PR #10 改占位符字符后「R 表不填也绿」是同一个 bug 的两种表现。占位符**必须**用门禁认识的红叉，换成方块之类字符 = 门禁对未消解状态失明。两条都由 `tests/test_pr_template_gate.py` 锁死（含变异验证），`check_reports.py` 判定逻辑零改动
-- ⚠️ 已知坑一：CI 用**事件时刻的 body 快照**（`github.event.pull_request.body`）。事后改 body（Gitea：`PATCH /api/v1/repos/{owner}/{repo}/pulls/{n}`）后，必须**推空 commit 触发新事件**，rerun 无效
-- ⚠️ 已知坑二：「报告 1/4」段之后（直到「报告 2/4」标题，实践中 = 全文）**不许出现字面 ❌ 字符**——门禁靠它识别未消解状态，正文叙述里写 ❌（哪怕只是举例）也会被判定未消解。写「红叉」「未消解状态」等文字替代
-- 本地自检捷径：`PR_BODY_FILE=/tmp/body.md python scripts/agent_framework/check_reports.py`
-
-#### MCP 影响评估（Issue #105，Owner 授权的维护门禁）
-
-业务功能 PR 必须保留模板的 MCP JSON 声明，按「新增 / 更新 / 不变 / 暂不开放」逐项列出
-工具名称、原因、测试命令与结果。不变/暂不开放允许 tools=[]，但不能省略理由和验证证据；
-Web 页面无需自动开放 MCP。复杂 PR 可列多个 changes，工具名称不可重复、不可未知。
-
-`check_mcp_impact.py` 对 main 参考提交与 HEAD **先取 Git merge-base 再 diff**，包括删除和
-重命名两端。blueprints、db、migrations、mcp_server、bot、config、permissions 路径以及
-所有非 tests 的 Python/SQL（含未来共享计算模块）及运行时依赖清单保守触发评估；纯文档/测试改动无声明可跳过，
-但若提供声明则必须有效。依赖清单包括 requirements*.txt/.in、requirements/constraints 目录、
-pyproject.toml、setup.cfg、常见 Python lock/环境与解释器版本文件；只改 SDK 依赖也不能漏评估。
-缺声明、非法类别、未知工具、空理由/测试证据、占位符均拒绝。
-本地命令：`python scripts/agent_framework/check_mcp_impact.py --base origin/main --body-file /tmp/body.md`。
-CI 用事件中的 main base SHA，不允许按 PR 自选比较基线。
-
-工具名取 merge-base 与 HEAD 的**完整统一台账并集**，因此新工具可正常声明为「新增」。
-名称只要求非空字符串、无重复、与台账精确匹配，不额外发明小写命名限制；实际登记有效性由
-原有 contracts checker 负责，已登记的 FutureRead 或 _private 等 SDK 合法名称同样可声明。
-实际台账/输入 schema/输出契约/ACL 等记录变化必须逐工具声明新增或更新，不许用「不变」或
-「暂不开放」遮盖。删除/重命名旧工具归更新，必须另填非空 compatibility，说明调用者迁移、
-旧名保留或其他明确处理；新名归新增。这里校验处置声明，实际兼容验证仍由专项测试负责。
-
-同一个既有 `agent-framework-reports` 必需 job 先跑
-`python -m scripts.mcp_contracts --check`（全部实现、完整 tools 与维护文档一致性），再跑影响
-检查；任何一步非零即失败，不添加 branch protection check、不扩大 known_failures、不改 Bot
-批准池或生产权限。影响检查只读取 Git 中的 JSON，不执行历史版本代码或访问业务库。
-统一台账生成 CLI 维持原样：变更登记后先 `python -m scripts.mcp_contracts --write`，提交产物。
-正常/拒绝示例见 [`mcp-impact.md`](mcp-impact.md)。
+`check_mcp_impact.py` 以事件的 main base 为参考，取 merge-base 后比较 H，覆盖删除和重命名两端，以及应用、MCP、数据、权限与运行时依赖路径。工具名取 merge-base 与 H 完整台账的并集，必须精确匹配且不重复。登记、输入输出契约或 ACL 变化按工具声明；删除或重命名的旧名按更新并说明兼容，新名按新增。工具台账变更用 `python -m scripts.mcp_contracts --write` 生成产物，提交前用 `--check` 校验。示例见 [MCP 影响声明](mcp-impact.md)。
 
 ### ③′ 「生产侧事项」段落的写法铁律
 
-PR body 的「生产侧事项」段落是 Dev 留给 Prod Agent 的**唯一**部署指引，粒度必须守住：
+说明变更类别、受影响的 Web/MCP、数据或配置、必要前置、验证和回退风险，指出 §五哪些步骤适用以及观察重点。仅写规范流程级信息，不把临时脚本、命令清单或凭据写入 PR。对有现场风险的变更，写清需由谁查证和不能推进的条件。
 
-- **只写规范流程**：本次变更属于哪类（代码/依赖/schema/配置/nginx/框架脚本）、影响哪些子系统、部署时应套用流程的哪些环节、需要哪些前置（如凭据 export）、观察窗应重点看什么类别的问题。
-- **不写针对性操作脚本**：不给逐条命令、不给"Step 1/2/3"式的操作手册。Prod Agent 以 workflow.md §五的标准流程为基准自行编排动作——它的价值在于**用自己的视角独立发现问题**，照抄 Dev 的脚本会让 Dev 的盲区变成双方的盲区。
-- **允许 Dev 声明风险**：可以写"本次触及 X，生产验证时该类变更常见的失败模式是 Y 类"，这是提示不是指令。
-- Prod Agent 对 PR 内容本身有异议（设计/风险/范围）：**不 merge**，在 PR 评论打回并开 Issue 转 Dev；merge 判定权含否决权。
+### ④ GitHub CI 门禁
 
-### ④ CI 门禁（Gitea 分支保护 `main` 强制）
+| 必需检查 | 证据 |
+|---|---|
+| `test` | GitHub 托管 Actions 根据精确候选相对 main 的改动及依赖选择 pytest，用原生退出、会话和日志验证零新增失败。纯文档记录零应用测试；已知失败清单只许收缩。 |
+| `agent-framework-reports` | 复用同一次运行的测试和选测证据，核查适用的工程报告、MCP 台账和影响、PR 卫生与红线。 |
 
-| check | 内容 | 全绿标准 |
-|-------|------|---------|
-| `CI / test (pull_request)` | pytest 全量 + 零新增门禁 | `check_known_failures.py` exit 0（失败集 ⊆ known_failures.txt） |
-| `CI / agent-framework-reports (pull_request)` | 四报告齐全性 + MCP 台账/影响评估 | 报告 01（body 段落）+ 02（pytest gate）+ 03（ruff/bandit）+ 04（CI 自动生成）+ MCP 台账/文档一致、影响声明有效 |
-| `CI / deploy (pull_request)` | 生产部署 | **永不自动触发**（2026-10-11 Eric 拍板禁用，仅 workflow_dispatch；正式启用前置：至少一次手动 workflow_dispatch 演练跑通） |
+同一精确候选通过后直接采用托管结果。无法可靠选测时报告缺少的映射。影响整个测试进程的共享配置或依赖按全受影响处理。开发端和 VPS 复用有效证据。以 [.github/workflows/ci.yml](../../.github/workflows/ci.yml) 和正式运行事实为准。记录仓库、工作流/事件、PR、同一 H/B、run、有效 attempt 与两个 job/check 结果；缺失、过时、跳过、取消、未结算和同名但来源不符的检查不能当作成功。部分重跑只接受入口按实际 attempt 核实的有效证据。候选或有效 run 改变时，在原单保留旧记录并对齐新证据。
 
-报告体系：01 需求对齐（Dev 填）/ 02 测试（CI）/ 03 代码质量（CI）/ 04 本地部署预演（CI 占位）/ 05 生产验证（Prod Agent 的 verify.sh 自动落盘 `backups/prod-verifications/`）。
+全部结算后，ORCA 一次性回传原单及来源登记、PR、分支、完整 H/B 和 tree、同一 H/B 的正式 CI run/attempt、定向检查和独审证据，以及准备和正式发布所需信息。工程及双检查通过为 `PASS`，等待为 `PENDING`，无法推进为 `BLOCKED`；如无 run，写明原因。仅正式阻塞单独报告。
 
-### GitHub native-only CI 与 Prod gate（Issue164，本地 seam；未激活）
+## 三、Push 政策与分支卫生
 
-GitHub 的 H 是当前公开 PR head；B 是 merge_group 原始事件创建基线；G 是实际 tested /
-deployed group；P 是实际 Git graph 直接前驱。保留有序成员、authenticated repo/queue/entry
-和原私有 composite/source-map digest，不能从分支拼写猜成员，也不能把所有 H 替换成 G。
+普通新分支或快进推送显式用 `git push origin <branch>`，业务改动通过受保护合并进入 `main`。经 Eric 明确授权的流程维护，由 Peter 在独立工作树完成，依据精确提交的两项检查和现行保护，经获准入口采用。保持候选与目标基线可核对；落后 30 个提交以上的卫生提示不等于准入通过。未发布分支可在本地对齐，已发布分支优先快进更新。强推、单条远程删分支及修改保护规则须 Eric 单独批准。
 
-MERGE only：H 一父、G 至少二父且成员 H 都在 ancestry。`test` 与
-`agent-framework-reports` 两个原 check 在 H/G 均覆盖完整门禁；每个 workflow 的全量
-pytest 仅由 test 运行一次，reports 复用 exact repo/workflow blob/run/attempt/event/H或G/B/
-member manifest 和 digest 绑定的原 native/session/hash proof，实际执行全部报告/成员门禁。
-reports always 运行并显式拒绝缺失/失败/跳过 upstream；其 attestation 链接实际可信 test
-artifact/envelope，不创建自己的 pytest session 或退出码。成员四报告/body/MCP/redline/hygiene
-义务不减。现有 main push/workflow_dispatch test 开销保留，本次不改触发器或分片。
-Prod 验证 approved workflow/check/run/attempt/App/evidence identity，不只看同名 green。
-approved producer 还必须包含实际执行的 helper closure、known baseline 与固定 runtime。
-protected policy pin 和 approved YAML literal pin 独立固定 manifest Git blob；不从 candidate
-HEAD 或 PR body 选择 producer。helper/runtime 更新需新的独立批准 pin；缺 pin 即拒绝。
-native job 的平台 controller 不执行 candidate code；pytest 在无网络、无 daemon socket、
-nonroot/read-only runtime 容器运行，controller 在容器外捕获 native exit/output。reports 复用
-exact test capture，在隔离容器执行全部报告/成员门禁，再由 fresh verifier 核验；失败、
-skip、cancel、timeout、缺 session/provenance 不能作为 green。candidate log 不能注入原生 attestation。
-preview 的 trusted-mode 依赖来自固定 runtime/authority，candidate app 仅为显式被测对象，
-不从其 venv 选取 gate 依赖。固定 supervisor 通过正常返回与进程 exit 同时确认 T11/MCP/
-Python gate 完成；native0、早退或 stdout 成功文本不能单独证明完成。默认 Gitea 入口保留。
-queue 的普通 unbuilt tail 不属于 ready G prefix；included graph/成员仍严格验证。
-当前 manifest 仅批准 bounded local linux/arm64 fixture，hosted CI/amd64/Prod 安装未证明，
-真实 activation 保持 OFF；不将 synthetic parser/unit proof 或本地 fixture 报为部署成功。
-PR body 是数据。只取消同 PR 旧 CI；group 以 event/G/run 独立并发，不取消 production。
+结算后确认源分支已合入，再按仓库设置或已获准的机制清理；批量清理仅限 [`cleanup-merged-branches.sh`](../../scripts/cleanup-merged-branches.sh) 验证已合入 `main` 的分支。原工作树、进行中工作树和未结算证据应保留。
 
-原生队列可并行验证当前及一个 lookahead。G2 含尚未 merge 的 G1 可以先 CI；Prod 必须等
-front/main/deployed=P=G1 且前驱已 merge/anchored。相同 G2 的旧 B 不必等于新的 main；
-重建 G 必须新 proof。queue merge limit=1 不证明 singleton 内容；GitHub 独占集成顺序。
+## 三″、平台命令对照
 
-### ④′ 自动交付跟随契约（2026-10-27 Eric 拍板，全局适用）
+日常用 `gh issue view`、`gh pr view`、`gh pr checks`、`gh run view` 核对 GitHub 工单、PR 和 Actions。发布阶段以 §五批准入口的实时读回为准。旧地址与平台操作仅见 Git 历史。
 
-CI 两必需 check 全绿后，Prod Agent 会自动接手独立审查和候选部署。**CI 绿不是
-交付终态，merge 也不是。** Dev / Coordinator / 所有定时任务必须按同一状态机跟进：
+## 四、Merge 政策与红线
 
-| 状态 | 判据 | 当前 owner / 动作 |
-|---|---|---|
-| `ci_failed` | 任一必需 check 红 | Dev/Coordinator：原 Issue writer 修复并重新 Review/CI |
-| `merge_conflict` | PR `mergeable=false` | Coordinator：原 Issue writer 同步最新 `origin/main`，修冲突，推进同一 PR |
-| `review_blocker` | Reviewer 报 BLOCKER | Coordinator：writer 修复，新 Reviewer session 复审 |
-| `awaiting_prod` | CI 全绿，PR 仍 open，等待 Prod Agent 审查/合并 | Coordinator：继续跟踪，不得结束为“完成” |
-| `awaiting_deploy` | PR 已 merge，尚无成功部署报告 | Coordinator：继续查询部署报告和 Issue 状态 |
-| `deploy_failed` | Prod Agent 回写失败 | 按归因回流：代码问题回 writer；环境/流程问题回 Prod Agent；不得盲改 PR |
-| `delivered` | PR merged + Issue closed + 两项 CI success + 部署成功报告 | Coordinator：记录终态、清理 worktree 并向 owner 汇报 |
+独审和双检查是发布交接前置。GitHub `main` 的保护规则和审批要求由发布入口在预检及合并时实时核对。`test` 和 `agent-framework-reports` 是两项必需检查；任何额外保护条件按实时要求满足。既不把独立工程审核当作平台批准，也不沿用固定审批数或旧审核记录。缺要求、无法读取、H/B 漂移或入口无法执行现行保护时停止并升级。
 
-规则：
+应用候选由获准发布执行者完成 §五 真实观察后执行受保护合并。纯文档沿 §五 完成仓库合入。ORCA 不合并、不部署、不关闭生产来源工单。
 
-- 手动 Coordinator 在 CI 绿后继续跟踪，不把会话停在 `awaiting_prod`。
-- 定时任务不要求单次运行占满 40–60 分钟部署窗口，但必须把队列状态持久化为
-  `awaiting_prod` / `awaiting_deploy` / `deploy_failed` / `delivered`，由后续运行持续对账；
-  禁止在 CI 绿或 merge 时直接把队列项标成 `done`。
-- 日报/巡检必须区分“等部署”“部署失败”“已交付”；缺少部署报告时报告等待，
-  不得推断成功。
-- 只有 Prod Agent 可以 merge、部署、关闭 Issue；Coordinator 只跟踪与回流。
+### 红线的执行方式
 
-## 三、Push 政策（2026-10-15 Eric 放开）
+以下变更由 Eric 决定，授权留在原单和 PR 审计证据：
 
-- **普通 `git push`（新分支/已有分支推进）不再需要 owner 事先确认。**
-- 仍需 owner 单独确认的操作：`--force` / `--force-with-lease`、删除远程分支、改分支保护规则。
-- 豁免（2026-10-25 Eric 拍板）：`scripts/cleanup-merged-branches.sh` 的**批量清理**（只删已合入 main 的分支，merge-base 判定）视为已获授权，脚本内 `--no-verify` 即本次拍板的凭证姿势。单条手动删分支仍需逐次确认。
-- pre-push hook（`core.hooksPath` → `~/.workbuddy/git-hooks`）2026-10-19 起是**黑名单**：只拦「删除远程分支」和「非快进覆盖」，新分支/快进照常放行。
-  仍建议 `git push --no-verify`（避开 hook 里的网络调用），但不再强制。
+1. 扩张 `tests/known_failures.txt`：清单只许收缩，不得拿新增基线失败过门禁。
+2. 修改 `.github/workflows/*`。
+3. 修改分支保护规则、ruleset 或仓库保护规范。
+4. 删除或弱化 `docs/ARCHITECTURE.md` 铁律，由独审核查语义。
+5. 需求标注「需拍板」。
+6. 修改本协作工作流、会话接入规范或合并政策。
 
-## 三″、平台命令对照（2026-10-22 迁至自托管 Gitea）
+`agent-framework-reports` 中的 `check_redlines.py` 机验可识别的红线。命中时 PR 填可追溯的 `Owner-Authorization: <日期> <谁> <授权内容>`；声明不替代实际授权，也不授予变更生产或保护规则的权力。
 
-CI/CD 已从 GitHub 迁到 hub1 上的 Gitea 28.1（`http://172.28.129.216:3000`，VPC 内网）。
-agent 侧不再用 `gh`，改为直连 Gitea REST API（`Authorization: token <token>`）。
+## 五、部署机制（受保护的本地发布与蓝绿验证）
 
-| 动作 | 原 GitHub 命令 | 现在（Gitea API） |
-|---|---|---|
-| 列 open PR | `gh pr list --state open` | `GET /api/v1/repos/{o}/{r}/pulls?state=open` |
-| 看单个 PR | `gh pr view N` | `GET /api/v1/repos/{o}/{r}/pulls/N` |
-| 建 PR | `gh pr create --draft` | `POST /api/v1/repos/{o}/{r}/pulls`，body `{head, base, title, body}` |
-| 改 PR body | `gh pr edit N --body` | `PATCH /api/v1/repos/{o}/{r}/pulls/N`，body `{"body": "..."}` |
-| 查 check 状态 | `gh pr checks` | `GET /api/v1/repos/{o}/{r}/commits/{sha}/status` |
-| merge | `gh pr merge N --merge` | `POST /api/v1/repos/{o}/{r}/pulls/N/merge`，body `{"do":"merge"}`（**小写**，swagger 的 required 字段名就是 `do`） |
-| 发评论 | `gh pr comment N` | `POST /api/v1/repos/{o}/{r}/issues/N/comments` |
-| 开 issue | `gh issue create` | `POST /api/v1/repos/{o}/{r}/issues` |
+### 纯文档合入
 
-三个必知差异：
+发布入口按主分支与精确候选的实际 Git 差异判定。适用范围为 `README.md`、`CHANGELOG.md` 和 `docs/` 下的普通 Markdown 文件，排除机器读取的 `docs/ARCHITECTURE_MAP.md` 和 DailyCheck MCP 台账目录。合资格候选凭同一提交的 GitHub 必需检查和现行保护直接合入，登记原工单、合入提交、实际在服提交和代数。应用测试、部署、性能检查、回切演练和切流均不适用。
 
-1. **status context 带事件后缀**。Gitea 的 check 名叫 `CI / test (pull_request)`，不是裸 `test`。
-   分支保护的 `status_check_contexts` 必须写全名，否则永远判定「未全绿」，merge 被拒
-   （实测报错 `Not all required status checks successful`）。
-2. **`github.event.pull_request.body` 仍然可用**。workflow 语法完全兼容，PR body 门禁无需改造（已实测跑绿）。
-3. **没有 `check_suite` 事件**。Gitea 用 `status` 事件代替（每次 commit status 变化触发一次），
-   payload 里没有 PR 关联信息，需按 `sha` 反查 open PR。
+下一次应用发布分别固定最新 GitHub 基线和真实在服及回退基线。发布控制器核验受保护的 Git 历史，其中的差异须限于合资格文档和已经按精确提交及路径登记的 CI 维护。
 
-### 三″.1 地址与凭据（选错地址会直接 000）
+### Peter 登记与派工
 
-| 你在哪 | API 根 | 判断方法 |
-|---|---|---|
-| 生产 VPS / 蓝绿实例（与 hub1 同 VPC `172.28.129.0/20`） | `http://172.28.129.216:3000/api/v1` | `ip -4 addr \| grep 172.28.129` 有输出 |
-| 本机（Tailscale） | `http://hub01:3000/api/v1` | `tailscale status` 能看到 `hub01` |
-| 公网 | **不可用**（ufw 关闭） | — |
+1. ORCA 沿已登记报告路线通知 Peter。Peter 在原单查证来源、工程结论、同 H/B 和两项 CI，直接采用 ORCA 交付的测试、独审和双绿证据，不重复已执行的工程测试；证据缺失、失效或矛盾时由原项目经理补齐受影响部分。待 CI 时按该 PR、H、run 和 attempt 登记有截止的跟踪，结果接回原单。双绿且工程 `PASS` 后进入发布准备。
+2. 确认 PR 可审、精确发布目标已接入，以及 VPS 有与真实在服版本一致的回退版本。若批准入口支持准备，由 Writer 经该入口完成；否则由有权限的角色先完成并读回。缺前置或权限先回原单，不能用临时命令补齐。
+3. Peter 沿原单派发正式 Lucy V2 本地发布 Writer，固定批准的发布及回执入口、来源、PR 身份、H/B、tree、唯一尝试及代数。正式 V2 Writer 是唯一发布入口；入口不可用时停止推进，记录实际原因和阶段，并按原单处理，不新设备用流程。入口要求的私有状态与材料绑定到同一任务，按入口要求收紧权限；续跑沿用，不覆盖旧状态。公开证据不披露私有地址、授权材料、一次性标识或业务数据。
 
-- Token 两个、各专用，不要混用：**Dev Agent** 用于代码/PR/issue；**Prod Agent** 用于合并与部署判定。
-- 本机 token 在 `~/.config/gitea-token`；生产在 `/etc/dailycheck/gitea-token`（0600 root，
-  `dc-webhook-receiver.service` 通过 `GITEA_TOKEN_FILE=` 指向它，已实测可调 API）。
-  ⚠️ `dailycheck_pr_poll.py` 的**默认**路径仍是 `/root/.gitea-token`（该文件不存在）——
-  直接跑 poller 会认证失败，必须显式 `GITEA_TOKEN_FILE=/etc/dailycheck/gitea-token`。
-  排查「快通道 / 轮询没反应」时先看这两处路径。
-- **权限不足返回 403，不是 401**。看到 403 先查 token scope，别急着判定 token 失效。
-- 分支保护 `main`：禁止直推（`enable_push=false`），必需 check =
-  `CI / test (pull_request)` + `CI / agent-framework-reports (pull_request)`。
+### Writer 执行与读回
 
-### 三″.2 五个高频坑（都实测过）
+| 顺序 | 操作与通过条件 |
+|---|---|
+| `status` | 用批准的本机入口核对目标与状态。首次应为 `absent`；已有记录按原尝试接续。 |
+| `preflight` | 用批准的本机预检核对原单和生产来源、当前 PR/`main`、精确 H/B、tree、同一 CI 和实时保护；已有批准的预检指纹时比对。只有预检通过才继续。 |
+| `start` | 对原尝试启动一次。入口经固定受限 SSH、校验主机身份和阶段动作，VPS 持同一尝试锁及持久防重记录，长步骤按入口续期。按批准的匿名取码或完整可校验的增量 Git 对象包取得候选，核验 B、H 和 tree 后才部署。 |
+| `up` → `verify` | VPS 在绿组的数据副本上启动 Web/MCP；核对副本与真实库隔离、运行进程和写入边界。复用同一提交的 GitHub 选测证据，定向验证 Linux/生产特有项、服务健康、资源/依赖、性能和回退条件；只对受影响的路径做模拟登录及业务验证，确认最终确实到达目标页面。纯开发文档无相关路径时记录不适用。 |
+| `promote` → `switch` → `observe` | 用批准的正式配置转正，核对实际 Web/MCP 进程、H、真实库及挂载身份、读写权限、`DRY_RUN` 和审计落点，再切流。现场读回两路流量均到达精确 H，验证连续观察至少 600 秒；只有真实环境 `verified`、`live=true`、`fixture=false` 才进入结算。 |
+| `finalize` | 在同一尝试上重读 GitHub 精确 H/B、CI、实时保护与 VPS 观察结果，登记合并意图后执行单次受保护合并。读回 PR 已合并、GitHub `main` 和两路 VPS 在服均为该精确 H、状态为 `settled`。 |
+| 回执关联 | 使用批准的回执入口和身份发布并读回同一尝试的回执。核对目标 PR、作者、内容和链接，确认 `publication.state=linked`。 |
 
-1. **别从旧分支开 PR**。GitHub 时代的旧分支自带旧 `ci.yml`（其中一步要去 github.com 下载 Python），
-   在 hub1 上会超时重试，CI 能跑 1.5 小时。开 PR 前先 `git rebase origin/main`。
-2. **runner 并发 = 1**。单 PR 的 CI 约 25–40 分钟，同时开多个大改动只会互相排队。
-   别把 CI 当第一道关，本地先跑 ruff + pytest。
-3. **`GET /pulls/{N}/merge` 是陷阱**：对已合并的 PR 也返回 204。判断是否已合并用
-   `GET /pulls/{N}` 的 `state` + `merged` 字段。
-4. **CI 卡在 `Checkout code` 7 分钟后失败 = 基础设施问题**（runner 与 Gitea 连通性），
-   报 owner，不要改代码。
-5. **登录后被踢回登录页** = `ROOT_URL` 与访问协议不一致导致 Cookie 带 `Secure` 被丢弃，
-   报 owner 改 `app.ini`，不要自己动。
+发布控制留在本机批准入口，VPS 无需持有跨阶段 GitHub 合并令牌。合并和回执分别在实际操作时取得有效的对应授权。现场执行与证据以已部署且获准的入口为准；离线安装、试验和夹具不构成现场放行。
 
-## 四、Merge 政策（2026-10-25 Eric 拍板：候选部署通过后 FF merge；原 2026-10-15 Prod merge）
+### 仅在涉及生产数据迁移时
 
-**Prod Agent 在 CI 全绿后自动判定并执行「候选部署」**（2026-10-25 起，deploy-first；
-2026-10-27 起自动交接要求 Coordinator 持续跟随）：CI 两必需 check 全绿 → 自动交接
-Prod Agent → 独立审查 → 调 `deploy_pipeline.sh <PR> <sha> --candidate --merge-pr`。
-验证、切流、观察通过后由脚本执行 fast-forward-only merge；merge 前任何一步失败，
-PR 保持 open，不产生未验证的 main 提交。merge 与部署仍由同一角色贯通。
-**自动交接不代表终态**：Coordinator 必须按 §④′ 跟踪到 `delivered`，或把失败准确
-回流给代码 writer / 环境 owner。
+在原单批准维护窗口、停写范围、恢复点和回退方案。封住相关入口并停止、排空可写该数据的实际进程和定时任务；在同一维护互斥下，备份或核对恢复点与迁移不得并发，也不得与线上写入交错。已有备份只有在目标集合、库身份、版本、完整性和停写后内容均与同一恢复点吻合时才能复用；否则对缺失或不吻合的范围重新取得有效备份。
 
-Prod Agent 的 merge 判定 = 独立审查，不是橡皮图章：
+记录逐库迁移、事务结果和业务校验，全部通过才开放新版流量。中途失败先核对已变更的库和实际在服版本，再按已验证的恢复方案处理；区分开放新版写入前后，保护切流后已落地的交易。恢复后核对库身份、版本、完整性和业务不变量再恢复流量。发布回执只证明该次蓝绿、合并和结算各自的结果；生产迁移须凭原单的逐库版本、迁移记录和业务校验另行验收，不能由发布回执推定。个案维护准备和副本演练不构成常规发布的额外门禁。
 
-1. 确认 CI 两必需 check 全绿（test + agent-framework-reports）
-2. 读 PR 的「报告 1/4」（根因/取舍/不在范围）与「生产侧事项」，**用自己的生产视角评估**：变更类别、影响面、部署风险是否有未声明项
-3. 有异议 → 不部署、PR 评论打回 + 开 Issue 转 Dev；无异议 → 进入 §五 候选部署
-4. **merge 后删除源分支**（本地 + 远程，2026-10-25 Eric 拍板）：§五 的 FF merge 把工作并入 main 后，源分支留着只会污染列表、误导后续判断 → 随即删除源分支。Gitea PR 界面勾选「合并后删除分支」或手动删除；漏删的存量用 `scripts/cleanup-merged-branches.sh` 批量清理（只删已合入 main 的分支，merge-base 判定，安全）。注意：merge 用的 API `POST /pulls/{num}/merge` 不删分支，删除是独立的 `DELETE /repos/{o}/{r}/branches/{branch}`
+## 六、应急、结算与验收
 
-红线清单——以下 PR 仍须上报 owner 拍板，Prod Agent 不得自行 merge：
+- 未切流且预检或现场检查失败：停在实际阶段，核对原在服版本，保留检查、锁和失败证据，报 Peter；工程或 CI 回原 ORCA 单，环境或发布入口问题交获准的处理人。
+- 已切流需回退：只走同一尝试的保护入口。候选处于 `verified` 时，只有经核对尚未发出合并请求、GitHub 仍为原 B 且 PR 未合并，并有回退授权，才可 `abort`。核实 Web/MCP 实际回到该尝试固定的运行基线，库和流量状态正确，再记录回退回执。其他阶段按批准的应急入口处理，不能推断回退已完成。
+- `start`、合并或回执的写入结果不明确：读回同一尝试；合并走 `reconcile`，回执对账原意图与实际评论。未明就保留锁、状态及历史并交 Peter，不盲目重发、不另起尝试、不手工清状态。再次发布同一失败 H 须先结清或明确隔离原尝试，并取得明确授权。
+- CI 双绿和合并都是中间状态。ORCA 持续跟踪同一工作项，直到核实双检查、合并提交、VPS 在服 H、`settled`、已关联回执和来源 Issue 实际状态。Writer 向原单回交阶段、精确版本、观察数据、回退或结算证据，以及实际会话与可核 token 记录；缺失填「未知」。应用发布结算、逐库迁移与业务验收分别以各自的实际证据为准，不能用其中一项推定另一项完成。Peter 按原单接受技术回执；业务验收由获准角色另外记录，Issue 是否可关闭按原单条件决定。
 
-1. 扩张 `tests/known_failures.txt`（清单本身只许收缩，出现扩张即流程违规）
-2. 改 `.github/workflows/*`（CI/部署流水线自身）
-3. 改分支保护规则 / ruleset
-4. 删除或弱化 `docs/ARCHITECTURE.md` 铁律
-5. owner 在需求中标注「需拍板」的变更
-6. **改本工作流文档自身 / merge 政策**（防止角色自我扩权）
+### 已验证的发布样本
 
-### 红线的执行方式（2026-10-24 起，从自述改为机验）
-
-上表此前全靠自觉。2026-10-24 实测发现 PR #13 改了 `.github/workflows/ci.yml`
-（红线 2）被 Prod Agent 自行合并，无人拦截 —— 因为 `check_reports.py` 只看 PR
-body 格式，完全不看改动文件路径。
-
-现在红线 1/2/3/5/6 由 `scripts/agent_framework/check_redlines.py` 机验，跑在
-`agent-framework-reports` job 内。命中且无授权 → 该 check 红 → Prod Agent 合不动。
-
-| 红线 | 判据 | 机验 |
-|------|------|------|
-| 1 扩张 `known_failures.txt` | `git diff --numstat` 新增行 > 0（只删不算） | 是 |
-| 2 改 `.github/workflows/*` | 改动路径前缀 | 是 |
-| 3 改分支保护 | 改 `branch-protection.md`；ruleset 本体在 Gitea 服务端，仓库内无文件 | 部分 |
-| 4 删/弱化 `ARCHITECTURE.md` 铁律 | 需判断语义 | **否，靠 review** |
-| 5 owner 标注「需拍板」 | 正文含该字样却无授权声明 | 是 |
-| 6 改 workflow.md / 本套指令 | 改动路径精确匹配 | 是 |
-
-**豁免**：PR body 写一行 `Owner-Authorization: <日期> <谁> <授权内容>`。这是自述、
-无法证伪，但能让越线留下痕迹，事后可审计谁引用过哪条授权。
-
-**刻意不机验红线 4**：`ARCHITECTURE.md` 每次子系统改动都要同步，按路径拦会制造
-大量噪音，反而训练出「先绕过再说」的习惯 —— 噪音比漏拦更伤门禁。
-
-
-设计依据（Eric 2026-10-15 口述）：Dev 在 PR 里只给**规范流程级**的部署信息（§三′），不替 Prod 写操作脚本——避免 Prod Agent 完全参照 Dev 的视角执行而发现不了 Dev 自己的盲区。merge 判定权交给生产端，使「合不合」由最终承担生产风险的一方决定；质量权威仍是 CI 门禁，owner 拍板仍是红线兜底。
-
-> 历史注记：2026-10-15 早先曾拍板候选 A（Dev 自行 merge + 红线上报），同日改为本政策。
-
-## 五、部署机制（Prod Agent，蓝绿）
-
-入口即 §四：Prod Agent 审查通过后直接进入**候选部署**（验证通过才 merge，merge 与部署同角色贯通，无交接间隙）。
-
-前置一次性（已就位）：绿 systemd unit 声明 `Environment=DAILYCHECK_DB_DIR=/var/lib/dailycheck-green/db`（Issue #28）。
-
-**部署单飞（2026-10-16 起，机制细节见 `docs/ARCHITECTURE.md` §3.8）**：部署是 40-60 分钟长流程，而 webhook 事件天生并发——同一时刻全系统至多一个部署会话在动蓝绿设施；「欠账」由状态事实（`deployed.sha` vs `origin/main`）判定，不靠会话排队。
-
-```
-deploy_state.py acquire --pr <N> --sha <PR head sha>
-             ├─ rc 10（他人在部署）→ 不排队、直接结束，欠账留待下一次 catchup（兜底轮询 ≤30min 保底）
-             └─ rc 0 → 持锁进入部署（长步骤间 deploy_state.py heartbeat --token <t> --phase <阶段>）
-fetch refs/pull/<N>/head → 校验 sha 包含 origin/main → checkout --detach <sha> → up.sh <pr> <sha>
-             ├─ 守卫：绿 unit 必须声明 DAILYCHECK_DB_DIR 且 = 拷贝目标，否则拒启
-             ├─ cp -aL 真库 ${APP_DIR}/db → /var/lib/dailycheck-green/db（独立副本）
-             └─ 起绿 :8091/:5101 + 健康检查（绿 unit 声明 DRY_RUN=true = 验证期写隔离）
-         → verify.sh <pr> 八项（任一 ❌ 即 FAIL 并自动写报告）
-             1 pytest 零新增门禁   2 sim_user 五路径   3 ab 性能比对
-             4 回滚演练            5 资源与依赖        6 dry_run 隔离证据
-             7 DB 隔离证据（environ + 非软链 + inode 相异）
-             8 nginx 入口终态探活（主站 + MCP，非 502）
-         → 【绿转正】承接流量前必做（Issue #41）：关 DRY_RUN + DAILYCHECK_DB_DIR 指回
-             ${APP_DIR}/db + restart 绿两个 unit + 复验；标准 5 步见 scripts/blue_green/README.md
-             ⚠️ 未转正时 switch.sh 的 DRY_RUN 守卫会拒跑（exit 3）——这是预期拦截，不是故障
-         → switch.sh 灰度 5% → 50% → 100%（每档观察；100%/0% 边界自动做落点核验）
-         → 观察窗 ≥10min → 收官（绿=生产，蓝 standby）
-         → FF-only merge PR（deploy_merge.py；锁内冻结 main）
-             merge 后 fetch origin main + checkout -B main origin/main，保证本地树 == 远端 main
-             失败：switch.sh blue 100 → 工作树恢复 origin/main → exit 26（PR 保持 open）
-         → deploy_state.py release --token <t> --result success（推进 deployed 锚点）
-             失败：release --result failed —— 同 sha 不自动重试（防坏 main 死循环），留 last_attempt 供追查
-```
-
-- **守卫语义**（up/verify/switch 拒并发时 exit 10）：up / verify 需活跃锁且 PR 匹配；switch 仅 `green` 目标需活跃锁（`blue` 方向豁免——回滚演练内嵌 switch 不被锁阻塞）；**rollback / down 免锁校验**（应急止损永不被部署锁阻塞）。`--dry-run` 全部跳过；人工受控操作可设 `DAILYCHECK_DEPLOY_UNLOCKED=1`（警告放行）
-- **激活顺序（一次性）**：先更新 Prod Agent skill（会话侧协议）→ 再 `init` 建状态目录激活。反序会出现「机制已激活、旧 skill 不握锁 → up.sh 拒跑」
-- **任何异常 → `rollback.sh` 秒回蓝**（Issue #28 修复生效后为代码+数据双回；此前仅回代码）
-- 铁律四条 + DB 隔离铁律见 `docs/ARCHITECTURE.md` §3.4
-- 已知注意：蓝 standby 进程内存里是旧代码，**重新启用蓝前必须 restart**
-
-### GitHub native-only Prod 生命周期（Issue164，本地 seam；未激活）
-
-**2026-11-10 Owner 定向 ordinary cutover（D1，本地实现，默认 OFF）**：保留现有 Prod
-Agent、部署主机和 §五 deploy-first exact-H FF-only 蓝绿链路；本次窄范围 hosting
-切换不以以下未激活 native/controller 架构为必经路径。仅显式 ordinary lane 可通过
-既有定时 poll 发现 PR/H/B；Prod 独立审查、两必需 CI、完整 verify 与真实 ≥10min
-观察、原 attempt fence 均保留。最终仅允许 Prod 专用显式 finalization 凭据执行单次
-GraphQL `updateRefs` 原子 batch：main B→H、同仓 head ref H→H，均 expected OID /
-force=false；还须实际重读 PR merged 且 main=H 才收成功。间接 merged 不替代 review /
-checks；当前 GitHub main 保护未证明激活，生产切换前须独立对齐保护，不得绕过。
-这只授权本地 adapter 与本段说明，不授权安装凭据、修改保护、push、merge 或部署。
-
-Prod 独立 review → 在既有 attempt fence 下 checkout G → 全部现有蓝绿 verification /
-切流量 / ≥10min 真实观察 → durable verified journal → 最终 live 重读 → durable grant_intent
-→ dedicated isolated Prod check transport → GitHub 异步 merge → exact-G 对账 → 原子锚点/outcome
-→ typed public v2 H/B/G 报告 → Prod 对账源 Issue。不能为拿 receipt 提前调用普通 release。
-
-Owner 已接受：完整独立验证后授权 exact immutable G；同 G 出队再入队可复用该许可，grant
-发出后不能保证撤回已接受的异步 merge。放行前 H/B/成员/binding/policy/review/CI attempt
-或出队变化均使旧 proof 无效。此决策不启用 App/保护/生产；没有 signing key、环境 boolean
-或 caller success JSON 激活入口，具体新增传输只接受 owned loopback fixture。
-
-HTTP child、异步 merge、main/runtime/anchor reconciliation 全程持有既有 OS fence；process
-死亡后仍有 durable unresolved-grant barrier。TTL、clear-lock、state 删除/损坏或 ordinary
-cleanup 不能放行下一生产。恢复取同一 fence，只读事实，不重复 deploy/grant、不 refresh
-绿色；未知/incident 保留 reconcile_required，交 Prod/operator。仅 exact merged G、main G、
-runtime G、完整 observation/checks 写一次成功 anchor/outcome；publication 不证明 merge。
-应急 rollback 仍可用，但不撤销已接受 grant。Gitea 继续原 FF helper 与现有部署/报告行为。
-Coordinator 继续按 delivered 契约跟踪，不 merge、不部署、不关闭 Issue。
-
-## 六、应急
-
-| 场景 | 动作 |
-|------|------|
-| 绿不健康 / verify 红 | 停，`rollback.sh` 回蓝，取证（journalctl + 报告自动落盘）后报 owner + Dev |
-| verify 报告未生成 | Issue #24 Bug B 已修（trap EXIT 兜底）；若再现 = 框架回归，立即报 Dev |
-| nginx config 异常 | 备份只许在 `/var/lib/dailycheck-blue-green-backups/`；`sites-enabled/` 内出现 .bak 立即 mv 走并 `nginx -t` |
+- [#51 Peter 先导回执](https://github.com/DUIDUI-Studio/DailyCheck/pull/51#issuecomment-7122325548)：精确候选的 GitHub CI、VPS 定向核验及 601 秒真实观察。
+- [#52 真实流程回执](https://github.com/DUIDUI-Studio/DailyCheck/pull/52#issuecomment-7129121488)：同一候选现场验证、切流、精确合并与回执关联。
+- [#50 正式 Writer 回执](https://github.com/DUIDUI-Studio/DailyCheck/pull/50#issuecomment-7135239609)：正式本地 Writer 沿原单完成交付。
