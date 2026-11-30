@@ -7,6 +7,7 @@
 
 <form method="post" class="form-block" id="ic-recipe-form">
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  {% if recipe %}<input type="hidden" name="edit_token" value="{{ edit_token }}">{% endif %}
   <div class="grid cols-3">
     <label>配方名称 <input name="name" required value="{{ recipe['name'] if recipe else '' }}" /></label>
     <label>输出单位
@@ -30,6 +31,7 @@
 
 <form method="post" id="bom-form">
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  {% if recipe %}<input type="hidden" name="edit_token" value="{{ edit_token }}">{% endif %}
   <input type="hidden" name="name" value="{{ recipe['name'] if recipe else '' }}" />
   <input type="hidden" name="note" value="{{ recipe['note'] or '' if recipe else '' }}" />
   <input type="hidden" name="output_unit" value="{{ recipe['output_unit'] if recipe else 'g' }}" />
@@ -74,7 +76,7 @@
         <td><input type="number" step="0.01" min="0" name="bom_qty" class="bom-qty"
                    value="{{ b['qty_per_unit'] }}" /></td>
         <td><span class="bom-unit-label">{% if b['gram_per_unit'] %}克{% else %}{{ b['item_unit'] }}{% endif %}</span></td>
-        <td><span class="bom-uc">{{ '%.3f' | format(b['unit_cost']) }}</span></td>
+        <td><span class="bom-uc">{{ '%.3f' | format(b['unit_cost'] or 0) }}</span></td>
         <td><span class="bom-cost-purchase">0.00</span></td>
         <td>
           <span class="bom-sp">{{ '%.3f' | format(b['selling_price'] or 0) }}</span>

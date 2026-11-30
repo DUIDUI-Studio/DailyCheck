@@ -1,27 +1,14 @@
 """Cross-warehouse recipe publishing: snapshot + apply.
 
-Lifecycle:
-  draft → published → superseded
-- Every save of a recipe in the source warehouse calls
-  `snapshot_recipe()` + `upsert_draft_version()`. If there's already
-  a draft version, it's overwritten in place (so the version number
-  stays stable while the admin edits). If the latest version is
-  published, a new draft is started with version+1.
-- Publishing calls `publish_version(version_id, warehouse_codes,
-  user_id, summary)`. It marks the version as 'published',
-  inserts a recipe_publish_events row, and per target warehouse
-  inserts/updates the recipe + BOM + referenced items.
-- A subsequent save starts a new draft on top of the latest
-  version+1, leaving the published version immutable. The
-  previously-published version transitions to 'superseded'.
-
-The snapshot is JSON-serialisable so it can be replayed into any
-warehouse db without touching the source warehouse.
+Drafts can be edited until approval freezes their BOM and price inputs.
+Publishing records per-warehouse outcomes for that immutable version.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
+from contextlib import closing
 from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
@@ -189,13 +176,13 @@ def _next_version(conn, recipe_type: str, recipe_id: int) -> int:
     return int(row["v"] or 0) + 1
 
 
-def _latest_version_row(conn, recipe_type: str, recipe_id: int):
+def _latest_version_row(conn, recipe_type: str, recipe_id: int, source: str):
     conn.row_factory = sqlite3.Row
     return conn.execute(
         "SELECT * FROM recipe_versions "
-        "WHERE recipe_type = ? AND recipe_id = ? "
+        "WHERE recipe_type = ? AND recipe_id = ? AND source_warehouse_code = ? "
         "ORDER BY version DESC LIMIT 1",
-        (recipe_type, recipe_id),
+        (recipe_type, recipe_id, source),
     ).fetchone()
 
 
@@ -208,58 +195,91 @@ def upsert_draft_version(
     user_id: int | None,
     notes: str | None = None,
 ) -> int:
-    """Create or update the current draft version. Returns version id.
-
-    Rules:
-    - If the latest version is 'draft', overwrite its snapshot_json,
-      notes, updated_at (== created_at for new row). Version stays.
-    - If the latest version is 'published' or 'superseded', insert a
-      new draft with version = latest + 1.
-    """
-    master_conn.row_factory = sqlite3.Row
-    latest = _latest_version_row(master_conn, recipe_type, recipe_id)
+    """Create or update the source warehouse's current draft."""
+    _begin_write(master_conn)
+    latest = _latest_version_row(master_conn, recipe_type, recipe_id, source_warehouse_code)
     snap_json = json.dumps(snapshot, ensure_ascii=False, sort_keys=True)
-
-    if latest is None:
-        cur = master_conn.execute(
-            """INSERT INTO recipe_versions
-               (recipe_type, recipe_id, source_warehouse_code, version,
-                status, snapshot_json, notes, created_by, created_at)
-               VALUES (?, ?, ?, 1, 'draft', ?, ?, ?, ?)""",
-            (recipe_type, recipe_id, source_warehouse_code, snap_json,
-             notes, user_id, now_str()),
-        )
-        return int(cur.lastrowid)
-
-    if latest["status"] == "draft":
+    if latest is not None and latest["status"] == "draft":
         master_conn.execute(
             """UPDATE recipe_versions
                SET snapshot_json = ?, notes = ?, created_by = ?, created_at = ?
-               WHERE id = ?""",
+               WHERE id = ? AND status = 'draft'""",
             (snap_json, notes, user_id, now_str(), latest["id"]),
         )
         return int(latest["id"])
 
-    # Latest is published/superseded — start a new draft on top.
-    new_version = int(latest["version"]) + 1
+    # The legacy UNIQUE constraint allocates version numbers across source warehouses.
     cur = master_conn.execute(
         """INSERT INTO recipe_versions
            (recipe_type, recipe_id, source_warehouse_code, version,
             status, snapshot_json, notes, created_by, created_at)
            VALUES (?, ?, ?, ?, 'draft', ?, ?, ?, ?)""",
-        (recipe_type, recipe_id, source_warehouse_code, new_version,
-         snap_json, notes, user_id, now_str()),
+        (recipe_type, recipe_id, source_warehouse_code,
+         _next_version(master_conn, recipe_type, recipe_id), snap_json, notes, user_id, now_str()),
     )
     return int(cur.lastrowid)
 
 
-def list_versions(master_conn, recipe_type: str, recipe_id: int) -> list[dict]:
+def _begin_write(conn):
+    conn.row_factory = sqlite3.Row
+    if not conn.in_transaction:
+        conn.execute("BEGIN IMMEDIATE")
+
+
+def draft_token(snapshot: dict) -> str:
+    """Fingerprint recipe structure. Prices are deliberately sampled at approval."""
+    content = {
+        "head": snapshot["head"],
+        "lines": [
+            {k: v for k, v in line.items() if k not in ("unit_cost", "selling_price")}
+            for line in snapshot["lines"]
+        ],
+        "references": {
+            key: draft_token(sub)
+            for key, sub in snapshot.get("referenced_ic_snapshots", {}).items()
+        },
+    }
+    return hashlib.sha256(json.dumps(content, sort_keys=True).encode()).hexdigest()
+
+
+def get_version(conn, version_id: int):
+    conn.row_factory = sqlite3.Row
+    return conn.execute("SELECT * FROM recipe_versions WHERE id = ?", (version_id,)).fetchone()
+
+
+def approve_version(
+    conn, version_id: int, *, expected_token: str, snapshot: dict,
+    user_id: int, usable_yield_g: float | None = None,
+) -> dict:
+    """Freeze an exact draft revision using a fresh copy of its price inputs."""
+    _begin_write(conn)
+    version = get_version(conn, version_id)
+    if version is None or version["status"] != "draft":
+        raise ValueError("只能批准当前草稿")
+    original = json.loads(version["snapshot_json"])
+    if draft_token(original) != expected_token or draft_token(snapshot) != expected_token:
+        raise ValueError("草稿内容已变化，请重新保存并核对后批准")
+    frozen = {
+        **snapshot,
+        "head": {**snapshot["head"], "usable_yield_g": usable_yield_g},
+        "cost_freeze": {"at": now_str(), "by": user_id},
+    }
+    conn.execute(
+        "UPDATE recipe_versions SET status='approved', snapshot_json=? "
+        "WHERE id=? AND status='draft'",
+        (json.dumps(frozen, ensure_ascii=False, sort_keys=True), version_id),
+    )
+    return frozen
+
+
+def list_versions(master_conn, recipe_type: str, recipe_id: int,
+                  source: str | None = None) -> list[dict]:
     master_conn.row_factory = sqlite3.Row
     rows = master_conn.execute(
         "SELECT * FROM recipe_versions "
-        "WHERE recipe_type = ? AND recipe_id = ? "
+        "WHERE recipe_type = ? AND recipe_id = ? AND (? IS NULL OR source_warehouse_code = ?) "
         "ORDER BY version DESC",
-        (recipe_type, recipe_id),
+        (recipe_type, recipe_id, source, source),
     ).fetchall()
     return [dict(r) for r in rows]
 
@@ -275,116 +295,243 @@ def get_published_version_for_recipe(master_conn, recipe_type: str, recipe_id: i
     ).fetchone()
 
 
-def publish_version(
-    master_conn,
-    version_id: int,
-    warehouse_codes: list[str],
-    user_id: int | None,
-    summary: str | None,
-    apply_func,
-) -> dict:
-    """Mark a draft version as published and fan out to warehouses.
+def _version_scope(version) -> tuple:
+    return version["source_warehouse_code"], version["recipe_type"], version["recipe_id"]
 
-    `apply_func(master_conn, target_conn, target_warehouse_code, snapshot)`
-    is supplied by the route layer — it opens the per-warehouse sqlite
-    connection, copies the snapshot in, and returns True on success
-    or False + error_message on failure. We don't import db helpers
-    here so this module stays testable without a full Flask stack.
 
-    Returns:
-        {"event_id": int, "version_id": int,
-         "per_warehouse": [{"warehouse_code": str, "status": str,
-                           "error_message": str|None}, ...],
-         "status": "complete" | "partial" | "failed"}
-    """
-    master_conn.row_factory = sqlite3.Row
-    version = master_conn.execute(
-        "SELECT * FROM recipe_versions WHERE id = ?", (version_id,)
+def _publication_snapshot(version) -> dict:
+    return {
+        **json.loads(version["snapshot_json"]),
+        "publication": {
+            "source": version["source_warehouse_code"],
+            "version_id": version["id"],
+            "version": version["version"],
+        },
+    }
+
+
+def validate_publish_targets(conn, warehouse_codes: list[str]) -> list[str]:
+    codes = list(dict.fromkeys(warehouse_codes))
+    if not codes:
+        raise ValueError("请至少选择一个目标门店")
+    for code in codes:
+        row = conn.execute("SELECT warehouse_type FROM warehouses WHERE code=?", (code,)).fetchone()
+        if row is None or row[0] != "storefront":
+            raise ValueError(f"无效目标门店：{code}")
+    return codes
+
+
+def publish_version(master_conn, version_id: int, warehouse_codes: list[str],
+                    user_id: int | None, summary: str | None, apply_func) -> dict:
+    """Publish a frozen version; serialize writes in master across publish/retry/revoke."""
+    _begin_write(master_conn)
+    version = get_version(master_conn, version_id)
+    if version is None or version["status"] != "approved":
+        raise ValueError("只有已批准的版本可发布")
+    snapshot = _publication_snapshot(version)
+    if "cost_freeze" not in snapshot:
+        raise ValueError("版本缺少批准时的成本快照")
+    if any(
+        not line.get("canonical_id")
+        for snap in [snapshot, *snapshot["referenced_ic_snapshots"].values()]
+        for line in snap["lines"] if line.get("source_type") != "ic_recipe"
+    ):
+        raise ValueError("发布已拒绝：冻结 BOM 中有品项尚未纳入品项主数据")
+    codes = validate_publish_targets(master_conn, warehouse_codes)
+    latest = master_conn.execute(
+        "SELECT MAX(version) FROM recipe_versions WHERE source_warehouse_code=? "
+        "AND recipe_type=? AND recipe_id=? AND status IN ('published', 'superseded')",
+        _version_scope(version),
+    ).fetchone()[0]
+    if latest is not None and latest > version["version"]:
+        raise ValueError("已有更新版本发布")
+    pending = master_conn.execute(
+        """SELECT e.* FROM recipe_publish_events e
+           JOIN recipe_versions v ON v.id=e.recipe_version_id
+           WHERE v.source_warehouse_code=? AND v.recipe_type=? AND v.recipe_id=?
+             AND e.status='pending'""", _version_scope(version),
     ).fetchone()
-    if version is None:
-        raise ValueError(f"version_id {version_id} not found")
-    if version["status"] != "draft":
-        raise ValueError(
-            f"version {version_id} is {version['status']!r}, only drafts can be published"
-        )
-
-    snapshot = json.loads(version["snapshot_json"])
-    target_codes_json = json.dumps(warehouse_codes, ensure_ascii=False)
-
-    cur = master_conn.execute(
-        """INSERT INTO recipe_publish_events
-           (recipe_version_id, summary, status, started_by, started_at,
-            target_warehouse_codes_json)
-           VALUES (?, ?, 'pending', ?, ?, ?)""",
-        (version_id, summary, user_id, now_str(), target_codes_json),
-    )
-    event_id = int(cur.lastrowid)
-
-    per_warehouse: list[dict] = []
-    any_failed = False
-    for code in warehouse_codes:
-        try:
-            apply_func(master_conn, code, snapshot)
+    if pending is not None:
+        if pending["recipe_version_id"] != version_id:
+            raise ValueError("该配方有未完成的发布，请先继续原发布")
+        if set(json.loads(pending["target_warehouse_codes_json"])) != set(codes):
+            raise ValueError("继续发布时必须沿用原目标门店")
+        event_id = pending["id"]
+    else:
+        event_id = master_conn.execute(
+            """INSERT INTO recipe_publish_events
+               (recipe_version_id, summary, status, started_by, started_at,
+                target_warehouse_codes_json)
+               VALUES (?, ?, 'pending', ?, ?, ?)""",
+            (version_id, summary, user_id, now_str(), json.dumps(codes, ensure_ascii=False)),
+        ).lastrowid
+        for code in codes:
             master_conn.execute(
-                """INSERT INTO recipe_publish_event_warehouses
-                   (publish_event_id, warehouse_code, status, applied_at)
-                   VALUES (?, ?, 'success', ?)""",
-                (event_id, code, now_str()),
+                "INSERT INTO recipe_publish_event_warehouses "
+                "(publish_event_id, warehouse_code, status) VALUES (?, ?, 'pending')",
+                (event_id, code),
             )
-            per_warehouse.append({"warehouse_code": code, "status": "success",
-                                  "error_message": None})
-        except Exception as exc:  # noqa: BLE001 — caller wants per-row status
-            master_conn.execute(
-                """INSERT INTO recipe_publish_event_warehouses
-                   (publish_event_id, warehouse_code, status, error_message, applied_at)
-                   VALUES (?, ?, 'failed', ?, ?)""",
-                (event_id, code, str(exc), now_str()),
-            )
-            per_warehouse.append({"warehouse_code": code, "status": "failed",
-                                  "error_message": str(exc)})
-            any_failed = True
-
-    overall = "complete" if not any_failed else "partial"
-    if not per_warehouse:
-        overall = "failed"
-
+        # Persist the original scope before touching any independently committed store DB.
+        master_conn.commit()
+        _begin_write(master_conn)
+        if get_publish_event(master_conn, event_id)["status"] != "pending":
+            raise ValueError("原发布已完成")
+    result = _apply_event(master_conn, event_id, version, codes, apply_func)
     master_conn.execute(
-        "UPDATE recipe_publish_events SET status=?, completed_at=? WHERE id=?",
-        (overall, now_str(), event_id),
+        "UPDATE recipe_versions SET status='superseded' WHERE source_warehouse_code=? "
+        "AND recipe_type=? AND recipe_id=? AND status='published'", _version_scope(version),
     )
-    # Mark version as published (no longer draft).
     master_conn.execute(
         "UPDATE recipe_versions SET status='published', published_at=? WHERE id=?",
         (now_str(), version_id),
     )
-    # Mark prior published versions of the same recipe as superseded.
-    master_conn.execute(
-        """UPDATE recipe_versions SET status='superseded'
-           WHERE recipe_type=? AND recipe_id=? AND status='published' AND id != ?""",
-        (version["recipe_type"], version["recipe_id"], version_id),
-    )
+    return result
 
-    return {
-        "event_id": event_id,
-        "version_id": version_id,
-        "per_warehouse": per_warehouse,
-        "status": overall,
-    }
+
+def _apply_event(conn, event_id, version, codes, apply_func) -> dict:
+    snapshot = _publication_snapshot(version)
+    for code in codes:
+        try:
+            apply_func(conn, code, snapshot)
+            status, error = "success", None
+        except Exception as exc:  # noqa: BLE001 — isolate a target failure
+            status, error = "failed", str(exc)
+        conn.execute(
+            "UPDATE recipe_publish_event_warehouses SET status=?, error_message=?, applied_at=? "
+            "WHERE publish_event_id=? AND warehouse_code=?",
+            (status, error, now_str(), event_id, code),
+        )
+    return _event_result(conn, event_id, version["id"])
+
+
+def _event_result(conn, event_id, version_id, *, revoking=False) -> dict:
+    rows = get_event_warehouses(conn, event_id)
+    successes = sum(row["status"] == "success" for row in rows)
+    if revoking:
+        overall = "revoke_partial" if successes else "revoked"
+    else:
+        overall = "complete" if successes == len(rows) else "partial" if successes else "failed"
+    conn.execute(
+        "UPDATE recipe_publish_events SET status=?, completed_at=? WHERE id=?",
+        (overall, now_str(), event_id),
+    )
+    return {"event_id": event_id, "version_id": version_id,
+            "per_warehouse": rows, "status": overall}
+
+
+def get_publish_event(conn, event_id):
+    conn.row_factory = sqlite3.Row
+    return conn.execute(
+        "SELECT * FROM recipe_publish_events WHERE id=?", (event_id,),
+    ).fetchone()
+
+
+def retry_failed_publish(conn, event_id: int, apply_func) -> dict:
+    _begin_write(conn)
+    event = get_publish_event(conn, event_id)
+    if event is None or event["status"] not in ("partial", "failed"):
+        raise ValueError("该事件没有待重试的发布失败门店")
+    version = get_version(conn, event["recipe_version_id"])
+    if version["status"] != "published":
+        raise ValueError("该版本已被取代，不能重试")
+    codes = [row["warehouse_code"] for row in get_event_warehouses(conn, event_id)
+             if row["status"] == "failed"]
+    return _apply_event(conn, event_id, version, codes, apply_func)
+
+
+def revoke_publish(conn, event_id: int, revoke_func) -> dict:
+    """Revert only stores that still have this event's version applied."""
+    _begin_write(conn)
+    event = get_publish_event(conn, event_id)
+    if event is None or event["status"] not in ("complete", "partial", "revoke_partial"):
+        raise ValueError("该事件没有可撤回的发布")
+    version = get_version(conn, event["recipe_version_id"])
+    for row in get_event_warehouses(conn, event_id):
+        if row["status"] != "success":
+            continue
+        try:
+            revoke_func(conn, row["warehouse_code"], _publication_snapshot(version))
+            status, error = "revoked", None
+        except Exception as exc:  # noqa: BLE001 — isolate a target failure
+            status, error = "success", str(exc)
+        conn.execute(
+            "UPDATE recipe_publish_event_warehouses SET status=?, error_message=?, applied_at=? "
+            "WHERE id=?", (status, error, now_str(), row["id"]),
+        )
+    return _event_result(conn, event_id, version["id"], revoking=True)
 
 
 def list_publish_events_for_recipe(
-    master_conn, recipe_type: str, recipe_id: int
+    master_conn, recipe_type: str, recipe_id: int, source: str | None = None,
 ) -> list[dict]:
-    """All publish events that touched this recipe, newest first."""
     master_conn.row_factory = sqlite3.Row
     rows = master_conn.execute(
-        """SELECT pe.* FROM recipe_publish_events pe
-           JOIN recipe_versions v ON v.id = pe.recipe_version_id
-           WHERE v.recipe_type = ? AND v.recipe_id = ?
-           ORDER BY pe.started_at DESC""",
-        (recipe_type, recipe_id),
+        "SELECT e.*, v.version FROM recipe_publish_events e "
+        "JOIN recipe_versions v ON v.id=e.recipe_version_id "
+        "WHERE v.recipe_type=? AND v.recipe_id=? "
+        "AND (? IS NULL OR v.source_warehouse_code=?) ORDER BY e.id DESC",
+        (recipe_type, recipe_id, source, source),
     ).fetchall()
-    return [dict(r) for r in rows]
+    return [dict(row) for row in rows]
+
+
+def store_recipe_state(conn, source: str, recipe_type: str, recipe_id: int,
+                       *, receipt_id: int | None = None) -> dict | None:
+    row = conn.execute(
+        """SELECT id, detail FROM audit_log
+           WHERE action='recipe_cost.store_apply' AND target_type=? AND target_id=?
+             AND json_extract(detail, '$.source')=? AND (? IS NULL OR id=?)
+           ORDER BY id DESC LIMIT 1""",
+        (recipe_type, recipe_id, source, receipt_id, receipt_id),
+    ).fetchone()
+    return {**json.loads(row[1]), "receipt_id": row[0]} if row else None
+
+
+def store_recipe_digest(conn, recipe_type: str, recipe_id: int) -> str | None:
+    """Summarize the actual store recipe and its BOM, excluding local item prices."""
+    table = "ic_recipes" if recipe_type == "ic_recipe" else "recipes"
+    head = conn.execute(
+        f"SELECT name, note, output_unit, output_qty, sale_price FROM {table} WHERE id=?",
+        (recipe_id,),
+    ).fetchone()
+    if head is None:
+        return None
+    columns = "item_id, qty_per_unit" if recipe_type == "ic_recipe" else (
+        "source_type, item_id, ic_recipe_id, qty_per_unit"
+    )
+    lines = conn.execute(
+        f"SELECT {columns} FROM {recipe_type}_items WHERE {recipe_type}_id=? ORDER BY id",
+        (recipe_id,),
+    )
+    return hashlib.sha256(json.dumps([tuple(head), [tuple(row) for row in lines]]).encode()).hexdigest()
+
+
+
+def read_store_recipe(master_conn, code: str, source: str,
+                      recipe_type: str, recipe_id: int) -> dict:
+    """Read the store's transaction receipt and actual recipe row."""
+    validate_publish_targets(master_conn, [code])
+    path = Path(_resolve_warehouse_db_path(master_conn, code))
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as conn:
+        conn.execute("BEGIN")
+        state = store_recipe_state(conn, source, recipe_type, recipe_id)
+        if state is None:
+            return {"warehouse_code": code, "status": "untracked"}
+        if state["version_id"] is None:
+            return {"warehouse_code": code, "status": "withdrawn"}
+        table = "ic_recipes" if recipe_type == "ic_recipe" else "recipes"
+        head = conn.execute(
+            f"SELECT id, name FROM {table} WHERE id=?", (state["target_recipe_id"],),
+        ).fetchone()
+        if head is None:
+            return {"warehouse_code": code, "status": "missing_recipe"}
+        if state["digest"] != store_recipe_digest(conn, recipe_type, state["target_recipe_id"]):
+            return {"warehouse_code": code, "status": "changed_locally",
+                    "recipe_id": head[0], "name": head[1]}
+        return {
+            "warehouse_code": code, "status": "applied", "version_id": state["version_id"],
+            "version": state["version"], "recipe_id": head[0], "name": head[1],
+        }
 
 
 def get_event_warehouses(master_conn, event_id: int) -> list[dict]:

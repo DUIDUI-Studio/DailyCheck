@@ -303,6 +303,11 @@ ROUTE_MATRIX: dict[str, str] = {
     "recipe_cost.recipe_bom_export_csv": perm("report.cost.view"),
     "recipe_cost.ic_recipe_publish": PLATFORM,
     "recipe_cost.recipe_publish": PLATFORM,
+    "recipe_cost.recipe_capture_draft": PLATFORM,
+    "recipe_cost.recipe_approve": PLATFORM,
+    "recipe_cost.recipe_publish_preview": PLATFORM,
+    "recipe_cost.recipe_store_versions": PLATFORM,
+    "recipe_cost.recipe_publish_event_action": PLATFORM,
     "recipe_cost.recipe_versions_history": LOGIN,
     # F1 全品牌成本总览（2026-10-16）：读挂 report.cost.view（与 CSV 导出同口径）
     "recipe_cost.overview": perm("report.cost.view"),

@@ -6,6 +6,8 @@ import sqlite3
 from datetime import datetime
 from pathlib import Path
 
+from tests.rd_recipe_helpers import approve_recipe
+
 
 def _bootstrap_two_warehouses(tmp_path: Path):
     """Build a master.db + rd_001.db (source) + wh_001.db (target).
@@ -154,6 +156,8 @@ def test_publish_then_new_draft_increments_version(tmp_path):
     import sqlite3
 
     from blueprints.publish_recipe_pure import (
+        approve_version,
+        draft_token,
         list_versions,
         publish_version,
         snapshot_recipe,
@@ -162,6 +166,8 @@ def test_publish_then_new_draft_increments_version(tmp_path):
     master, rd_db, wh_db, milk, sugar, ic = _bootstrap_two_warehouses(tmp_path)
     rd = sqlite3.connect(rd_db)
     rd.row_factory = sqlite3.Row
+    rd.execute("UPDATE items SET canonical_id=id")
+    rd.commit()
     snap = snapshot_recipe(rd, "ic_recipe", ic)
     rd.close()
 
@@ -211,6 +217,7 @@ def test_publish_then_new_draft_increments_version(tmp_path):
         tc.commit()
         tc.close()
 
+    approve_version(m, v1, expected_token=draft_token(snap), snapshot=snap, user_id=1)
     result = publish_version(m, v1, ["wh_001"], user_id=1, summary="首发", apply_func=apply)
     assert result["status"] == "complete"
     assert result["per_warehouse"][0]["status"] == "success"
@@ -229,6 +236,7 @@ def test_publish_then_new_draft_increments_version(tmp_path):
     assert versions[1]["status"] == "published"
 
     # Publishing v2 flips v1 → superseded.
+    approve_version(m, v2, expected_token=draft_token(snap2), snapshot=snap2, user_id=1)
     publish_version(m, v2, ["wh_001"], user_id=1, summary="v2", apply_func=apply)
     versions = list_versions(m, "ic_recipe", ic)
     assert versions[0]["status"] == "published"
@@ -236,10 +244,12 @@ def test_publish_then_new_draft_increments_version(tmp_path):
     m.close()
 
 
-def test_publish_to_invalid_warehouse_returns_partial(tmp_path):
+def test_publish_to_registered_warehouse_can_fail(tmp_path):
     import sqlite3
 
     from blueprints.publish_recipe_pure import (
+        approve_version,
+        draft_token,
         publish_version,
         snapshot_recipe,
         upsert_draft_version,
@@ -247,6 +257,7 @@ def test_publish_to_invalid_warehouse_returns_partial(tmp_path):
     master, rd_db, wh_db, milk, sugar, ic = _bootstrap_two_warehouses(tmp_path)
     rd = sqlite3.connect(rd_db)
     rd.row_factory = sqlite3.Row
+    rd.execute("UPDATE items SET canonical_id=id")
     snap = snapshot_recipe(rd, "ic_recipe", ic)
     rd.close()
     m = sqlite3.connect(master)
@@ -255,7 +266,8 @@ def test_publish_to_invalid_warehouse_returns_partial(tmp_path):
     def bad_apply(master_conn, code, snap):
         raise RuntimeError(f"simulated failure for {code}")
 
-    result = publish_version(m, v, ["nonexistent"], user_id=1, summary=None,
+    approve_version(m, v, expected_token=draft_token(snap), snapshot=snap, user_id=1)
+    result = publish_version(m, v, ["wh_001"], user_id=1, summary=None,
                               apply_func=bad_apply)
     assert result["status"] in ("partial", "failed")
     assert result["per_warehouse"][0]["status"] == "failed"
@@ -620,12 +632,14 @@ def test_publish_rejects_unmanaged_bom(tmp_path, monkeypatch):
         s["user_id"] = 1
         s["warehouse_id"] = 1   # rd_001
 
+    version_id = approve_recipe(client, "ic_recipe", ic, capture=True)
     resp = client.post(
         f"/recipe-cost/ic-recipes/{ic}/publish",
-        data={"warehouse_codes": ["wh_001"]},
+        data={"version_id": version_id, "warehouse_codes": ["wh_001"]},
         follow_redirects=False,
     )
-    assert resp.status_code == 302
+    assert resp.status_code == 409
+    assert "主数据" in resp.get_json()["error"]
 
     # 未纳管 → 一条发布事件都不该产生
     check = sqlite3.connect(master)

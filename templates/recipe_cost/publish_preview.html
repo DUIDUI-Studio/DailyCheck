@@ -1,0 +1,34 @@
+{% extends "recipe_cost/base_recipe.html" %}
+{% block title %}预览发布 · {{ name }}{% endblock %}
+{% block recipe_content %}
+{% set endpoint = 'recipe_cost.ic_recipe_publish' if recipe_type == 'ic_recipe' else 'recipe_cost.recipe_publish' %}
+{% set args = {'ic_recipe_id': recipe_id} if recipe_type == 'ic_recipe' else {'recipe_id': recipe_id} %}
+<div class="list-head">
+  <h2>发布预览 · {{ name }} V{{ version.version }}</h2>
+  <a class="btn" href="{{ url_for('recipe_cost.recipe_versions_history', recipe_type=recipe_type, recipe_id=recipe_id) }}">← 返回版本历史</a>
+</div>
+<table>
+  <tr><th>目标门店</th><th>当前应用</th><th>本次变更</th></tr>
+  {% for target in targets %}
+  <tr>
+    <td>{{ target.warehouse_code }}</td>
+    <td>
+      {% if target.status == 'applied' %}V{{ target.version }} · {{ target.name }}
+      {% else %}{{ {'untracked': '无可核对版本', 'withdrawn': '已撤回', 'unavailable': '门店库不可用', 'missing_recipe': '应用记录对应配方缺失', 'changed_locally': '门店配方已变更'}.get(target.status, target.status) }}{% endif %}
+    </td>
+    <td>{{ target.previous_name or '—' }} → {{ name }} · {{ target.previous_line_count if target.previous_line_count is not none else '—' }} → {{ line_count }} 行
+      {% if target.bom_changed is not none %} · {{ 'BOM 有变化' if target.bom_changed else 'BOM 无变化' }}{% endif %}
+    </td>
+  </tr>
+  {% endfor %}
+</table>
+<form method="post" action="{{ url_for(endpoint, **args) }}">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <input type="hidden" name="version_id" value="{{ version.id }}">
+  {% for target in targets %}
+  <input type="hidden" name="warehouse_codes" value="{{ target.warehouse_code }}">
+  {% endfor %}
+  <label>发布说明 <input name="summary"></label>
+  <button class="btn btn-primary" type="submit">确认发布</button>
+</form>
+{% endblock %}

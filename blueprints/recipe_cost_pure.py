@@ -5,12 +5,12 @@
 from __future__ import annotations
 
 import sqlite3
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 
 
 def _safe_decimal(value) -> Decimal:
     """None / 数字 / 字符串 → Decimal(2dp)。None 视作 0。"""
-    if value is None:
+    if value is None or value == "":
         return Decimal("0.00")
     return Decimal(str(value)).quantize(Decimal("0.01"))
 
@@ -268,7 +268,7 @@ OVERVIEW_SORTABLE = {
 }
 
 
-def overview_rows(conn, kind_filter: str = "all") -> list[dict]:
+def overview_rows(conn, kind_filter: str = "all", *, calculate=None) -> list[dict]:
     """全品牌产品成本总览：ic_recipes + recipes 统一行结构。
 
     每行：kind('ic_recipe'|'recipe') / id / name / output_qty /
@@ -283,8 +283,8 @@ def overview_rows(conn, kind_filter: str = "all") -> list[dict]:
     out: list[dict] = []
 
     def _row(kind: str, rid: int, name: str, output_qty, sale_price, c: dict) -> dict:
-        cp = float(c["cost_purchase"])
-        cs = float(c["cost_selling"])
+        cp = float(c["cost_purchase"]) if c["cost_purchase"] is not None else None
+        cs = float(c["cost_selling"]) if c["cost_selling"] is not None else None
         sp = float(sale_price or 0)
         return {
             "kind": kind,
@@ -294,17 +294,21 @@ def overview_rows(conn, kind_filter: str = "all") -> list[dict]:
             "cost_purchase": cp,
             "cost_selling": cs,
             "sale_price": sp,
-            "margin_purchase": _margin(sp, cp),
-            "margin_supply": _margin_selling(cs, cp),
-            "profit": round(cs - cp, 2),
+            "margin_purchase": _margin(sp, cp) if cp is not None else None,
+            "margin_supply": _margin_selling(cs, cp) if cs is not None and cp is not None else None,
+            "profit": round(cs - cp, 2) if cs is not None and cp is not None else None,
             "priced": sp > 0,
+            **{key: value for key, value in c.items()
+               if key.startswith(("known_subtotal_", "unit_cost_per_kg_"))
+               or key in ("missing", "frozen_at", "usable_yield_g")},
         }
 
     if kind_filter in ("all", "ic_recipe"):
         for r in conn.execute(
             "SELECT id, name, output_qty, sale_price FROM ic_recipes ORDER BY id"
         ).fetchall():
-            c = ic_recipe_cost(conn, int(r["id"]))
+            c = (calculate(conn, "ic_recipe", r["id"]) if calculate
+                 else ic_recipe_cost(conn, int(r["id"])))
             if c is not None:
                 out.append(_row("ic_recipe", int(r["id"]), r["name"],
                                 r["output_qty"], r["sale_price"], c))
@@ -313,7 +317,8 @@ def overview_rows(conn, kind_filter: str = "all") -> list[dict]:
         for r in conn.execute(
             "SELECT id, name, output_qty, sale_price FROM recipes ORDER BY id"
         ).fetchall():
-            c = recipe_cost(conn, int(r["id"]))
+            c = (calculate(conn, "recipe", r["id"]) if calculate
+                 else recipe_cost(conn, int(r["id"])))
             if c is not None:
                 out.append(_row("recipe", int(r["id"]), r["name"],
                                 r["output_qty"], r["sale_price"], c))
@@ -335,3 +340,117 @@ def sort_overview_rows(rows: list[dict], sort: str, desc: bool = True) -> list[d
 
     present.sort(key=_k, reverse=desc)
     return present + missing
+
+
+def _number(value) -> Decimal | None:
+    if value is None or value == "":
+        return None
+    try:
+        number = Decimal(str(value))
+    except InvalidOperation:
+        return None
+    return number if number.is_finite() else None
+
+
+def traced_recipe_cost(snapshot: dict) -> dict:
+    """Recompute dual costs from live or frozen BOM inputs, in grams."""
+    head = snapshot["head"]
+    yield_g = _number(head.get("usable_yield_g"))
+    if yield_g is None:
+        yield_g = _number(head.get("output_qty"))
+        if head.get("output_unit") == "kg" and yield_g is not None:
+            yield_g *= 1000
+        elif head.get("output_unit") not in ("g", "克"):
+            yield_g = None
+
+    missing = set()
+    if yield_g is None:
+        missing.add("missing_yield")
+    elif yield_g <= 0:
+        missing.add("zero_yield")
+    if not snapshot["lines"]:
+        missing.add("empty_bom")
+
+    known = {"purchase": Decimal(0), "supply": Decimal(0)}
+    incomplete = set(known) if not snapshot["lines"] else set()
+    lines = []
+    price_fields = {"purchase": "unit_cost", "supply": "selling_price"}
+    for line in snapshot["lines"]:
+        issues = set()
+        qty = _number(line["qty_per_unit"])
+        partial = dict.fromkeys(known, Decimal(0))
+        unknown = set()
+        if line.get("source_type") == "ic_recipe":
+            referenced = snapshot["referenced_ic_snapshots"].get(str(line["ic_recipe_id"]))
+            if referenced is None:
+                issues.add("missing_reference")
+                unknown.update(known)
+            else:
+                sub = traced_recipe_cost(referenced)
+                issues.update(sub["missing"])
+                sub_yield = sub["usable_yield_g"]
+                if sub_yield is None or sub_yield <= 0 or qty is None:
+                    unknown.update(known)
+                else:
+                    for side in known:
+                        partial[side] = sub[f"known_subtotal_{side}"] * qty / sub_yield
+                        if sub[f"batch_cost_{side}"] is None:
+                            unknown.add(side)
+        else:
+            conversion = _number(line.get("gram_per_unit"))
+            if conversion is None or conversion <= 0:
+                issues.add("missing_conversion")
+                unknown.update(known)
+            if line.get("sku") is None:
+                issues.add("missing_item")
+                unknown.update(known)
+            for side, field in price_fields.items():
+                price = _number(line.get(field))
+                if price is None:
+                    issues.add(f"missing_{side}_price")
+                    unknown.add(side)
+                if side not in unknown and qty is not None:
+                    partial[side] = qty * price / conversion
+        if qty is None or qty <= 0:
+            issues.add("invalid_quantity")
+            unknown.update(known)
+            partial = dict.fromkeys(known, Decimal(0))
+
+        missing.update(issues)
+        incomplete.update(unknown)
+        for side in known:
+            known[side] += partial[side]
+        lines.append({
+            **line,
+            "missing": sorted(issues),
+            **{f"known_subtotal_{side}": value for side, value in partial.items()},
+        })
+
+    result = {
+        "usable_yield_g": yield_g,
+        "missing": sorted(missing),
+        "lines": lines,
+        "price_fields": price_fields,
+        "frozen_at": snapshot.get("cost_freeze", {}).get("at"),
+    }
+    for side, subtotal in known.items():
+        batch_cost = None if side in incomplete else subtotal
+        result[f"known_subtotal_{side}"] = subtotal
+        result[f"batch_cost_{side}"] = batch_cost
+        result[f"unit_cost_per_kg_{side}"] = (
+            batch_cost * 1000 / yield_g
+            if yield_g is not None and yield_g > 0 and batch_cost is not None
+            else None
+        )
+
+    cp, cs = result["batch_cost_purchase"], result["batch_cost_supply"]
+    sale_price = float(head.get("sale_price") or 0)
+    return {
+        **result,
+        "sale_price": sale_price,
+        "cost_purchase": cp,
+        "cost_selling": cs,
+        "margin_purchase": _margin(sale_price, cp) if cp is not None else None,
+        "margin_selling": _margin_selling(cs, cp) if cp is not None and cs is not None else None,
+        "profit": round(_profit(cs, cp), 2) if cp is not None and cs is not None else None,
+    }

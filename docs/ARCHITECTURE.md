@@ -2402,6 +2402,11 @@ flowchart TB
 
 **约定**：`xxx.py`（蓝图，含 Flask 视图）和 `xxx_pure.py`（纯函数/类，便于测试和复用）成对出现。改业务规则时**优先改 pure**，再让蓝图调它。
 
+**研发中心配方**：配方列表与版本历史允许研发仓登录成员查看结构，金额走
+`report.cost.view`。平台管理员在研发仓保存草稿、批准、预览并发布，批准和发布通过
+两个 Web 动作完成。已批准版本含批准时的 BOM、采购价、供货价、换算与可用出成。
+总览、总览 CSV 和成本 API 从同一结构复算，成本 API 可指向指定冻结版本。
+
 Issue #107 的 DC 调货接收沿用现有蓝图与模板：`dc_transfer` 提供本仓发送/收货列表，
 `store_ordering` 按单据目标仓决定收货视角及收货动作；不新增库存写入口。
 普通门店订货沿用原 storefront/admin 守卫；严格目标仓检查只作用于调货，不收紧平台管理员既有代收能力。
@@ -2492,6 +2497,12 @@ flowchart LR
   单行收货和调货的整批收货快捷入口共用既有幂等协议，来源解析仍按冻结的订单行。
 - `outbound.py` 复用 `store_ordering_pure` 的发货动作常量，并在 DC 视角只读
   `master.db.store_orders` 给订单发货流水补订单链接。
+- `recipe_cost` 用 `recipe_cost_pure.traced_recipe_cost` 计算双价及已知小计，
+  用 `publish_recipe_pure` 维护研发仓来源、版本和目标范围。保存使用来源库写锁与
+  内容令牌防陈旧覆盖。批准以同一锁复核草稿结构，并在 master 固化取价。
+  发布先在 master 固化目标，门店再在同一事务更新配方、BOM 及门店审计凭据。
+  回读核对门店本地配方及 BOM 摘要，失败重试和撤回复用同一事件及门店范围。
+  既有门店品项字段继续使用 `keep` 语义；同名未登记配方保留为冲突。
 - `wecom_notify_pure` 是**唯一对外通道**：只读 `config` + 标准库 `urllib`，不碰 DB、不碰 Flask 上下文；蓝图把订单字典传进去，它负责渲染 + POST。任何新事件接入都走 `WEBHOOK_EVENT_MAP`（§3.9），不要在蓝图里自己拼 HTTP 请求。
 
 ---
@@ -3845,6 +3856,11 @@ flowchart LR
 
 ## 12. 测试架构
 
+研发中心 P0 用独立临时 SQLite 执行 `python -m scripts.rd_center_carl_replay`，
+由 Flask 测试客户端回放双价与冻结、两级读权限、陈旧写入、三门店部分失败、重试与撤回。
+并发批准和发布中断恢复由 `tests/test_rd_center_remediation_pure.py` 覆盖。
+
+
 `test_external_warehouse_paths.py` 以真实 SQLite 验证相对注册的替换候选、预览及
 持久方案快照均取配置价 7（代码根诱饵价 99 保持不变）。独立子进程覆盖默认
 `code/db`、嵌套 `code/db/custom-data`、不同名子目录与外部根的 create/clone/
@@ -4431,7 +4447,7 @@ with app.test_client() as c, c.session_transaction() as s:
 | PWA push / background sync 缺失 | 中 | pre-existing | 商业化差异化卖点 |
 | 企微推送无重发队列 / 无失败告警 | 低 | 已知限制（2026-10-16 登记，§3.9） | 对外通道失败只留 WARNING（`wecom_notify_dropped` + errcode），不阻塞下单、不回滚、不补发；机器人被移出群 / key 轮换后需人工更新 `/etc/dailycheck/app.env` 才恢复。通知 SLA 属商业化项，另立项 |
 | Orca 模型 fallback 依赖 Coordinator 调用路由工具 | 中 | 已登记（2026-10-26，§3.15） | 直接调用 `worker-start` 会绕过项目 fallback；Coordinator 必须在失败结算后显式运行 `classify`，且 `fallback_allowed=true` 才用 `next` 生成的同 Task 重试命令 |
-| 出品配方的多态行 `bom_item_id[]` / `bom_ic_recipe_id[]` 与 `bom_row_id[]` **不按位对齐** | **高** | pre-existing（Issue #47 复核时发现，**本次未修**，已另立 issue） | 模板每行只渲染「当前类型」的那一个 select（`bom_item_id` 或 `bom_ic_recipe_id`），浏览器提交时两个数组各自按类型计数、与 `bom_row_id[]` 长度不等；后端按 `item_ids[i]` / `ic_ids[i]` 取值 → **混合来源**的出品配方保存时，部分行的原料/用量被静默跳过，甚至写错行（行序为 [ic_recipe, item, item] 时，第 2 行可能被写成第 3 行的原料）。与 §13.13 同属「平行数组按位配对」家族，但根因在**模板渲染 ≠ 表单契约**，与 Issue #47 的两条缺陷不同源 → 按 workflow.md D2 另立 issue，不在本 PR 修。**修法**：每行同时渲染另一类型的 hidden 占位（`value=""`），或后端改为按行解析。存量风险：混合来源的出品配方保存后行数/用量可能与预期不符，**改配方前先核对行数** |
+| 出品配方多态行的表单索引 | **已修复** | 保存按行类型消耗浏览器提交的字段，并兼容对齐数组。草稿保存和逐行删除统一以存活 BOM 行重算出品量。旧资料需复核原料完整性。 |
 | `sw.js` 导航分支的离线回落缓存不过鉴权 | 中 | pre-existing | `caches.match(req)` 会把安装时用会话凭据抓的 SSR HTML 按 URL 命中返回（缓存在同 profile 的离线/共享设备场景可读到他人页面）。与 §11「SW 缓存边界」的收窄范围无关（那条只覆盖非导航 GET），待另开 issue |
 | DC 发货入口与路由权限不一致（管理员无绑定→无入口） | 中 | **已修复（2026-11-02）** | `can_ship` 原为显式角色判断（`role in staff/manager/admin`），不含 `is_admin`；而 `@require_role("staff")` 对平台管理员直通 → 蓝天大厦 `wh_005` 无任何 `warehouse_users` 绑定时，管理员从该仓视角看不到发货表单。已改为 `is_admin or role in (...)`（§10.3.4），并给 `admin` 补 wh_005 绑定。**同类待查**：模板里其他按 `g.role` 控制动作按钮的位置（如门店侧 `can_deliver`）尚未逐个对齐 |
 

@@ -50,7 +50,7 @@
   </thead>
   <tbody>
     {% for r in rows %}
-    <tr class="{% if r['profit'] < 0 %}ov-row-neg{% elif not r['priced'] %}ov-row-unpriced{% endif %}">
+    <tr class="{% if r['profit'] is not none and r['profit'] < 0 %}ov-row-neg{% elif not r['priced'] %}ov-row-unpriced{% endif %}">
       <td><span class="ov-kind ov-kind--{{ r['kind'] }}">{{ '基料' if r['kind']=='ic_recipe' else '出品' }}</span></td>
       <td>
         {% if r['kind'] == 'ic_recipe' %}
@@ -58,16 +58,29 @@
         {% else %}
         <a href="{{ url_for('recipe_cost.recipe_edit', recipe_id=r['id']) }}">{{ r['name'] }}</a>
         {% endif %}
+        {% if r['missing'] %}<div class="muted">{{ r['missing'] | join(', ') }}</div>{% endif %}
+        {% if r['frozen_at'] %}<small>取价冻结 {{ r['frozen_at'] }}</small>{% endif %}
       </td>
-      <td class="num">{{ r['output_qty'] | fmt_qty }}</td>
-      <td class="num">¥{{ r['cost_purchase'] | fmt_money }}</td>
-      <td class="num">¥{{ r['cost_selling'] | fmt_money }}</td>
+      <td class="num">
+        {{ r['output_qty'] | fmt_qty }}
+        {% if r['usable_yield_g'] is not none %}<small>可用 {{ r['usable_yield_g'] | fmt_qty }} g</small>{% endif %}
+      </td>
+      <td class="num">
+        {% if r['cost_purchase'] is not none %}¥{{ r['cost_purchase'] | fmt_money }}
+        {% else %}— <small>已知 ¥{{ r['known_subtotal_purchase'] | fmt_money }}</small>{% endif %}
+        {% if r['unit_cost_per_kg_purchase'] is not none %}<small>¥{{ r['unit_cost_per_kg_purchase'] | fmt_money }}/kg</small>{% endif %}
+      </td>
+      <td class="num">
+        {% if r['cost_selling'] is not none %}¥{{ r['cost_selling'] | fmt_money }}
+        {% else %}— <small>已知 ¥{{ r['known_subtotal_supply'] | fmt_money }}</small>{% endif %}
+        {% if r['unit_cost_per_kg_supply'] is not none %}<small>¥{{ r['unit_cost_per_kg_supply'] | fmt_money }}/kg</small>{% endif %}
+      </td>
       <td class="num">{% if r['priced'] %}¥{{ r['sale_price'] | fmt_money }}{% else %}<span class="ov-tag-unpriced">未定价</span>{% endif %}</td>
       <td class="num {% if r['margin_purchase'] is not none and r['margin_purchase'] < 0 %}is-neg{% endif %}">
         {{ ('%.1f%%' | format(r['margin_purchase'] * 100)) if r['margin_purchase'] is not none else '—' }}</td>
       <td class="num {% if r['margin_supply'] is not none and r['margin_supply'] < 0 %}is-neg{% endif %}">
         {{ ('%.1f%%' | format(r['margin_supply'] * 100)) if r['margin_supply'] is not none else '—' }}</td>
-      <td class="num {% if r['profit'] < 0 %}is-neg{% endif %}">¥{{ r['profit'] | fmt_money }}</td>
+      <td class="num {% if r['profit'] is not none and r['profit'] < 0 %}is-neg{% endif %}">{% if r['profit'] is not none %}¥{{ r['profit'] | fmt_money }}{% else %}—{% endif %}</td>
     </tr>
     {% else %}
     <tr><td colspan="9" class="muted">暂无配方数据。可先新建冰激凌配方，或用「门店配方导入」把门店存量配方同步进来。</td></tr>

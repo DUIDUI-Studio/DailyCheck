@@ -3,7 +3,7 @@
 <div class="list-head">
   <h2>出品配方</h2>
   <a class="btn" href="{{ url_for('recipe_cost.ic_recipes_list') }}">← 冰激凌配方</a>
-  <a class="btn" href="{{ url_for('recipe_cost.recipes_export_csv') }}">📥 导出 CSV</a>
+  {% if view_cost %}<a class="btn" href="{{ url_for('recipe_cost.recipes_export_csv') }}">📥 导出 CSV</a>{% endif %}
   {% if g.user['is_admin'] %}
   <a class="btn btn-primary" href="{{ url_for('recipe_cost.recipe_new') }}">+ 新建出品配方</a>
   {% endif %}
@@ -18,11 +18,14 @@
           <h3>{{ r['name'] }}</h3>
           <p class="muted">{{ r['output_qty'] | fmt_qty }} {{ r['output_unit'] }} / 份 · {{ r['item_count'] }} 项原料</p>
         </div>
+        {% if view_cost %}
         <div class="recipe-card__price">
           <span class="rc-price-label">售价</span>
           <span class="rc-price-val">¥{{ r['sale_price'] | fmt_money }}</span>
         </div>
+        {% endif %}
       </div>
+      <a class="btn-sm" href="{{ url_for('recipe_cost.recipe_versions_history', recipe_type='recipe', recipe_id=r['id']) }}">版本历史</a>
       {% if g.user['is_admin'] %}
       <div class="recipe-card__actions">
         <a class="btn-sm" href="{{ url_for('recipe_cost.recipe_edit', recipe_id=r['id']) }}">编辑</a>
@@ -40,15 +43,19 @@
           <div class="rc-bom-row rc-bom-head">
             <span>原料</span>
             <span class="rc-num">用量</span>
+            {% if view_cost %}
             <span class="rc-num">采购</span>
             <span class="rc-num">销售</span>
+            {% endif %}
           </div>
           {% for line in r['lines'] %}
           <div class="rc-bom-row">
             <span class="rc-bom-name">{{ line['name'] }}</span>
             <span class="rc-num">{{ line['qty'] | fmt_qty }} {{ line['unit'] }}</span>
+            {% if view_cost %}
             <span class="rc-num">¥{{ line['cost_purchase'] | fmt_money }}</span>
             <span class="rc-num">¥{{ line['cost_selling'] | fmt_money }}</span>
+            {% endif %}
           </div>
           {% else %}
           <div class="rc-bom-row rc-bom-empty"><span class="muted">（暂无原料）</span></div>
@@ -56,6 +63,7 @@
         </div>
       </div>
 
+      {% if view_cost %}
       <div class="recipe-card__summary">
         <div class="rc-sum">
           <span class="rc-sum-label">采购成本</span>
@@ -96,6 +104,7 @@
           </div>
         </div>
       </div>
+      {% endif %}
     </div>
     {% endfor %}
   </div>
