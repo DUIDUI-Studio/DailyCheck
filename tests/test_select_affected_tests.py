@@ -158,3 +158,11 @@ def test_bot_and_test_file_changes(tmp_path):
     selection = sat.select(repo, base, head)
     assert selection["suite_mode"] == "affected"
     assert "tests/bot/test_agent.py" in selection["selected_paths"]
+
+
+def test_github_readiness_maps_to_native_contract_tests():
+    repo = Path(__file__).resolve().parents[1]
+    mapped, reason = sat.map_path(repo, "scripts/prod_agent/github_readiness.py")
+    assert mapped is not None
+    assert "tests/test_native_queue_contract.py" in mapped
+    assert reason and reason.startswith("script:")

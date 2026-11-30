@@ -1734,12 +1734,14 @@ report/MCP/preview helpers、`select_affected_tests.py` 及未修改的 hosting 
 `base_sha`（及可选 `head_sha`）的 `workflow_dispatch` 不再无条件全量 pytest。选择器对可信
 `base...head` 三点 diff 做显式映射：`docs_only`（含空可信 diff）不跑 pytest并写
 `suite_mode=docs_only` 零选中证据；`affected` 仅跑映射到的路径；共享配置/夹具/依赖/CI 闭包等
-命中规则时 `explicit_full` 显式选 `tests/`（含 MCP）。无可信比较范围或不可映射路径硬失败，
-禁止静默全绿或偷偷退回全量。attestation obligations 携带 `suite_mode` + `selection_sha256`；
-仅 `explicit_full` 可写 `full_suite=True`。`test` 与 `agent-framework-reports` 检查名不变并复用
-同一选择证据。蓝绿 `verify.sh` check1 仍为部署时全量集成测试，与 CI 选测分工不同。生产
-`InstalledPolicy` 必须同时刷新 `workflow_blob_sha` 与 `producer_manifest_blob_sha` 后才能消费
-新证据形状。
+命中规则时 `explicit_full` 显式选 `tests/`（含 MCP）。`scripts/prod_agent/github_readiness.py`
+等发布读者映射到 `tests/test_native_queue_contract.py` 等契约测。无可信比较范围或不可映射
+路径硬失败，禁止静默全绿或偷偷退回全量。attestation obligations 携带 `suite_mode` +
+`selection_sha256`；仅 `explicit_full` 可写 `full_suite=True`。`test` 与
+`agent-framework-reports` 检查名不变并复用同一选择证据。蓝绿 `verify.sh` check1 仍为部署时
+全量集成测试，与 CI 选测分工不同。生产 `InstalledPolicy` 必须同时刷新 `workflow_blob_sha`
+与 `producer_manifest_blob_sha` 后才能消费新证据形状。详见
+`docs/agent-framework/ci-affected-tests-adoption.md`。
 
 native H/G 在 read-only、nonroot、无网络/
 daemon socket/credentials/host PID 的固定 image 容器按选择结果运行 pytest（或 docs_only 证据捕获）；只有 candidate copy

@@ -11,7 +11,7 @@
     "scripts/ci/merge_group.py": "b5a20ad11599a9fc6e50df0f531a1a4850db3b68",
     "scripts/ci/pytest_evidence.py": "dd3d80b1a0e92b58d5c6c69b76660c789aa68202",
     "scripts/ci/pytest_summary.py": "4a5abc5d1a174c697508688103cddefdd049e5b9",
-    "scripts/ci/select_affected_tests.py": "fd45455494ff55e88f9940ba69557ae5c32f2d22",
+    "scripts/ci/select_affected_tests.py": "a331ca0fc60013350cf9835f2c7483bc8c77f027",
     "scripts/ci/trusted_producer.py": "d0156c150786aa97a41e72f7a9797a384149ea4e",
     "scripts/dev_smoke_t11_e2e.py": "4be5629cffe7e33ab4c82fa0d1e37f6ea59c8c40",
     "scripts/hosting.py": "76d3c0fd14a67be3a1a731c927ce08daef5aefdc",

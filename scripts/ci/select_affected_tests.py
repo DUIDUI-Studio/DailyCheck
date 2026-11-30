@@ -206,11 +206,31 @@ def map_scripts(repo: Path, path: str) -> list[str] | None:
         return None
     if path in {"scripts/arch_map.py", "scripts/arch_digest.py"}:
         return ["tests/test_arch_map.py", "tests/test_route_permission_matrix.py"]
-    if path.startswith("scripts/blue_green/") or path.startswith("scripts/prod_agent/"):
+    if path.startswith("scripts/prod_agent/"):
+        stem = PurePosixPath(path).stem
+        special = {
+            "github_readiness": [
+                "tests/test_native_queue_contract.py",
+                "tests/test_github_transport.py",
+            ],
+            "native_queue": ["tests/test_native_queue_contract.py"],
+            "native_ports": ["tests/test_native_queue_contract.py", "tests/test_native_preparation.py"],
+            "native_gate": ["tests/test_native_queue_contract.py"],
+            "native_prepare": ["tests/test_native_preparation.py"],
+            "native_pipeline": ["tests/test_native_protected_pipeline.py"],
+        }
+        hits = list(special.get(stem, []))
+        hits.extend(str(p.relative_to(repo)) for p in repo.glob(f"tests/test_{stem}*.py"))
+        hits.extend(str(p.relative_to(repo)) for p in repo.glob(f"tests/test_*{stem}*.py"))
+        hits.extend(str(p.relative_to(repo)) for p in repo.glob(f"tests/test_native_*.py"))
+        return sorted(set(hits)) or None
+    if path.startswith("scripts/blue_green/"):
         # Deploy/prod scripts keep broad related suites when named tests exist.
         stem = PurePosixPath(path).stem
         hits = [str(p.relative_to(repo)) for p in repo.glob(f"tests/test_{stem}*.py")]
         hits.extend(str(p.relative_to(repo)) for p in repo.glob(f"tests/test_*{stem}*.py"))
+        hits.extend(str(p.relative_to(repo)) for p in repo.glob("tests/test_blue_green_*.py"))
+        hits.extend(str(p.relative_to(repo)) for p in repo.glob("tests/test_verify_*.py"))
         return sorted(set(hits)) or None
     if path.startswith("scripts/") and path.endswith(".py"):
         stem = PurePosixPath(path).stem
