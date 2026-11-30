@@ -912,7 +912,7 @@ def test_low_disk_blocks_capture_and_load(monkeypatch, tmp_path):
     assert calls == []
 
 
-def test_workflow_uses_arm_runner_and_skips_only_github_push():
+def test_workflow_uses_arm_runner_and_limits_github_push_to_maintenance():
     workflow = _workflow()
     test, reports = workflow["jobs"]["test"], workflow["jobs"]["agent-framework-reports"]
     assert "ubuntu-24.04-arm" in test["runs-on"] and "ubuntu-latest" in test["runs-on"]
@@ -925,10 +925,17 @@ def test_workflow_uses_arm_runner_and_skips_only_github_push():
     assert "pull_request" in native_env and "merge_group" in native_env
     assert test["timeout-minutes"] == native_env.removesuffix(" }}") + " && 75 || 60 }}"
     assert reports["timeout-minutes"] == "60"
-    assert workflow["on"]["push"]["branches"] == ["main"]
+    maintenance = "ci/issue-65-peter-maintenance"
+    assert workflow["on"]["push"]["branches"] == ["main", maintenance]
+    for job in (test, reports):
+        assert f"github.ref == 'refs/heads/{maintenance}'" in job["if"]
+        bind = next(step for step in job["steps"] if step["name"].startswith("Bind maintenance"))
+        assert bind["if"] == "env.CI_NATIVE_PRODUCER != 'true' && env.CI_GITHUB_MAINTENANCE == 'true'"
+        assert "git ls-remote origin refs/heads/main" in bind["run"]
+        assert 'test "$CI_HEAD_SHA" = "$CI_EVENT_SHA"' in bind["run"]
 
 
-def test_native_steps_use_literal_pins_sudo_and_keep_full_pytest():
+def test_native_steps_use_literal_pins_sudo_and_affected_pytest():
     workflow = _workflow()
     native = [step for job in workflow["jobs"].values() for step in job["steps"]
               if step["name"] == "Execute approved isolated native producer"]
@@ -943,14 +950,22 @@ def test_native_steps_use_literal_pins_sudo_and_keep_full_pytest():
         assert "PYTHONPATH" not in step["run"]
         assert "CI_ROOT" in step["run"] and "NATIVE_QUEUE_READ_TOKEN" in step["run"]
     assert MANIFEST_BLOB in (ROOT / ".github/workflows/ci.yml").read_text()
+    select_step = next(step for step in workflow["jobs"]["test"]["steps"]
+                       if step["name"] == "Select affected tests")
+    assert "select_affected_tests.py" in select_step["run"]
+    assert "--require-ok" in select_step["run"]
     pytest_step = next(step for step in workflow["jobs"]["test"]["steps"]
-                       if step["name"] == "Pytest (full suite, including MCP)")
-    assert "-m pytest" in pytest_step["run"]
-    assert "--basetemp=${CI_ROOT}/pytest-dc" in pytest_step["run"]
-    for forbidden in ("-k ", "--deselect", "--ignore", "skip"):
+                       if step["name"] == "Pytest (selected affected suite, including MCP when selected)")
+    assert '"-m", "pytest", *paths' in pytest_step["run"]
+    assert "--basetemp={root / 'pytest-dc'}" in pytest_step["run"]
+    assert "docs_only: 0 selected" in pytest_step["run"]
+    assert "suite_mode" in pytest_step["run"]
+    for forbidden in ("-k ", "--deselect", "--ignore"):
         assert forbidden not in pytest_step["run"]
     assert "-m pytest" not in "".join(
         step.get("run", "") for step in workflow["jobs"]["agent-framework-reports"]["steps"])
+    assert "workflow_dispatch" in workflow["on"]
+    assert "base_sha" in workflow["on"]["workflow_dispatch"]["inputs"]
 
 
 def test_no_cli_or_environment_runtime_override():
@@ -1537,17 +1552,21 @@ def test_failure_diagnostics_upload_is_narrow_pinned_and_failure_only():
                if step.get("uses", "").startswith("actions/upload-artifact@")) == 2
     assert workflow["permissions"] == {"contents": "read", "pull-requests": "read"}
     assert set(workflow["jobs"]) == {"test", "agent-framework-reports"}
-    assert workflow["on"]["push"]["branches"] == ["main"]
+    assert workflow["on"]["push"]["branches"] == ["main", "ci/issue-65-peter-maintenance"]
 
 
-def test_job_pytest_command_keeps_full_selection_and_one_junit():
+def test_job_pytest_command_uses_affected_selection_and_one_junit():
     source = inspect.getsource(producer.job)
+    assert "select_affected_tests" in source
+    assert "pytest_argv(selection)" in source
     assert '"-q", "--tb=no", "-rfE", "--color=no"' in source
     assert '"-p", "dc_approved_evidence"' in source
     assert source.count("--junitxml=/candidate/") == 1
     for forbidden in ("-k ", "--deselect", "--ignore"):
         assert forbidden not in source
-    assert source.index("clear_pytest_junit(candidate)") < source.index(
-        "runner.capture(candidate, binding, \"pytest\"")
-    assert source.index('runner.capture(candidate, binding, "pytest"') < source.index(
-        '_stage("evidence")') < source.index("retain_pytest_diagnostics(work")
+    assert "clear_pytest_junit(candidate)" in source
+    assert source.count('binding, "pytest", "test"') >= 1
+    assert '_stage("evidence")' in source
+    assert "retain_pytest_diagnostics(work" in source
+    assert source.index("clear_pytest_junit(candidate)") < source.index('_stage("evidence")')
+    assert source.index('_stage("evidence")') < source.index("retain_pytest_diagnostics(work")

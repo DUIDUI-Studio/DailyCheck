@@ -100,6 +100,9 @@ def test_full_suite_entrypoint_includes_mcp(entrypoint):
         delegate = (ROOT / "scripts/blue_green/verify_pytest.py").read_text()
         assert '"-m", "pytest", *sys.argv[2:]' in delegate
         assert not re.search(r"--(?:ignore(?:-glob)?|deselect)", delegate)
+    elif entrypoint == ".github/workflows/ci.yml":
+        assert '"-m", "pytest", *paths' in source
+        assert "paths = pytest_argv(selection)" in source
     else:
         assert "-m pytest" in source
     assert not re.search(r"--(?:ignore(?:-glob)?|deselect)(?:=|\s+)[^\n]*mcp_server", source)

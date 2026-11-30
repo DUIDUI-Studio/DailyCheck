@@ -47,7 +47,7 @@ def test_both_servers_have_explicit_checkout_and_python_paths():
         prepare = by_name["Prepare isolated job paths"]["run"]
         assert "mktemp -d" in prepare and "$GITHUB_ENV" in prepare
         if job is value["jobs"]["test"]:
-            assert "Pytest (full suite, including MCP)" in by_name
+            assert "Pytest (selected affected suite, including MCP when selected)" in by_name
             assert "Zero-new-failure gate" in by_name
         else:
             assert not any("-m pytest" in step.get("run", "") for step in steps)

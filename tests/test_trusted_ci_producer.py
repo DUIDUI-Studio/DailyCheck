@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 import yaml
 
+from scripts.ci.merge_group import write_preview_report
 from scripts.ci.trusted_producer import (
     attest,
     blob_id,
@@ -28,6 +29,21 @@ from scripts.ci.trusted_producer import (
 )
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_docs_only_report_skips_smoke_only_for_trusted_selection(tmp_path, monkeypatch):
+    commands = []
+    monkeypatch.setattr(subprocess, "run", lambda command, **kwargs: commands.append(command))
+    env = {"HEAD_SHA": "a" * 40}
+    with pytest.raises(ValueError, match="authenticated selection"):
+        write_preview_report(tmp_path, 63, env, trusted=False, docs_only=True)
+    write_preview_report(tmp_path, 63, env, trusted=True, docs_only=True)
+    report = (tmp_path / "reports/pr-63/04-local-deploy-preview.md").read_text()
+    assert "不适用" in report and "## 3. 启动日志摘要" in report and "## 7. 报告签名" in report
+    assert env["HEAD_SHA"] in report and commands == []
+
+    write_preview_report(tmp_path, 64, env, trusted=True)
+    assert commands == [["bash", "scripts/agent_framework/preview.sh", "64", "--trusted-ci"]]
 
 
 def approved():
@@ -70,13 +86,27 @@ def synthetic_proof():
     raw = b".. [100%]\n2 passed in 0.01s\n"
     import hashlib
 
+    from scripts.ci.select_affected_tests import digest as selection_digest
+
+    selection_body = {
+        "version": 1, "status": "ok", "suite_mode": "explicit_full",
+        "base_sha": "3" * 40, "head_sha": "1" * 40, "changed_paths": ["config.py"],
+        "selected_paths": ["tests/"], "reasons": ["shared:config.py"], "error": None,
+    }
+    selection_body["selection_sha256"] = selection_digest({
+        k: selection_body[k] for k in (
+            "version", "status", "suite_mode", "base_sha", "head_sha",
+            "changed_paths", "selected_paths", "reasons",
+        )
+    })
     capture = {"version": 1, "container_id": "5" * 64, "image": manifest["runtime"]["image"],
                "kind": "pytest", "context": "test", "binding_sha256": digest(binding),
                "native_exit": 0, "stdout_sha256": hashlib.sha256(raw).hexdigest(),
                "session_sha256": digest(session), "exited": True, "removed": True, "oom_killed": False}
     envelope = make_test_envelope(raw, session, capture, binding)
     producer = {"identity": identity(manifest, pin), "test_capture": capture,
-                "lint_capture": {**capture, "kind": "lint", "session_sha256": None}, "gates": []}
+                "lint_capture": {**capture, "kind": "lint", "session_sha256": None}, "gates": [],
+                "selection": selection_body}
     return manifest, pin, envelope, producer
 
 

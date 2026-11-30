@@ -408,11 +408,36 @@ def _validate_native_runs(repo, manifest, policy, runs, expected):
             obligations = job["obligations"]
             expected_members = [{"number": m["number"], "head_sha": m["head_sha"],
                                  "body_sha256": m["body_sha256"]} for m in members]
-            if (obligations.get("members") != expected_members or obligations.get("full_suite") is not True
-                    or job["name"] == "agent-framework-reports" and any(
-                        obligations.get(k) is not True for k in (
-                            "report01", "report02", "report03", "report04", "mcp_contracts",
-                            "mcp_impact", "redlines", "hygiene", "upstream_success"))):
+            if obligations.get("members") != expected_members:
+                raise ValueError("native member/report obligations incomplete")
+            mode = obligations.get("suite_mode")
+            selection_digest = obligations.get("selection_sha256")
+            if (not isinstance(selection_digest, str)
+                    or not re.fullmatch(r"[0-9a-f]{64}", selection_digest)):
+                raise ValueError("native selection digest missing")
+            producer_selection = (job.get("producer") or {}).get("selection")
+            if (not isinstance(producer_selection, dict)
+                    or producer_selection.get("selection_sha256") != selection_digest):
+                raise ValueError("attestation selection digest mismatch")
+            if mode == "explicit_full":
+                if obligations.get("full_suite") is not True or obligations.get("docs_only") is True:
+                    raise ValueError("explicit_full obligations invalid")
+            elif mode == "affected":
+                if (obligations.get("full_suite") is not False
+                        or obligations.get("affected_suite") is not True
+                        or obligations.get("docs_only") is True):
+                    raise ValueError("affected obligations invalid")
+            elif mode == "docs_only":
+                if (obligations.get("full_suite") is not False
+                        or obligations.get("docs_only") is not True
+                        or obligations.get("affected_suite") is True):
+                    raise ValueError("docs_only obligations invalid")
+            else:
+                raise ValueError("native suite_mode missing or unsupported")
+            if job["name"] == "agent-framework-reports" and any(
+                    obligations.get(k) is not True for k in (
+                        "report01", "report02", "report03", "report04", "mcp_contracts",
+                        "mcp_impact", "redlines", "hygiene", "upstream_success")):
                 raise ValueError("native member/report obligations incomplete")
             bindings.append(binding)
             proof.append({"phase": phase, "pr": pr, "context": job["name"],

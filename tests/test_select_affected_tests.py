@@ -1,0 +1,205 @@
+"""Unit tests for trusted affected-test selection (Issue #65)."""
+from __future__ import annotations
+
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from scripts.ci import select_affected_tests as sat
+
+
+def _git(repo: Path, *args: str) -> str:
+    return subprocess.check_output(["git", "-C", str(repo), *args], text=True).strip()
+
+
+def _init_repo(tmp_path: Path) -> Path:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init")
+    _git(repo, "config", "user.email", "ci@example.com")
+    _git(repo, "config", "user.name", "ci")
+    (repo / "blueprints").mkdir()
+    (repo / "tests").mkdir()
+    (repo / "docs").mkdir()
+    (repo / "mcp_server" / "service").mkdir(parents=True)
+    (repo / "tests" / "mcp_server" / "test_service").mkdir(parents=True)
+    (repo / "bot").mkdir()
+    (repo / "tests" / "bot").mkdir(parents=True)
+    (repo / "blueprints" / "items.py").write_text("X = 1\n")
+    (repo / "blueprints" / "core.py").write_text("X = 1\n")
+    (repo / "tests" / "test_items_route.py").write_text("def test_ok():\n    assert True\n")
+    (repo / "tests" / "test_forecast_pure.py").write_text("def test_ok():\n    assert True\n")
+    (repo / "mcp_server" / "service" / "canonical.py").write_text("X = 1\n")
+    (repo / "tests" / "mcp_server" / "test_service" / "test_canonical.py").write_text(
+        "def test_ok():\n    assert True\n"
+    )
+    (repo / "bot" / "agent.py").write_text("X = 1\n")
+    (repo / "tests" / "bot" / "test_agent.py").write_text("def test_ok():\n    assert True\n")
+    (repo / "docs" / "guide.md").write_text("# guide\n")
+    (repo / "app.py").write_text("app = None\n")
+    (repo / "config.py").write_text("CFG = 1\n")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "base")
+    return repo
+
+
+def _commit(repo: Path, message: str) -> str:
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-m", message)
+    return _git(repo, "rev-parse", "HEAD")
+
+
+def test_single_blueprint_selects_module_tests(tmp_path):
+    repo = _init_repo(tmp_path)
+    base = _git(repo, "rev-parse", "HEAD")
+    (repo / "blueprints" / "items.py").write_text("X = 2\n")
+    head = _commit(repo, "items")
+    selection = sat.select(repo, base, head)
+    assert selection["status"] == "ok"
+    assert selection["suite_mode"] == "affected"
+    assert "tests/test_items_route.py" in selection["selected_paths"]
+    assert "tests/test_forecast_pure.py" not in selection["selected_paths"]
+    assert sat.pytest_argv(selection) == selection["selected_paths"]
+
+
+def test_cross_module_union(tmp_path):
+    repo = _init_repo(tmp_path)
+    base = _git(repo, "rev-parse", "HEAD")
+    (repo / "blueprints" / "items.py").write_text("X = 3\n")
+    (repo / "mcp_server" / "service" / "canonical.py").write_text("X = 3\n")
+    head = _commit(repo, "cross")
+    selection = sat.select(repo, base, head)
+    assert selection["suite_mode"] == "affected"
+    paths = selection["selected_paths"]
+    assert "tests/test_items_route.py" in paths
+    assert "tests/mcp_server/test_service/test_canonical.py" in paths
+
+
+def test_shared_config_is_explicit_full_not_silent(tmp_path):
+    repo = _init_repo(tmp_path)
+    base = _git(repo, "rev-parse", "HEAD")
+    (repo / "config.py").write_text("CFG = 2\n")
+    head = _commit(repo, "config")
+    selection = sat.select(repo, base, head)
+    assert selection["status"] == "ok"
+    assert selection["suite_mode"] == "explicit_full"
+    assert selection["selected_paths"] == ["tests/"]
+    assert any(r.startswith("shared:config.py") for r in selection["reasons"])
+
+
+def test_docs_only_skips_pytest(tmp_path):
+    repo = _init_repo(tmp_path)
+    base = _git(repo, "rev-parse", "HEAD")
+    (repo / "docs" / "guide.md").write_text("# updated\n")
+    head = _commit(repo, "docs")
+    selection = sat.select(repo, base, head)
+    assert selection["status"] == "ok"
+    assert selection["suite_mode"] == "docs_only"
+    assert selection["selected_paths"] == []
+    assert sat.pytest_argv(selection) is None
+
+
+def test_empty_diff_distinct_from_no_range(tmp_path):
+    repo = _init_repo(tmp_path)
+    tip = _git(repo, "rev-parse", "HEAD")
+    empty = sat.select(repo, tip, tip)
+    assert empty["status"] == "empty_diff"
+    assert empty["suite_mode"] == "docs_only"
+    missing = sat.select(repo, "0" * 40, tip)
+    assert missing["status"] == "no_trusted_range"
+    assert missing["suite_mode"] is None
+
+
+def test_unmapped_path_hard_fails(tmp_path):
+    repo = _init_repo(tmp_path)
+    base = _git(repo, "rev-parse", "HEAD")
+    (repo / "mystery_module.py").write_text("X = 1\n")
+    head = _commit(repo, "mystery")
+    selection = sat.select(repo, base, head)
+    assert selection["status"] == "unmapped"
+    assert selection["suite_mode"] is None
+    assert "mystery_module.py" in selection["unmapped_paths"]
+    with pytest.raises(ValueError):
+        sat.pytest_argv(selection)
+
+
+def test_unmapped_blueprint_without_tests_hard_fails(tmp_path):
+    repo = _init_repo(tmp_path)
+    base = _git(repo, "rev-parse", "HEAD")
+    (repo / "blueprints" / "core.py").write_text("X = 2\n")
+    head = _commit(repo, "core")
+    selection = sat.select(repo, base, head)
+    assert selection["status"] == "unmapped"
+    assert "blueprints/core.py" in selection["unmapped_paths"]
+
+
+def test_three_dot_ignores_unrelated_main_files(tmp_path):
+    repo = _init_repo(tmp_path)
+    base = _git(repo, "rev-parse", "HEAD")
+    _git(repo, "checkout", "-b", "feature")
+    (repo / "blueprints" / "items.py").write_text("X = 9\n")
+    head = _commit(repo, "feature-items")
+    _git(repo, "checkout", "-")
+    (repo / "tests" / "test_forecast_pure.py").unlink()
+    _commit(repo, "main-deleted-forecast")
+    selection = sat.select(repo, base, head)
+    assert selection["suite_mode"] == "affected"
+    assert "tests/test_items_route.py" in selection["selected_paths"]
+    assert "tests/test_forecast_pure.py" not in selection["changed_paths"]
+
+
+def test_bot_and_test_file_changes(tmp_path):
+    repo = _init_repo(tmp_path)
+    base = _git(repo, "rev-parse", "HEAD")
+    (repo / "bot" / "agent.py").write_text("X = 2\n")
+    (repo / "tests" / "bot" / "test_agent.py").write_text("def test_ok():\n    assert 1\n")
+    head = _commit(repo, "bot")
+    selection = sat.select(repo, base, head)
+    assert selection["suite_mode"] == "affected"
+    assert "tests/bot/test_agent.py" in selection["selected_paths"]
+
+
+def test_github_readiness_maps_to_native_contract_tests():
+    repo = Path(__file__).resolve().parents[1]
+    mapped, reason = sat.map_path(repo, "scripts/prod_agent/github_readiness.py")
+    assert mapped is not None
+    assert "tests/test_native_queue_contract.py" in mapped
+    assert reason and reason.startswith("script:")
+
+
+@pytest.mark.parametrize(("changed", "expected"), [
+    (".github/workflows/ci.yml", "tests/test_ci_hosted_runtime.py"),
+    ("scripts/ci/select_affected_tests.py", "tests/test_select_affected_tests.py"),
+    ("cli.py", "tests/test_master_db_migrate.py"),
+    ("db/__init__.py", "tests/test_master_db_migrate.py"),
+    ("permissions_manifest.py", "tests/test_route_permission_matrix.py"),
+    ("tests/fixtures/mcp-declarations-sha256.json", "tests/test_mcp_registry.py"),
+])
+def test_control_paths_have_targeted_contracts(changed, expected):
+    repo = Path(__file__).resolve().parents[1]
+    mapped, reason = sat.map_path(repo, changed)
+    assert mapped and expected in mapped and "tests/" not in mapped
+    assert reason
+
+
+def test_root_requirements_txt_is_explicit_full_not_docs(tmp_path):
+    repo = _init_repo(tmp_path)
+    (repo / "requirements.txt").write_text("flask==0\n")
+    _git(repo, "add", ".")
+    base = _commit(repo, "req-base")
+    (repo / "requirements.txt").write_text("flask==1\n")
+    head = _commit(repo, "req")
+    selection = sat.select(repo, base, head)
+    assert selection["status"] == "ok"
+    assert selection["suite_mode"] == "explicit_full"
+    assert selection["selected_paths"] == ["tests/"]
+
+
+def test_mcp_tools_json_is_not_docs_only():
+    repo = Path(__file__).resolve().parents[1]
+    mapped, reason = sat.map_path(repo, "docs/integrations/dailycheck-mcp/tools.json")
+    assert mapped is not None and mapped
+    assert reason and reason.startswith("mcp_ledger:")
+    assert not sat.is_docs_path("docs/integrations/dailycheck-mcp/tools.json")
+    assert not sat.is_docs_path("requirements.txt")

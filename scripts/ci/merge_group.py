@@ -283,8 +283,29 @@ class QueueReader:
         return validate_manifest(repo, value), bodies
 
 
+def write_preview_report(repo: Path, number: int, env: dict[str, str], *,
+                         trusted: bool, docs_only: bool = False) -> None:
+    if docs_only:
+        if not trusted:
+            raise ValueError("documentation preview requires authenticated selection")
+        report = repo / "reports" / f"pr-{number}" / "04-local-deploy-preview.md"
+        report.parent.mkdir(parents=True, exist_ok=True)
+        report.write_text(
+            "# 报告 04/4：部署预演\n\n"
+            "## 3. 启动日志摘要\n\n"
+            "不适用。已验证的同提交 CI 证据表明本次只改文档，未运行应用冒烟。\n\n"
+            "## 7. 报告签名\n\n"
+            f"GitHub CI · PR #{number} · {env['HEAD_SHA']}\n",
+            encoding="utf-8",
+        )
+        print(f"[preview] PR #{number}: docs_only, no application smoke")
+        return
+    subprocess.run(["bash", "scripts/agent_framework/preview.sh", str(number),
+                    *(["--trusted-ci"] if trusted else [])], cwd=repo, env=env, check=True)
+
+
 def member_gates(repo: Path, manifest: dict, bodies: dict[int, str], evidence: Path, text: Path,
-                 *, trusted: bool = False) -> None:
+                 *, trusted: bool = False, docs_only: bool = False) -> None:
     """Full G coverage is reused only after the caller compared its tagged binding.
 
     Each member's body, MCP impact, redlines and hygiene run on that exact H in
@@ -332,13 +353,42 @@ def member_gates(repo: Path, manifest: dict, bodies: dict[int, str], evidence: P
             if trusted:
                 env["DAILYCHECK_CI_AUTHORITY"] = str(AUTHORITY)
             subprocess.run(["bash", "scripts/agent_framework/generate_reports.sh"], cwd=repo, env=env, check=True)
-            subprocess.run(["bash", "scripts/agent_framework/preview.sh", str(member["number"]),
-                            *(["--trusted-ci"] if trusted else [])], cwd=repo, env=env, check=True)
+            write_preview_report(repo, member["number"], env, trusted=trusted, docs_only=docs_only)
             subprocess.run(python_gate_command("reports", repo) if trusted else
                            [python, "scripts/agent_framework/check_reports.py"], cwd=repo, env=env, check=True)
 
 
-def make_attestation(envelope: dict, members: list[dict], context: str) -> dict:
+def selection_obligations(selection: dict) -> dict:
+    """Translate a trusted selection record into attestation obligations."""
+    if not isinstance(selection, dict) or selection.get("version") != 1:
+        raise ValueError("missing trusted test selection")
+    mode = selection.get("suite_mode")
+    status = selection.get("status")
+    digest_value = selection.get("selection_sha256")
+    if not isinstance(digest_value, str) or not re.fullmatch(r"[0-9a-f]{64}", digest_value):
+        raise ValueError("missing selection digest")
+    if status == "empty_diff":
+        mode = "docs_only"
+    if status not in {"ok", "empty_diff"} or mode not in {"docs_only", "affected", "explicit_full"}:
+        raise ValueError("selection is not attest-ready")
+    obligations = {
+        "suite_mode": mode,
+        "selection_sha256": digest_value,
+        "full_suite": mode == "explicit_full",
+        "affected_suite": mode == "affected",
+        "docs_only": mode == "docs_only",
+    }
+    if mode == "explicit_full" and selection.get("selected_paths") != ["tests/"]:
+        raise ValueError("explicit_full requires selected_paths=['tests/']")
+    if mode == "docs_only" and selection.get("selected_paths") not in ([], None):
+        raise ValueError("docs_only cannot claim pytest paths")
+    if mode == "affected" and not selection.get("selected_paths"):
+        raise ValueError("affected selection missing pytest paths")
+    return obligations
+
+
+def make_attestation(envelope: dict, members: list[dict], context: str,
+                     selection: dict | None = None) -> dict:
     """Reports attests its gates and the exact test proof it consumed, not a new session."""
     from scripts.ci.candidate_binding import parse_binding
     from scripts.ci.pytest_summary import decode_result
@@ -347,8 +397,13 @@ def make_attestation(envelope: dict, members: list[dict], context: str) -> dict:
     decode_result(envelope, binding)
     if binding.get("version") != 3 or context not in CONTEXTS:
         raise ValueError("tagged native attestation required")
-    obligations = {"full_suite": True, "members": [
-        {key: member[key] for key in ("number", "head_sha", "body_sha256")} for member in members]}
+    if selection is None:
+        raise ValueError("trusted selection required for attestation")
+    obligations = {
+        **selection_obligations(selection),
+        "members": [{key: member[key] for key in ("number", "head_sha", "body_sha256")}
+                    for member in members],
+    }
     artifact = {"envelope": envelope, "obligations": obligations}
     if context == "agent-framework-reports":
         test_artifact_sha256 = digest(artifact)
@@ -386,7 +441,8 @@ def main() -> int:
                         "body_sha256": digest(pr["body"])}]
             if members[0]["head_sha"] != binding["CI_HEAD_SHA"]:
                 raise ValueError("attestation head mismatch")
-        record = make_attestation(envelope, members, args.context)
+        selection = json.loads(Path(os.environ["CI_ROOT"], "selection.json").read_text())
+        record = make_attestation(envelope, members, args.context, selection)
         print("DAILYCHECK_NATIVE_EVIDENCE=" + base64.b64encode(json.dumps(record, sort_keys=True).encode()).decode())
         return 0
     reader = QueueReader(os.environ["NATIVE_QUEUE_READ_TOKEN"])

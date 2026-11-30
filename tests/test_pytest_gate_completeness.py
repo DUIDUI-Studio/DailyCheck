@@ -201,12 +201,15 @@ def test_actual_ci_capture_and_gate_steps_keep_native_exit(run_pytest, tmp_path,
     run = run_pytest(source)
     workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
     steps = {step.get("name"): step for step in workflow["jobs"]["test"]["steps"]}
-    capture = steps["Pytest (full suite, including MCP)"]["run"]
+    capture = steps["Pytest (selected affected suite, including MCP when selected)"]["run"]
     check = steps["Zero-new-failure gate"]["run"]
     artifacts = tmp_path / "ci"
     artifacts.mkdir()
+    (artifacts / "selection.json").write_text(json.dumps({
+        "status": "ok", "suite_mode": "affected", "selected_paths": ["tests/test_cases.py"],
+    }), encoding="utf-8")
     def local(command):
-        return command.replace("${CI_ROOT}/venv/bin/python", sys.executable).replace("/tmp/", str(artifacts) + "/")
+        return command.replace("${CI_ROOT}/venv/bin/python", sys.executable)
     env = {**os.environ, "PYTHONPATH": str(ROOT), "PYTEST_ADDOPTS": "", "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1", "TMPDIR": str(tmp_path), "CI_ROOT": str(artifacts)}
     result = subprocess.run(["bash", "-c", local(capture)], cwd=run["repo"], env=env, text=True, capture_output=True, timeout=30)
     assert result.returncode == 0, result.stdout + result.stderr

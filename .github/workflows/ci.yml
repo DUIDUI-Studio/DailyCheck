@@ -1,7 +1,8 @@
 # DailyCheck CI：测试门禁 + 四报告门禁。部署不在此工作流——蓝绿部署由 Prod Agent
 #
 # 零新增失败门禁：tests/known_failures.txt 是已知 pre-existing 失败基线（只许收缩）。
-# 全量包含 tests/mcp_server；MCP 测试使用临时 SQLite 与日志，不依赖容器或真实库。
+# Issue #65：按可信 base...head 选择受影响测试；禁止静默退回全量。共享配置命中时
+# suite_mode=explicit_full 显式选 tests/。纯文档 docs_only 不跑 pytest。
 name: CI
 
 env:
@@ -10,10 +11,11 @@ env:
   CI_RUN_ATTEMPT: ${{ github.run_attempt || '1' }}
   CI_EVENT: ${{ github.event_name }}
   CI_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-  CI_BASE_SHA: ${{ github.event.merge_group.base_sha || github.event.pull_request.base.sha }}
+  CI_BASE_SHA: ${{ github.event.inputs.base_sha || github.event.merge_group.base_sha || github.event.pull_request.base.sha || github.event.before }}
   CI_GROUP_SHA: ${{ github.event.merge_group.head_sha }}
   CI_EVENT_SHA: ${{ github.sha }}
   CI_NATIVE_PRODUCER: ${{ github.server_url == 'https://github.com' && (github.event_name == 'pull_request' || github.event_name == 'merge_group') }}
+  CI_GITHUB_MAINTENANCE: ${{ github.server_url == 'https://github.com' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/ci/issue-65-peter-maintenance')) }}
   PIP_INDEX_URL: https://mirrors.aliyun.com/pypi/simple/
   PIP_TRUSTED_HOST: mirrors.aliyun.com
 
@@ -31,15 +33,20 @@ on:
   merge_group:
     types: [checks_requested]
   push:
-    branches: [main]
+    branches: [main, ci/issue-65-peter-maintenance]
   workflow_dispatch:
+    inputs:
+      base_sha:
+        description: Expected main commit (40-char SHA); defaults to current main
+        required: false
+        type: string
+        default: ""
 
 jobs:
   test:
     # GitHub native H/G runs on the standard arm64 VM that matches the tested
-    # runtime. Gitea keeps its original runner and push behavior; only the
-    # redundant full GitHub main-push run is skipped.
-    if: github.server_url != 'https://github.com' || github.event_name != 'push'
+    # runtime. The dedicated GitHub maintenance branch can produce push checks.
+    if: github.event_name != 'push' || (github.server_url == 'https://github.com' && github.ref == 'refs/heads/ci/issue-65-peter-maintenance') || (github.server_url != 'https://github.com' && github.ref == 'refs/heads/main')
     runs-on: ${{ github.server_url == 'https://github.com' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
     # Match the native producer selector above and reserve 15 minutes outside pytest.
     timeout-minutes: ${{ github.server_url == 'https://github.com' && (github.event_name == 'pull_request' || github.event_name == 'merge_group') && 75 || 60 }}
@@ -159,6 +166,20 @@ jobs:
         with:
           python-version: '3.12'
 
+      - name: Bind maintenance to the checked-out commit and current main
+        if: env.CI_NATIVE_PRODUCER != 'true' && env.CI_GITHUB_MAINTENANCE == 'true'
+        run: |
+          set -euo pipefail
+          BASE=$(git ls-remote origin refs/heads/main | cut -f1)
+          [[ "$BASE" =~ ^[0-9a-f]{40}$ && "$CI_HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]
+          if [ "$CI_EVENT" = workflow_dispatch ]; then
+            test -z "$CI_BASE_SHA" || test "$CI_BASE_SHA" = "$BASE"
+          fi
+          test "$(git rev-parse HEAD)" = "$CI_HEAD_SHA"
+          test "$CI_HEAD_SHA" = "$CI_EVENT_SHA"
+          git merge-base --is-ancestor "$BASE" "$CI_HEAD_SHA"
+          printf 'CI_BASE_SHA=%s\n' "$BASE" >> "$GITHUB_ENV"
+
       - name: Python on Gitea (runner image)
         if: github.server_url != 'https://github.com'
         run: python3 --version && python3 -m pip --version
@@ -167,7 +188,7 @@ jobs:
         id: native_producer
         if: env.CI_NATIVE_PRODUCER == 'true'
         env:
-          CI_PRODUCER_MANIFEST_BLOB: 391ade328b7ed3ac5805b7ad90ac7dacd276af5e
+          CI_PRODUCER_MANIFEST_BLOB: ca3ab9ca93cff63757ded7084b60d60fb78406b2
           NATIVE_QUEUE_READ_TOKEN: ${{ github.token }}
           NATIVE_CONTEXT: test
         run: |
@@ -236,25 +257,31 @@ jobs:
         run: |
           if [ "${{ github.server_url }}" = "https://github.com" ]; then
             unset PIP_INDEX_URL PIP_TRUSTED_HOST
+            # The hosted checkout and setup-python tool cache may be group-writable.
+            # Normalize only the disposable checkout and private test interpreter.
+            chmod go-w .
+            chmod -R go-w scripts
+            python3 -m venv --copies "${CI_ROOT}/venv"
+            chmod go-w "${CI_ROOT}/venv/bin" "${CI_ROOT}/venv/bin"/python*
+          else
+            python3 -m venv "${CI_ROOT}/venv"
           fi
-          python3 -m venv "${CI_ROOT}/venv"
           ${CI_ROOT}/venv/bin/pip install -r requirements.txt -q
           ${CI_ROOT}/venv/bin/pip install pytest "ruff==0.16.10" "PyYAML==6.0.3" -q
 
       - name: Ruff (changed .py files only)
         if: env.CI_NATIVE_PRODUCER != 'true'
         run: |
-          if [ "${{ github.event_name }}" = "pull_request" ]; then
-            # 三点 diff（merge-base）只算「本分支引入的改动」。用两点会把 base
-            # 之后 main 上别人合入的改动也列进来 —— 2026-10-24 PR #22 实测：
-            # 分支落后 main 一个提交，于是列出了已被删除的
-            # tests/test_store_ordering_board.py，ruff 报 E902 整步失败。
-            # --diff-filter=d 再兜一层：本分支自己删掉的 .py 不喂给 ruff。
-            FILES=$(git diff --name-only --diff-filter=d \
-              "${CI_BASE_SHA}...HEAD" -- '*.py')
-          else
-            FILES=$(git diff --name-only --diff-filter=d "HEAD~1" -- '*.py')
+          set -euo pipefail
+          if [ -z "${CI_BASE_SHA:-}" ]; then
+            echo "no trusted base for ruff selection" >&2
+            exit 1
           fi
+          # 三点 diff（merge-base）只算「本分支引入的改动」。用两点会把 base
+          # 之后 main 上别人合入的改动也列进来 —— 2026-10-24 PR #22 实测。
+          # --diff-filter=d：本分支自己删掉的 .py 不喂给 ruff。
+          FILES=$(git diff --name-only --diff-filter=d \
+            "${CI_BASE_SHA}...${CI_HEAD_SHA}" -- '*.py')
           if [ -n "$FILES" ]; then
             echo "ruff checking: $FILES"
             ${CI_ROOT}/venv/bin/ruff check $FILES
@@ -262,21 +289,69 @@ jobs:
             echo "no python files changed, skip"
           fi
 
-      - name: Pytest (full suite, including MCP)
+      - name: Select affected tests
         if: env.CI_NATIVE_PRODUCER != 'true'
         run: |
           set -euo pipefail
-          TEST_DB_DIR="$(mktemp -d)"
-          python3 -c 'import os; from pathlib import Path; [Path(os.environ["CI_ROOT"], p).unlink(missing_ok=True) for p in ["pytest-session.json", "pytest-native.exit", "pytest-evidence.json"]]'
-          set +e
-          DAILYCHECK_DB_DIR="${TEST_DB_DIR}" \
-            ${CI_ROOT}/venv/bin/python -m pytest --basetemp=${CI_ROOT}/pytest-dc -q --tb=no -rfE --color=no \
-            -p scripts.ci.pytest_evidence --dc-evidence=${CI_ROOT}/pytest-session.json \
-            > ${CI_ROOT}/pytest-output.txt 2>&1
-          PYTEST_EXIT=$?
-          set -e
-          printf '%s\n' "${PYTEST_EXIT}" > ${CI_ROOT}/pytest-native.exit
-          tail -3 ${CI_ROOT}/pytest-output.txt
+          if [ -z "${CI_BASE_SHA:-}" ] || [ -z "${CI_HEAD_SHA:-}" ]; then
+            echo "no trusted compare range for affected selection" >&2
+            exit 1
+          fi
+          ${CI_ROOT}/venv/bin/python scripts/ci/select_affected_tests.py \
+            --base "${CI_BASE_SHA}" --head "${CI_HEAD_SHA}" \
+            --json-out "${CI_ROOT}/selection.json" --require-ok
+          python3 - <<'PY'
+          import json, os
+          selection = json.loads(open(os.environ["CI_ROOT"] + "/selection.json", encoding="utf-8").read())
+          print("suite_mode=", selection.get("suite_mode"))
+          print("status=", selection.get("status"))
+          print("selected_paths=", selection.get("selected_paths"))
+          print("reasons=", selection.get("reasons"))
+          PY
+
+      - name: Pytest (selected affected suite, including MCP when selected)
+        if: env.CI_NATIVE_PRODUCER != 'true'
+        run: |
+          set -euo pipefail
+          ${CI_ROOT}/venv/bin/python - <<'PY'
+          import json, os, re, subprocess, sys, tempfile
+          from pathlib import Path
+          from scripts.ci.select_affected_tests import pytest_argv
+          root = Path(os.environ["CI_ROOT"])
+          session_path = root / "pytest-session.json"
+          output_path = root / "pytest-output.txt"
+          selection = json.loads((root / "selection.json").read_text(encoding="utf-8"))
+          paths = pytest_argv(selection)
+          if paths is None:
+              session = {
+                  "schema_version": 1, "pytest_exit": 0, "selected": 0, "selected_unique": 0,
+                  "completed": 0, "uncompleted": [], "unexpected": [],
+                  "counts": {"passed": 0, "failed": 0, "skipped": 0, "xfailed": 0, "xpassed": 0, "error": 0},
+                  "failed_nodeids": [], "error_nodeids": [], "suite_mode": "docs_only",
+              }
+              session_path.write_text(json.dumps(session, sort_keys=True), encoding="utf-8")
+              output_path.write_text("docs_only: 0 selected; no pytest\n0 passed in 0.00s\n", encoding="utf-8")
+              native_exit = 0
+          else:
+              command = [sys.executable, "-m", "pytest", *paths, f"--basetemp={root / 'pytest-dc'}",
+                         "-q", "--tb=short", "-rfE", "--color=no", "-p", "scripts.ci.pytest_evidence",
+                         f"--dc-evidence={session_path}"]
+              with tempfile.TemporaryDirectory(dir=root, prefix="pytest-db-") as db, output_path.open("wb") as output:
+                  env = {**os.environ, "DAILYCHECK_DB_DIR": db,
+                         "PATH": str(Path(sys.executable).parent) + os.pathsep + os.environ["PATH"]}
+                  # Keep the runner user and give ownership-sensitive fixtures predictable modes.
+                  native_exit = subprocess.run(command, env=env, umask=0o022,
+                                               stdout=output, stderr=subprocess.STDOUT, check=False).returncode
+          (root / "pytest-native.exit").write_text(f"{native_exit}\n", encoding="utf-8")
+          lines = output_path.read_text(encoding="utf-8", errors="replace").splitlines()
+          failures = [line.split(" - ", 1)[0] for line in lines
+                      if line.startswith(("FAILED tests/", "ERROR tests/"))]
+          error_types = list(dict.fromkeys(line.split(":", 1)[0] for line in lines if line.startswith("E ")))
+          frames = list(dict.fromkeys(line for line in lines
+                       if re.fullmatch(r"(?:tests|scripts)/[\w/.-]+\.py:\d+: in \w+", line)))
+          print("\n".join([*failures[:24], *frames[:16], *error_types[:12], *lines[-3:]]))
+          PY
+          test -s "${CI_ROOT}/pytest-native.exit" && test -s "${CI_ROOT}/pytest-output.txt"
 
       - name: Zero-new-failure gate
         if: env.CI_NATIVE_PRODUCER != 'true'
@@ -300,7 +375,7 @@ jobs:
     needs: test
     runs-on: ${{ github.server_url == 'https://github.com' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
     timeout-minutes: 60
-    if: always() && (github.event_name == 'pull_request' || github.event_name == 'merge_group')
+    if: always() && (github.event_name == 'pull_request' || github.event_name == 'merge_group' || (github.server_url == 'https://github.com' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/ci/issue-65-peter-maintenance'))))
     steps:
       - name: Require successful complete upstream
         env:
@@ -372,7 +447,7 @@ jobs:
         id: native_producer
         if: env.CI_NATIVE_PRODUCER == 'true'
         env:
-          CI_PRODUCER_MANIFEST_BLOB: 391ade328b7ed3ac5805b7ad90ac7dacd276af5e
+          CI_PRODUCER_MANIFEST_BLOB: ca3ab9ca93cff63757ded7084b60d60fb78406b2
           NATIVE_QUEUE_READ_TOKEN: ${{ github.token }}
           NATIVE_CONTEXT: agent-framework-reports
           UPSTREAM_RESULT: ${{ needs.test.result }}
@@ -433,6 +508,20 @@ jobs:
           test -n "${UPSTREAM_MEMBER_MANIFEST_B64}"
           python3 scripts/ci/merge_group.py manifest --manifest "${CI_ROOT}/members.json"
           printf 'CI_MEMBER_MANIFEST=%s/members.json\n' "$CI_ROOT" >> "$GITHUB_ENV"
+
+      - name: Bind maintenance to the checked-out commit and current main
+        if: env.CI_NATIVE_PRODUCER != 'true' && env.CI_GITHUB_MAINTENANCE == 'true'
+        run: |
+          set -euo pipefail
+          BASE=$(git ls-remote origin refs/heads/main | cut -f1)
+          [[ "$BASE" =~ ^[0-9a-f]{40}$ && "$CI_HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]
+          if [ "$CI_EVENT" = workflow_dispatch ]; then
+            test -z "$CI_BASE_SHA" || test "$CI_BASE_SHA" = "$BASE"
+          fi
+          test "$(git rev-parse HEAD)" = "$CI_HEAD_SHA"
+          test "$CI_HEAD_SHA" = "$CI_EVENT_SHA"
+          git merge-base --is-ancestor "$BASE" "$CI_HEAD_SHA"
+          printf 'CI_BASE_SHA=%s\n' "$BASE" >> "$GITHUB_ENV"
 
       - name: Bind tested H and event H/B to this run
         if: env.CI_NATIVE_PRODUCER != 'true'
@@ -554,7 +643,30 @@ jobs:
           ${CI_ROOT}/venv/bin/python scripts/agent_framework/check_pr_hygiene.py \
             --branch "${PR_BRANCH}" --base "${BASE_SHA}" --body-file ${CI_ROOT}/pr/body.md
 
+      - name: Validate workflow maintenance scope and test evidence
+        if: env.CI_NATIVE_PRODUCER != 'true' && env.CI_GITHUB_MAINTENANCE == 'true'
+        run: |
+          set -euo pipefail
+          [[ "$CI_BASE_SHA" =~ ^[0-9a-f]{40}$ && "$CI_HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]
+          test "$(git rev-parse HEAD)" = "$CI_HEAD_SHA"
+          test "$CI_HEAD_SHA" = "$CI_EVENT_SHA"
+          test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$CI_BASE_SHA"
+          python3 - <<'PY'
+          import os, subprocess
+          paths = subprocess.check_output([
+              "git", "diff", "--no-renames", "--name-only", "-z",
+              os.environ["CI_BASE_SHA"], os.environ["CI_HEAD_SHA"], "--",
+          ]).split(b"\0")[:-1]
+          isolated = {b".github/workflows/ci.yml", b"scripts/check_known_failures.py",
+                      b"scripts/prod_agent/github_readiness.py", b"docs/ARCHITECTURE.md",
+                      b"docs/agent-framework/ci-affected-tests-adoption.md"}
+          if not paths or any(path not in isolated and not path.startswith((b"scripts/ci/", b"tests/"))
+                              for path in paths):
+              raise SystemExit("workflow maintenance contains application changes")
+          print("Verified workflow-only maintenance paths:", len(paths))
+          PY
+
       - name: Attest reports evidence for independent Prod reader
-        if: env.CI_NATIVE_PRODUCER != 'true' && (github.server_url == 'https://github.com')
+        if: env.CI_NATIVE_PRODUCER != 'true' && github.server_url == 'https://github.com' && (github.event_name == 'pull_request' || github.event_name == 'merge_group')
         run: |
           python3 scripts/ci/merge_group.py attest --context agent-framework-reports --manifest "${CI_ROOT}/members.json"

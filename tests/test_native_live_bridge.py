@@ -303,7 +303,11 @@ def _serve_ci(server, policy, member, manifest, pin):
                "stdout_sha256": hashlib.sha256(raw).hexdigest(), "session_sha256": digest(session),
                "exited": True, "removed": True, "oom_killed": False}
     envelope = make_test_envelope(raw, session, capture, binding)
-    producer = {"identity": identity(manifest, pin), "test_capture": capture,
+    selection = {"version": 1, "status": "ok", "suite_mode": "affected", "base_sha": base,
+                 "head_sha": head, "changed_paths": ["member"],
+                 "selected_paths": ["tests/test_fixture.py"], "reasons": ["fixture:member"]}
+    selection["selection_sha256"] = digest(selection)
+    producer = {"identity": identity(manifest, pin), "test_capture": capture, "selection": selection,
                 "lint_capture": {**capture, "kind": "lint", "session_sha256": None}, "gates": []}
     root = f"/repos/{REPOSITORY}"
     server.routes[root + "/actions/workflows/ci.yml"] = {"id": 51, "state": "active", "path": ".github/workflows/ci.yml"}

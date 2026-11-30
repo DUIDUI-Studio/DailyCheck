@@ -1580,8 +1580,8 @@ manifest 绑定完整 tree/ordered parents/成员 H/body digest；CI 不接触�
 只在已构建 entry 中定位 event G，再严格验证截至 G 的完整 prefix；其后的普通
 `headCommit=null/baseCommit=null` queued tail 不属于本次 proof。included prefix 的 null、
 重复、位置/graph/base/repository 不一致仍拒绝；tail 长度或 build concurrency 不改变 manifest。
-两个 literal required jobs 在 H/G 均覆盖完整门禁；每个 workflow 仅 test 全量跑一次
-pytest/native/session/hash，reports 用 always() 并显式拒绝 upstream failed/skipped/missing。
+两个 literal required jobs 在 H/G 均覆盖完整门禁；每个 workflow 仅 test 按受影响选择跑一次
+pytest/native/session/hash（Issue #65；docs_only 为零选中证据），reports 用 always() 并显式拒绝 upstream failed/skipped/missing。
 GitHub compact binding 额外绑定 workflow path/blob；test job 输出完整 envelope digest，
 reports 在同 repo/run/attempt/event/H或G/B/member manifest 下验证 digest 并保留原 envelope，
 不重跑、不重建 native exit/session。Gitea 保持原 compact reuse/defaults。每个成员 H 的 body/MCP/
@@ -1728,8 +1728,25 @@ body/HEAD manifest/自报 hash 无审批权。Git blob identity 在已批准的 
 `trusted_producer.py` 由平台 Python `-I` 在 candidate 之外执行；不安装或导入 candidate
 venv/helper。approved bootstrap 生成空 package init，防止 candidate `scripts.py`/package
 初始化代码进入 verifier。closure 包括 capture/session/checker/baseline/binding/summary/member/
-report/MCP/preview helpers 及未修改的 hosting 依赖。native H/G 在 read-only、nonroot、无网络/
-daemon socket/credentials/host PID 的固定 image 容器运行一次完整 pytest；只有 candidate copy
+report/MCP/preview helpers、`select_affected_tests.py` 及未修改的 hosting 依赖。
+
+**Issue #65 受影响测试选择（GitHub CI）**：`pull_request`、`merge_group`、流程维护的
+`workflow_dispatch` 和专用维护分支的 `push` 均按可信比较范围选测。维护运行以当前
+`main` 为基线，GitHub 事件提交为候选，两个检查分别核对身份。诊断制品仍仅在原生作业失败时上传。
+选择器对可信
+`base...head` 三点 diff 做显式映射：`docs_only`（含空可信 diff）不跑 pytest并写
+`suite_mode=docs_only` 零选中证据；`affected` 仅跑映射到的路径。CI 脚本、CLI、数据库入口、迁移、权限清单和夹具分别选相关契约或使用它们的测试。影响整个测试进程的共享配置或依赖清单按规则使用 `explicit_full`。`scripts/prod_agent/github_readiness.py`
+等发布读者映射到 `tests/test_native_queue_contract.py` 等契约测。无可信比较范围或不可映射
+路径硬失败，禁止静默全绿或偷偷退回全量。attestation obligations 携带 `suite_mode` +
+`selection_sha256`；仅 `explicit_full` 可写 `full_suite=True`。`test` 与
+`agent-framework-reports` 共享同提交证据。报告作业在受信任的 `docs_only` 证据下生成
+「部署预演不适用」报告，跳过应用冒烟并继续验证其他必需报告。
+维护任务由同一个 Python 步骤启动所选测试，记录实际退出码和输出。GitHub 维护作业仅将临时检出的脚本目录和虚拟环境解释器设为不可组写，测试继续以普通用户运行，并固定创建权限。失败日志保留用例和有限的仓库内栈位置。蓝绿 `verify.sh` 复用同一候选的 GitHub 结果并执行适用的现场验证。启用原生 `InstalledPolicy` 的环境须同时刷新 `workflow_blob_sha`
+与 `producer_manifest_blob_sha` 后才能消费新证据形状。依赖清单与 `docs/integrations/dailycheck-mcp/*` 机器契约优先于文档后缀启发式，避免 `requirements.txt` / `tools.json` 被误判为 docs_only。 闭包脚本保持 Ruff 干净以便 native lint-gate 通过。详见
+`docs/agent-framework/ci-affected-tests-adoption.md`。
+
+native H/G 在 read-only、nonroot、无网络/
+daemon socket/credentials/host PID 的固定 image 容器按选择结果运行 pytest（或 docs_only 证据捕获）；只有 candidate copy
 和 tmp 可写。controller 从 daemon wait/inspect/logs 捕获实际 exit/output，session 文件仍是
 待核验数据；容器退出并删除后才验证/发布。candidate 日志绝不原样进入 Actions log command
 或 attestation channel。timeout/OOM/不明 exit/缺 session/logs 均失败，controller 死亡无 proof。
