@@ -12,7 +12,6 @@ from datetime import datetime
 
 import db as db_module
 
-
 TS = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
 
