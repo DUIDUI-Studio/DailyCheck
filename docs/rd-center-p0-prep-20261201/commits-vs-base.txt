@@ -1,0 +1,8 @@
+e25afc57c212d1200084027c3b6198cbe3f2e51a fix(rd): HTML store readback and pending approve samples for Carl T002
+1825e5b1822f1c938fb70bfaf6d02cda173acbdd chore: ignore warehouse migration lockfiles in the RD worktree
+f33228922af023f7559856ca38f83276cb204508 feat(rd): expose granted store version readback on the wdg-systemd entry
+2468585f93b6fe346743ab847d7a7c290c0031b7 docs(rd): settle Carl gap delivery and reviewer ledger
+e5153246316a774d771a57a0b6e33f778e938366 Bind Carl P0 evidence to the scoped RD candidate
+e22061608cefc046a57cf728353b836be382259f Require independent RD approval and unify versioned recipe costs
+0d69ffb5b06d6f1bf151efb6fd186aa21eb12aa8 docs(rd): package coordinator reuse, design, and settlement evidence
+d1c5b1d96535baab1d5dd6230438fe2dd7d1815a Freeze approved RD costs and verify per-store recipe delivery

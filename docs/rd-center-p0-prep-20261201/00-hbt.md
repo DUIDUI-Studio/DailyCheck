@@ -1,0 +1,24 @@
+# P0 打包 · H / B / tree
+
+工单：W2-261201-15866C35 · 业务主单 W2-261201-77FBBBD7 · Run `run_06c646869455`  
+日期：2026-12-01 · 角色：developer（C1）
+
+| 项 | 值 |
+|---|---|
+| 工作树 | `/Users/ericmr/orca/workspaces/DailyCheck-GitHub/rd-p0-prep-20261201` |
+| 分支 | `feat/rd-center-p0-prep-20261201` |
+| 基线 B | `0c39f0f724a14737c53f368b34a61a807aff534f`（在服 / 现行基线） |
+| 候选 H | `REPLACE_AFTER_COMMIT`（本打包提交 tip） |
+| tree | `REPLACE_AFTER_COMMIT` |
+| 旧最终候选（只读） | `dbc4570e5882c02765e20ae70d8ea14ef9f6a2e1` @ `/Users/ericmr/orca/workspaces/DailyCheck-GitHub/rd-center-remediation-20261130` |
+| 旧候选 fork 点 | `26ae90f970575e2a9624a42d79f32be6789d38a1` |
+
+## 相对 B 的提交列表（cherry-pick 链，不含 P1）
+
+见同目录 `commits-vs-base.txt`。语义对应旧链 `42eb63e…dbc4570` 共 8 个提交；合入现行基线时仅在 `f60a664` 等价提交上手工合并了 `order_ops` 与 RD 旁支角色计数。
+
+## 范围声明
+
+- **本树 / 本分支不含 P1 功能提交**（无试制/感官/过敏原/SOP 签收/业务采用写模型等新功能代码）。
+- `business_adoption=unverified` 仅为 P0 回读占位，标明业务采用未验证（P1）。
+- P1 工作另保留在其他工作树/分支（例如 `blairchen819-sudo/rd-p1-synth-20261201`），本阶段未合入。
