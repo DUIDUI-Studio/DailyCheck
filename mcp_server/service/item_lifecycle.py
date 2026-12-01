@@ -812,21 +812,21 @@ def update_item(
                     },
                     commit=False,
                 )
-                # 先提交有实际写入的仓；若该仓同时是门店冻结目标，commit 后立刻
-                # 再 BEGIN IMMEDIATE，保证主库 commit 前租户门店锁不中断。
+                # 非门店写入可先落盘；门店写入留在冻结事务内，待主库 commit
+                # 成功后再提交，避免「门店 commit → 重加锁」空窗被并发抢锁。
                 write_codes = {p["warehouse_code"] for p in planned}
-                for code in write_codes:
+                store_write_codes = write_codes & set(freeze_store_conns)
+                non_store_write_codes = write_codes - store_write_codes
+                for code in non_store_write_codes:
                     wh_db_map[code].commit()
                     committed_codes.append(code)
-                    if code in freeze_store_conns:
-                        try:
-                            wh_db_map[code].execute("BEGIN IMMEDIATE")
-                        except sqlite3.OperationalError as e:
-                            raise ValidationError(
-                                f"warehouse_busy:{code}:{e}"
-                            ) from None
                 conn.commit()
-                for sconn in freeze_store_conns.values():
+                for code in store_write_codes:
+                    wh_db_map[code].commit()
+                    committed_codes.append(code)
+                for scode, sconn in freeze_store_conns.items():
+                    if scode in store_write_codes:
+                        continue
                     try:
                         sconn.rollback()
                     except Exception:  # noqa: BLE001
