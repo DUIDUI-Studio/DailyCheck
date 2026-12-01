@@ -142,7 +142,14 @@ def test_rejected_submit_does_not_notify(store_env, monkeypatch):
     resp = _submit(store_env["client"])
 
     assert resp.status_code == 200
-    assert "提交失败" in resp.data.decode()
+    body = resp.data.decode()
+    # #69 后未绑定也会先以「无法提交 / 下架 / 未绑定」拦住；旧文案「提交失败」不再必现。
+    assert (
+        "提交失败" in body
+        or "无法提交" in body
+        or "未绑定" in body
+        or "未在门店绑定" in body
+    )
     assert calls == [], "提交失败仍触发了对外推送"
     assert _count_orders(store_env["master_path"]) == 0
 

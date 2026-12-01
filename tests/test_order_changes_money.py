@@ -134,7 +134,7 @@ def test_submit_cannot_freeze_price_under_a_forged_unit(money_env, monkeypatch, 
     monkeypatch.setattr(config, 'MULTI_WAREHOUSE_FULFILLMENT', multi)
     with closing(builder.connect(env['master_path'])) as master:
         cart = sop.get_or_create_cart(master, 1, 'store_one', None if multi else 'dc_alpha')
-        sop.add_cart_item(master, cart['id'], 201, 3, '箱')
-        with pytest.raises(ValueError, match='基础单位不一致'):
-            sop.submit_order(master, cart['id'], 1, None, None)
+        # Issue #144/#69: aux unit is rejected at add-to-cart; forged unit never reaches submit.
+        with pytest.raises(sop.CartUnitError, match='门店订货仅支持基础单位'):
+            sop.add_cart_item(master, cart['id'], 201, 3, '箱')
         assert master.execute('SELECT count(*) FROM store_orders').fetchone()[0] == 0
