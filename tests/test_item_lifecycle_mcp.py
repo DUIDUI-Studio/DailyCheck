@@ -554,3 +554,117 @@ def test_sync_rejects_unauthorized_warehouse_and_unbound_target(life_env):
             "sync_binding_category": True,
             "warehouse_codes": [STORE],
         })
+
+
+def test_rejects_category_mapping_conflict(life_env):
+    set_current_auth(_ctx([DC, STORE]))
+    cid = int(item_lifecycle_create_impl({
+        "actor_id": 6, "name": "冲突映射", "unit": "件", "category_code": "PRODUCE_TOOL",
+    })["canonical"]["id"])
+    item_lifecycle_set_source_impl({
+        "actor_id": 6, "canonical_id": cid, "source_warehouse_code": DC,
+    })
+    dc = sqlite3.connect(str(life_env["paths"][DC]))
+    dc.execute(
+        "INSERT INTO categories (name, canonical_code, created_at) VALUES (?, ?, ?)",
+        ("包材重复映射", "PACKAGING", TS),
+    )
+    before = dc.execute(
+        "SELECT category_id, unit_cost, selling_price FROM items WHERE canonical_id=?",
+        (cid,),
+    ).fetchone()
+    dc.commit()
+    dc.close()
+    with pytest.raises(ValidationError, match="category_mapping_conflict"):
+        item_lifecycle_update_impl({
+            "actor_id": 6,
+            "canonical_id": cid,
+            "category_code": "PACKAGING",
+            "warehouse_codes": [DC],
+        })
+    dc = sqlite3.connect(str(life_env["paths"][DC]))
+    after = dc.execute(
+        "SELECT category_id, unit_cost, selling_price FROM items WHERE canonical_id=?",
+        (cid,),
+    ).fetchone()
+    dc.close()
+    assert after == before
+
+
+def test_rejects_smuggled_admin_field_with_valid_price(life_env):
+    set_current_auth(_ctx([DC, STORE]))
+    cid = int(item_lifecycle_create_impl({
+        "actor_id": 6, "name": "夹带字段", "unit": "件", "category_code": "PACKAGING",
+    })["canonical"]["id"])
+    item_lifecycle_set_source_impl({
+        "actor_id": 6, "canonical_id": cid, "source_warehouse_code": DC,
+    })
+    with pytest.raises(ForbiddenError, match="forbidden_field"):
+        item_lifecycle_update_impl({
+            "actor_id": 6,
+            "canonical_id": cid,
+            "canonical_sku": "HACK",
+            "unit_cost": 10,
+            "selling_price": 20,
+            "warehouse_codes": [DC],
+        })
+    row = life_env["master"].execute(
+        "SELECT unit_cost, selling_price FROM canonical_items WHERE id=?", (cid,),
+    ).fetchone()
+    assert row["unit_cost"] in (None, 0) or float(row["unit_cost"] or 0) == 0
+    assert row["selling_price"] in (None, 0) or float(row["selling_price"] or 0) == 0
+
+
+def test_price_requires_all_bound_stores_in_explicit_scope(life_env):
+    set_current_auth(_ctx([DC, STORE, STORE2]))
+    cid = int(item_lifecycle_create_impl({
+        "actor_id": 6, "name": "共享履约价", "unit": "箱", "category_code": "PACKAGING",
+    })["canonical"]["id"])
+    item_lifecycle_set_source_impl({
+        "actor_id": 6, "canonical_id": cid, "source_warehouse_code": DC,
+    })
+    item_lifecycle_update_impl({
+        "actor_id": 6,
+        "canonical_id": cid,
+        "unit_cost": 10,
+        "selling_price": 20,
+        "warehouse_codes": [DC],
+    })
+    item_lifecycle_publish_impl({
+        "actor_id": 6, "canonical_id": cid, "store_warehouse_codes": [STORE, STORE2],
+    })
+    # 缩窄凭据后改价应拒绝：STORE2 已绑定但不在白名单
+    set_current_auth(_ctx([DC, STORE]))
+    with pytest.raises(ForbiddenError, match="forbidden_price_affects_store"):
+        item_lifecycle_update_impl({
+            "actor_id": 6,
+            "canonical_id": cid,
+            "unit_cost": 11,
+            "selling_price": 30,
+            "warehouse_codes": [DC, STORE],
+        })
+    # 凭据够大但未显式列出 STORE2 也拒绝
+    set_current_auth(_ctx([DC, STORE, STORE2]))
+    with pytest.raises(ValidationError, match="price_requires_explicit_store"):
+        item_lifecycle_update_impl({
+            "actor_id": 6,
+            "canonical_id": cid,
+            "unit_cost": 11,
+            "selling_price": 30,
+            "warehouse_codes": [DC, STORE],
+        })
+    # 显式覆盖全部已绑定门店后可改
+    updated = item_lifecycle_update_impl({
+        "actor_id": 6,
+        "canonical_id": cid,
+        "unit_cost": 11,
+        "selling_price": 30,
+        "warehouse_codes": [DC, STORE, STORE2],
+    })
+    assert float(updated["canonical"]["selling_price"]) == 30
+    for store in (STORE, STORE2):
+        items = sop.list_available_dc_items(
+            life_env["master"], DC, store_warehouse_code=store,
+        )
+        hit = next(i for i in items if int(i["canonical_id"]) == cid)
+        assert float(hit["unit_price"]) == 30
