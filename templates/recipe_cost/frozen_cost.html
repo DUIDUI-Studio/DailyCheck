@@ -1,0 +1,24 @@
+{% extends "recipe_cost/base_recipe.html" %}
+{% block title %}冻结成本 · {{ name }}{% endblock %}
+{% block recipe_content %}
+<div class="list-head">
+  <h2>冻结成本 · {{ name }}</h2>
+  <a class="btn" href="{{ url_for('recipe_cost.recipe_versions_history', recipe_type=kind, recipe_id=rid) }}">← 返回版本历史</a>
+</div>
+
+<table>
+  <tr><th>项目</th><th>值</th></tr>
+  <tr><td>配方版本</td><td>V{{ cost.version or '—' }}（id {{ cost.version_id or '—' }}）</td></tr>
+  <tr><td>取价/冻结时点</td><td>{{ cost.price_at or '—' }}</td></tr>
+  <tr><td>成本模式</td><td>{{ cost.cost_mode or '—' }}</td></tr>
+  <tr><td>完整度</td><td>{{ cost.completeness or '—' }}</td></tr>
+  <tr><td>可用出成（克）</td><td>{{ cost.usable_yield_g if cost.usable_yield_g is not none else '—' }}</td></tr>
+  <tr><td>采购批成本（元）</td><td>{{ cost.batch_cost_purchase if cost.batch_cost_purchase is not none else '缺项' }}</td></tr>
+  <tr><td>门店供货批成本（元）</td><td>{{ cost.batch_cost_supply if cost.batch_cost_supply is not none else '缺项' }}</td></tr>
+  <tr><td>采购单位成本（元/kg）</td><td>{{ cost.unit_cost_per_kg_purchase if cost.unit_cost_per_kg_purchase is not none else '—' }}</td></tr>
+  <tr><td>门店供货单位成本（元/kg）</td><td>{{ cost.unit_cost_per_kg_supply if cost.unit_cost_per_kg_supply is not none else '—' }}</td></tr>
+  <tr><td>缺项</td><td>{{ cost.missing|join(', ') if cost.missing else '无' }}</td></tr>
+</table>
+
+<p class="muted">采购口径对应品项 <code>unit_cost</code>；门店供货口径对应 <code>selling_price</code>。本页为只读冻结复算，不代表业务签收。</p>
+{% endblock %}
