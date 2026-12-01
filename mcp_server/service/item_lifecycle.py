@@ -500,20 +500,39 @@ def _update_master_fields(master_conn, canonical_id: int, fields: dict[str, Any]
     return cp.get_canonical_item_detail(master_conn, canonical_id)
 
 
-def _restore_binding(wh_conn, item_id: int, before: dict[str, Any]) -> None:
-    wh_conn.execute(
-        """UPDATE items
-           SET category_id=?, unit_cost=?, selling_price=?, updated_at=?
-           WHERE id=?""",
-        (
-            before["category_id"],
-            before["unit_cost"],
-            before["selling_price"],
-            _now(),
-            item_id,
-        ),
-    )
-    wh_conn.commit()
+def _restore_binding(db_path: str, item_id: int, before: dict[str, Any]) -> None:
+    """Restore binding via a fresh connection, including original updated_at."""
+    last_exc: Exception | None = None
+    for _ in range(8):
+        conn = _open_warehouse(db_path)
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute(
+                """UPDATE items
+                   SET category_id=?, unit_cost=?, selling_price=?, updated_at=?
+                   WHERE id=?""",
+                (
+                    before["category_id"],
+                    before["unit_cost"],
+                    before["selling_price"],
+                    before.get("updated_at") or _now(),
+                    item_id,
+                ),
+            )
+            conn.commit()
+            return
+        except Exception as exc:  # noqa: BLE001
+            last_exc = exc
+            try:
+                conn.rollback()
+            except Exception:  # noqa: BLE001
+                pass
+        finally:
+            try:
+                conn.close()
+            except Exception:  # noqa: BLE001
+                pass
+    raise ValidationError(f"binding_restore_failed:{last_exc}")
 
 
 def update_item(
@@ -616,8 +635,14 @@ def update_item(
                         raise ValidationError(
                             f"binding_not_found:{code}"
                         )
+                    # updated_at may be absent on very old rows.
+                    try:
+                        prior_updated = binding["updated_at"]
+                    except (KeyError, IndexError):
+                        prior_updated = None
                     plan: dict[str, Any] = {
                         "warehouse_code": code,
+                        "db_path": wh["db_path"],
                         "item_id": int(binding["id"]),
                         "before": {
                             "category_id": binding["category_id"],
@@ -627,6 +652,7 @@ def update_item(
                             "is_active": int(binding["is_active"] or 0),
                             "is_orderable": int(binding["is_orderable"] or 0),
                             "sku": binding["sku"],
+                            "updated_at": prior_updated,
                         },
                     }
                     if want_category_sync:
@@ -719,6 +745,9 @@ def update_item(
                     if clean
                     else cp.get_canonical_item_detail(conn, cid)
                 )
+                # commit 前最后一次影响面检查：若期间有新门店绑定，拒绝并回滚未提交写。
+                if want_price:
+                    _assert_price_store_scope(ctx, conn, cid, tenant_id, targets)
                 # 全部仓已持有写锁后再依次 commit；任一失败则回滚未提交仓并补偿。
                 for code, wh_conn in wh_db_map.items():
                     wh_conn.commit()
@@ -740,7 +769,7 @@ def update_item(
                         continue
                     try:
                         _restore_binding(
-                            wh_db_map[plan["warehouse_code"]],
+                            plan["db_path"],
                             plan["item_id"],
                             plan["before"],
                         )
