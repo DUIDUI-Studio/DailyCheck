@@ -1,6 +1,7 @@
 """门店订单 MCP 写服务：复用 Web 纯函数，仅补 token ACL 与操作者校验。
 
-不开放收货、取消、变更接受；不授予库存调整 / 主数据 / 平台管理路径。
+收货经 ``receive_store_order`` 开放（显式 ``order.receive``，不走 Web manager
+阶梯）；仍不开放取消、变更接受；不授予库存调整 / 主数据 / 平台管理路径。
 写操作要求 token 显式仓库白名单（``allowed_warehouses is None`` 拒绝写入），
 并要求经典 token 绑定非管理员 ``bound_actor_id``；调用方 ``actor_id`` 须与之
 一致（可省略则用绑定主体）。MCP 发货只认显式 ``order.ship``，不走 Web staff 阶梯。
@@ -337,6 +338,80 @@ def create_store_order(
                 "status_history": [],
             }
         return {"applied": True, "replayed": False, **_shape_write_detail(result)}
+
+
+def receive_store_order(
+    ctx: AuthContext,
+    *,
+    order_id: object,
+    actor_id: object,
+    op_no: object,
+    item_qty: object,
+    note: str | None = None,
+) -> dict:
+    """Receive shipped quantities into the order's destination warehouse."""
+    _require_write_scope(ctx)
+    try:
+        oid = int(order_id)
+    except (TypeError, ValueError):
+        raise ValidationError("order_id required") from None
+    key = str(op_no or "").strip()
+    if not key:
+        raise ValidationError("op_no required")
+    if not isinstance(item_qty, dict) or not item_qty:
+        raise ValidationError("item_qty required")
+    parsed: dict[int, float] = {}
+    for raw_id, raw_qty in item_qty.items():
+        try:
+            item_id = int(raw_id)
+            qty = float(raw_qty)
+        except (TypeError, ValueError):
+            raise ValidationError("invalid item_qty") from None
+        if qty <= 0:
+            raise ValidationError("line quantities must be positive")
+        if item_id in parsed:
+            raise ValidationError("duplicate item_qty")
+        parsed[item_id] = qty
+
+    with master_connection(read_only=False) as conn:
+        actor, tenant_id = _resolve_write_actor(ctx, conn, actor_id)
+        if not _is_visible(conn, oid, ctx.allowed_warehouses):
+            raise NotFoundError("not_found")
+        order = sop.get_order_detail(conn, oid)
+        if order is None:
+            raise NotFoundError("not_found")
+        store = str(order["store_warehouse_code"] or "").strip()
+        if not store:
+            raise ValidationError("receiving warehouse missing")
+        _require_warehouses(ctx, store)
+        _require_actor_permission(conn, actor, tenant_id, [store], "order.receive")
+        try:
+            result = sop.receive_partial(
+                conn,
+                sop.open_warehouse_db,
+                order_id=oid,
+                op_no=key,
+                item_qty=parsed,
+                received_by=actor,
+                note=note,
+            )
+        except (ValueError, PermissionError) as exc:
+            raise WriteError("receive_rejected", str(exc)) from exc
+        detail = sop.get_order_detail(conn, oid)
+    replayed = bool(result.get("idempotent"))
+    return {
+        "applied": not replayed,
+        "replayed": replayed,
+        "op_no": key,
+        "receiving_warehouse_code": store,
+        "receive": {
+            "receipts": result.get("receipts", []),
+            "new_order_status": result.get("new_order_status"),
+            "is_fully_received": result.get("is_fully_received"),
+            "transitioned_to_delivered": result.get("transitioned_to_delivered"),
+        },
+        **_shape_write_detail(detail or {}),
+    }
 
 
 def submit_store_order_change(

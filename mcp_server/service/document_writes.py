@@ -24,6 +24,8 @@ class Payload:
     effective: Decimal
     doc_no: str | None
     line_no: str | None
+    batch_code: str | None = None
+    created_by: int | None = None
 
     @property
     def quantity(self):
@@ -65,7 +67,17 @@ def positive_number(value, name):
     return number
 
 
-def validate(item_id, quantity, reason, doc_no, line_no, factor):
+def validate(
+    item_id,
+    quantity,
+    reason,
+    doc_no,
+    line_no,
+    factor,
+    *,
+    batch_code=OMITTED,
+    created_by=OMITTED,
+):
     if type(item_id) is not int or item_id <= 0:
         raise ValidationError("invalid_item_id")
     if reason is not None and not isinstance(reason, str):
@@ -98,7 +110,19 @@ def validate(item_id, quantity, reason, doc_no, line_no, factor):
                 raise ValidationError("quantity_out_of_range")
     except (InvalidOperation, OverflowError, ValueError):
         raise ValidationError("quantity_out_of_range") from None
-    return Payload(item_id, canonical(qty), canonical(multiple), effective, doc_no, line_no)
+    if batch_code is OMITTED:
+        batch = None
+    else:
+        batch = identity(batch_code, "batch_code", 128, 512)
+    actor = None
+    if created_by is not OMITTED:
+        if type(created_by) is not int or created_by <= 0:
+            raise ValidationError("invalid_created_by")
+        actor = created_by
+    return Payload(
+        item_id, canonical(qty), canonical(multiple), effective, doc_no, line_no,
+        batch, actor,
+    )
 
 
 def authorize(warehouse_code, ctx):
@@ -148,6 +172,16 @@ def replay(conn, direction, payload, key):
         or Decimal(str(row["requested_quantity"])) != payload.effective
     ):
         raise WriteError("document_line_state_conflict", "document_line_state_conflict")
+    # Gene purchase receipt fields: mismatch must not rewrite the original row.
+    if payload.batch_code is not None or payload.created_by is not None:
+        keys = set(row.keys())
+        row_batch = row["batch_code"] if "batch_code" in keys else None
+        row_by = row["created_by"] if "created_by" in keys else None
+        if row_batch != payload.batch_code:
+            raise WriteError("document_conflict", "document_line_payload_mismatch")
+        if payload.created_by is not None:
+            if row_by is None or int(row_by) != int(payload.created_by):
+                raise WriteError("document_conflict", "document_line_payload_mismatch")
     return row
 
 
@@ -157,7 +191,8 @@ def json_number(canonical_text):
 
 
 def result(row, direction, warehouse_code, replayed):
-    return {
+    keys = set(row.keys())
+    out = {
         "id": row["id"],
         "item_id": row["item_id"],
         "quantity": float(row["requested_quantity"]),
@@ -171,6 +206,11 @@ def result(row, direction, warehouse_code, replayed):
         "replayed": replayed,
         "applied": not replayed,
     }
+    if "batch_code" in keys:
+        out["batch_code"] = row["batch_code"]
+    if "created_by" in keys:
+        out["created_by"] = row["created_by"]
+    return out
 
 
 def create(direction, payload, warehouse_code, wh, reason, connection, writer):
@@ -192,15 +232,22 @@ def create(direction, payload, warehouse_code, wh, reason, connection, writer):
                         raise NotFoundError("item_not_found")
                     if direction == "outbound" and float(stock["quantity"]) < payload.quantity:
                         raise ValidationError("insufficient_stock")
+                    writer_kwargs = {
+                        "doc_no": payload.doc_no,
+                        "line_no": payload.line_no,
+                        "input_quantity": payload.input_quantity,
+                        "factor": payload.factor,
+                    }
+                    if payload.batch_code is not None:
+                        writer_kwargs["batch_code"] = payload.batch_code
+                    if payload.created_by is not None:
+                        writer_kwargs["created_by"] = payload.created_by
                     created = writer(
                         conn,
                         payload.item_id,
                         payload.quantity,
                         reason,
-                        doc_no=payload.doc_no,
-                        line_no=payload.line_no,
-                        input_quantity=payload.input_quantity,
-                        factor=payload.factor,
+                        **writer_kwargs,
                     )
                     req_id = created["id"] if isinstance(created, dict) else created
                     row = conn.execute(

@@ -89,10 +89,12 @@ ROLE_PACKAGES: dict[str, frozenset[str]] = {
     }),
     "viewer": frozenset({"item.view", "report.view", "report.export"}),
     "finance": frozenset({"item.view", "report.view", "report.export", "report.cost.view"}),
-    # 订单专属旁支：仅订单读写操作点，不含库存调整 / 主数据 / 平台管理。
-    # 用于 Gene 等需审核/发货/建单/变更申请，但不能拿到 manager 包库存写权的主体。
+    # 订单/入库专属旁支：审核发货建单 + 收货与采购到货入账。
+    # 不含库存调整 / 出库 / 主数据 / 平台管理（仍禁止用 manager 包绕道）。
+    # Gene 等同仓只能绑一个 builtin 包，故在此扩展而非另开 inbound_ops。
     "order_ops": frozenset({
         "order.create", "order.approve", "order.ship", "transfer.create",
+        "order.receive", "stock.restock",
     }),
     # 品项生命周期旁支：建档/更新白名单字段/发布/可订下架。
     # 不含价格、库存调整、全局 canonical 管理或平台权；缺货停订仍走 routing_*。
@@ -114,7 +116,7 @@ LADDER_ROLE_CODES: tuple[str, ...] = ("staff", "manager", "admin")
 # 权限数契约（播种断言 / 测试核对基准）
 BUILTIN_PACKAGE_SIZES: dict[str, int] = {
     "staff": 10, "manager": 18, "admin": 19, "viewer": 3, "finance": 4,
-    "order_ops": 4, "item_ops": 4,
+    "order_ops": 6, "item_ops": 4,
 }
 
 # 角色显示名 + rank（rank=None 表示旁支，不参与阶梯）

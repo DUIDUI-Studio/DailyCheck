@@ -94,19 +94,25 @@ def create_restock(
     line_no: str | None = None,
     input_quantity: str | None = None,
     factor: str = "1",
+    created_by: int | None = None,
+    batch_code: str | None = None,
 ) -> dict:
     """Create inbound restock: INSERT restock_requests + update stock.
 
-    Mirrors blueprints/restock.py restock_submit() exactly.
+    Mirrors blueprints/restock.py restock_submit(); Gene purchase receive may
+    additionally stamp created_by / batch_code on the request row.
     """
     import datetime
     now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     cur = conn.execute(
         """INSERT INTO restock_requests
            (item_id, requested_quantity, reason, status, created_at,
-            doc_no, line_no, input_quantity, factor)
-           VALUES (?, ?, ?, '入库', ?, ?, ?, ?, ?)""",
-        (item_id, quantity, reason or "", now, doc_no, line_no, input_quantity, factor),
+            doc_no, line_no, input_quantity, factor, created_by, batch_code)
+           VALUES (?, ?, ?, '入库', ?, ?, ?, ?, ?, ?, ?)""",
+        (
+            item_id, quantity, reason or "", now, doc_no, line_no,
+            input_quantity, factor, created_by, batch_code,
+        ),
     )
     req_id = int(cur.lastrowid)
     if doc_no is not None:
@@ -123,10 +129,15 @@ def create_restock(
     )
     if updated.rowcount != 1:
         raise ValueError("item_stock_update_failed")
+    note = f"补货记录#{req_id}入库"
+    if batch_code:
+        note = f"{note} batch={batch_code}"
+    if created_by is not None:
+        note = f"{note} by={created_by}"
     cur2 = conn.execute(
         """INSERT INTO stock_movements (item_id, action, delta, note, created_at)
            VALUES (?, '补货入库', ?, ?, ?)""",
-        (item_id, quantity, f"补货记录#{req_id}入库", now),
+        (item_id, quantity, note, now),
     )
     return {"id": req_id, "movement_id": cur2.lastrowid}
 

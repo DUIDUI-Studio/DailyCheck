@@ -5,6 +5,9 @@ from mcp_server.infra.errors import ForbiddenError
 from mcp_server.service.auth import check_path, check_warehouse, resolve_ctx
 from mcp_server.service.inbound import create_restock as svc_create_restock
 from mcp_server.service.inbound import list_restock as svc_list_restock
+from mcp_server.service.purchase_receive import receive_purchase as svc_receive_purchase
+
+PURCHASE_RECEIVE_PATH = "/api/v1/restock/receive"
 
 
 def _get_ctx():
@@ -14,6 +17,10 @@ def _get_ctx():
     AuthMiddleware); falls back to the process env token for stdio.
     """
     return resolve_ctx()
+
+
+def _check_write_path(ctx, path: str) -> bool:
+    return check_path(ctx, "POST", path) or check_path(ctx, "POST", path + "/")
 
 
 def restock_create_impl(args: dict, *, ctx=None) -> dict:
@@ -29,6 +36,25 @@ def restock_create_impl(args: dict, *, ctx=None) -> dict:
     return svc_create_restock(
         item_id, quantity, warehouse_code, ctx, reason,
         **{name: args[name] for name in ("doc_no", "line_no", "factor") if name in args},
+    )
+
+
+def purchase_receive_impl(args: dict, *, ctx=None) -> dict:
+    """Gene purchase arrival: source doc/line + batch + bound operator required."""
+    ctx = ctx if ctx is not None else _get_ctx()
+    if not _check_write_path(ctx, PURCHASE_RECEIVE_PATH):
+        raise ForbiddenError("forbidden_path")
+    return svc_receive_purchase(
+        ctx,
+        warehouse_code=args.get("warehouse_code"),
+        item_id=args.get("item_id"),
+        quantity=args.get("quantity"),
+        doc_no=args.get("doc_no"),
+        line_no=args.get("line_no"),
+        batch_code=args.get("batch_code"),
+        actor_id=args.get("actor_id"),
+        reason=args.get("reason"),
+        factor=args.get("factor", 1),
     )
 
 

@@ -125,7 +125,21 @@ def down_production_snapshots(conn: sqlite3.Connection) -> None:
     _production_compatibility_guards(conn, enable=True)
 
 
+def up_restock_receipt_fields(conn: sqlite3.Connection) -> None:
+    from db import migrate_warehouse_restock_receipt_columns
+
+    migrate_warehouse_restock_receipt_columns(conn)
+
+
+def down_restock_receipt_fields(conn: sqlite3.Connection) -> None:
+    """Restamp-only rollback: retain created_by/batch_code columns."""
+    cols = {row[1] for row in conn.execute("PRAGMA table_info(restock_requests)")}
+    if "created_by" not in cols or "batch_code" not in cols:
+        raise RuntimeError("restock receipt schema missing")
+
+
 WAREHOUSE_MIGRATIONS = [
     (7, "document line write contract", up_document_lines, down_document_lines),
     (8, "production measurement snapshots", up_production_snapshots, down_production_snapshots),
+    (9, "restock receipt operator and batch", up_restock_receipt_fields, down_restock_receipt_fields),
 ]

@@ -3,8 +3,8 @@
     "bot_approved": 22,
     "canonical": 13,
     "external_subset": 19,
-    "runtime": 49,
-    "writes": 22
+    "runtime": 51,
+    "writes": 24
   },
   "generated_from": "mcp_server/protocol/registry.py",
   "notes": [
@@ -483,6 +483,153 @@
         "tests/test_mcp_registry.py::test_registered_tool_real_serialized_shape[restock_list]"
       ],
       "title": "List Restocks"
+    },
+    {
+      "access": {
+        "method": "POST",
+        "path": "/api/v1/restock/receive",
+        "path_enforcement": "handler",
+        "warehouse_scope": "warehouse must be in token scope; bound actor holds stock.restock"
+      },
+      "bot_approved": false,
+      "compatibility": "preserved-input-description-and-TextContent-JSON",
+      "description": "Gene purchase arrival posting. Reuses the restock document-write transaction. Requires a bound non-admin operator with stock.restock on the target warehouse, paired doc_no/line_no, batch_code, and quantity/factor. Identical replay returns replayed=true; conflicting payload fields reject without rewriting stock.",
+      "domain": "inbound",
+      "external_subset": false,
+      "handler": "mcp_server.protocol.tools.inbound:purchase_receive_impl",
+      "inputSchema": {
+        "properties": {
+          "actor_id": {
+            "description": "Must match token bound_actor_id when presented",
+            "type": "integer"
+          },
+          "batch_code": {
+            "description": "Caller batch / lot receipt identity",
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "doc_no": {
+            "description": "Opaque source document identity",
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "factor": {
+            "default": 1,
+            "description": "Source-to-base multiplier before 2dp HALF_EVEN",
+            "exclusiveMinimum": 0,
+            "type": "number"
+          },
+          "item_id": {
+            "type": "integer"
+          },
+          "line_no": {
+            "description": "Opaque source line identity",
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "quantity": {
+            "exclusiveMinimum": 0,
+            "type": "number"
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "warehouse_code": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "warehouse_code",
+          "item_id",
+          "quantity",
+          "doc_no",
+          "line_no",
+          "batch_code"
+        ],
+        "type": "object"
+      },
+      "mode": "write",
+      "name": "purchase_receive",
+      "output_contract": {
+        "kind": "minimum-json-shape",
+        "schema": {
+          "properties": {
+            "applied": {
+              "type": "boolean"
+            },
+            "doc_no": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "factor": {
+              "type": "number"
+            },
+            "id": {
+              "type": "integer"
+            },
+            "input_quantity": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "item_id": {
+              "type": "integer"
+            },
+            "line_no": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "quantity": {
+              "type": "number"
+            },
+            "replayed": {
+              "type": "boolean"
+            },
+            "rolled_back": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "status": {
+              "type": "string"
+            },
+            "warehouse_code": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "item_id",
+            "quantity",
+            "warehouse_code",
+            "doc_no",
+            "line_no",
+            "input_quantity",
+            "factor",
+            "status",
+            "rolled_back",
+            "replayed",
+            "applied"
+          ],
+          "type": "object"
+        }
+      },
+      "tests": [
+        "tests/test_mcp_registry.py::test_registered_tool_real_serialized_shape[purchase_receive]"
+      ],
+      "title": "Receive Purchase Arrival"
     },
     {
       "access": {
@@ -2671,6 +2818,101 @@
         "tests/test_mcp_registry.py::test_registered_tool_real_serialized_shape[store_order_ship]"
       ],
       "title": "Ship Store Order Lines"
+    },
+    {
+      "access": {
+        "method": "POST",
+        "path": "/api/v1/store-orders/<id>/receive",
+        "path_enforcement": "handler",
+        "warehouse_scope": "receiving warehouse must be in token scope; actor holds order.receive"
+      },
+      "bot_approved": false,
+      "compatibility": "preserved-input-description-and-TextContent-JSON",
+      "description": "Receive shipped quantities into the order destination warehouse via receive_partial. Token must bind a non-admin operator; actor_id must match and hold explicit order.receive on the receiving warehouse (MCP does not use the Web manager/admin ladder). op_no is the idempotency key; identical replay returns replayed=true.",
+      "domain": "store_order",
+      "external_subset": false,
+      "handler": "mcp_server.protocol.tools.store_order:store_order_receive_impl",
+      "inputSchema": {
+        "properties": {
+          "actor_id": {
+            "type": "integer"
+          },
+          "item_qty": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "description": "Map of store_order_items.id -> positive qty",
+            "type": "object"
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "op_no": {
+            "description": "Caller-supplied idempotency key",
+            "type": "string"
+          },
+          "order_id": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "order_id",
+          "op_no",
+          "item_qty"
+        ],
+        "type": "object"
+      },
+      "mode": "write",
+      "name": "store_order_receive",
+      "output_contract": {
+        "kind": "minimum-json-shape",
+        "schema": {
+          "properties": {
+            "applied": {
+              "type": "boolean"
+            },
+            "op_no": {
+              "type": "string"
+            },
+            "order": {
+              "properties": {
+                "id": {
+                  "type": "integer"
+                },
+                "status": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "status"
+              ],
+              "type": "object"
+            },
+            "receiving_warehouse_code": {
+              "type": "string"
+            },
+            "replayed": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "applied",
+            "replayed",
+            "op_no",
+            "receiving_warehouse_code",
+            "order"
+          ],
+          "type": "object"
+        }
+      },
+      "tests": [
+        "tests/test_mcp_registry.py::test_registered_tool_real_serialized_shape[store_order_receive]"
+      ],
+      "title": "Receive Store Order Lines"
     },
     {
       "access": {

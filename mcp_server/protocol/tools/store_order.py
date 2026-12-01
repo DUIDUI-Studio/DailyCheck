@@ -8,10 +8,11 @@
   - ``POST /api/v1/store-orders``                         —— 创建
   - ``POST /api/v1/store-orders/<id>/review``             —— 审核
   - ``POST /api/v1/store-orders/<id>/ship``               —— 发货
+  - ``POST /api/v1/store-orders/<id>/receive``            —— 收货入账
   - ``POST /api/v1/store-orders/<id>/changes``            —— 提交变更申请
 
-仓库级：读 = 任一参与仓可见全单；写按动作收紧（全参与仓审批、行来源仓发货等）。
-不开放收货、取消、变更接受；写服务拒绝未限定仓库白名单的 token。
+仓库级：读 = 任一参与仓可见全单；写按动作收紧（全参与仓审批、行来源仓发货、
+收货仓收货等）。不开放取消、变更接受；写服务拒绝未限定仓库白名单的 token。
 """
 from __future__ import annotations
 
@@ -28,6 +29,9 @@ from mcp_server.service.store_order_writes import (
     create_store_order as svc_create_store_order,
 )
 from mcp_server.service.store_order_writes import (
+    receive_store_order as svc_receive_store_order,
+)
+from mcp_server.service.store_order_writes import (
     review_store_order as svc_review_store_order,
 )
 from mcp_server.service.store_order_writes import (
@@ -42,6 +46,7 @@ DETAIL_PATH = "/api/v1/store-orders/<id>"
 CREATE_PATH = "/api/v1/store-orders"
 REVIEW_PATH = "/api/v1/store-orders/<id>/review"
 SHIP_PATH = "/api/v1/store-orders/<id>/ship"
+RECEIVE_PATH = "/api/v1/store-orders/<id>/receive"
 CHANGE_PATH = "/api/v1/store-orders/<id>/changes"
 
 
@@ -111,6 +116,21 @@ def store_order_ship_impl(args: dict, *, ctx=None) -> dict:
         op_no=args.get("op_no"),
         line_qty=args.get("line_qty"),
         tracking_note=args.get("tracking_note"),
+    )
+
+
+def store_order_receive_impl(args: dict, *, ctx=None) -> dict:
+    """按行收货入账；收货仓须持 order.receive；op_no 幂等。"""
+    ctx = ctx if ctx is not None else _ctx()
+    if not _check_write_path(ctx, RECEIVE_PATH):
+        raise ForbiddenError("forbidden_path")
+    return svc_receive_store_order(
+        ctx,
+        order_id=args.get("order_id"),
+        actor_id=args.get("actor_id"),
+        op_no=args.get("op_no"),
+        item_qty=args.get("item_qty"),
+        note=args.get("note"),
     )
 
 

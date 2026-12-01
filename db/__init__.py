@@ -1632,7 +1632,8 @@ def init_warehouse_db(db_path: Path, seed_categories=None) -> None:
 #   v6 → stock_movements.op_no（多仓履约发货/收货回链）
 #   v7 → document line identity/conversion and permanent write journal (#87)
 #   v8 → production run and ingredient measurement snapshots (#53)
-WAREHOUSE_SCHEMA_VERSION = 8
+#   v9 → restock receipt operator/batch for Gene purchase receive (#71)
+WAREHOUSE_SCHEMA_VERSION = 9
 
 
 def migrate_warehouse_db_columns(db_path: Path) -> None:
@@ -1825,6 +1826,24 @@ def _migrate_warehouse_baseline(db_path: Path) -> None:
         conn.execute("PRAGMA user_version = 6")
         conn.commit()
 
+
+
+def migrate_warehouse_restock_receipt_columns(conn: sqlite3.Connection) -> None:
+    """Registered v9 helper; caller owns transaction and version stamp."""
+    columns = {
+        "created_by": "INTEGER DEFAULT NULL",
+        "batch_code": "TEXT DEFAULT NULL",
+    }
+    existing = {r[1]: r for r in conn.execute("PRAGMA table_info(restock_requests)")}
+    for name, definition in columns.items():
+        if name not in existing:
+            conn.execute(f"ALTER TABLE restock_requests ADD COLUMN {name} {definition}")
+    actual = {r[1]: r for r in conn.execute("PRAGMA table_info(restock_requests)")}
+    for name, definition in columns.items():
+        col = actual[name]
+        kind = definition.split()[0].upper()
+        if col[2].upper() != kind or col[3] != 0:
+            raise RuntimeError(f"incompatible restock receipt column: restock_requests.{name}")
 
 
 def migrate_warehouse_document_columns(conn: sqlite3.Connection) -> None:

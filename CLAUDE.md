@@ -134,12 +134,12 @@ docs/
   superpowers/             # 开发计划文档
 ```
 
-## MCP 服务器（49 个工具）
+## MCP 服务器（51 个工具）
 
 权威登记：`mcp_server/protocol/registry.py`；完整生成台账与实调输出契约见
 [`registry.md`](docs/integrations/dailycheck-mcp/registry.md) / `registry.json`。
-`python -m scripts.mcp_contracts --check` 校验49项与实现/生成文档，外部 `tools.json`
-明确仅19项；Bot批准池仍22项，七项canonical写与品项生命周期写禁止Bot执行。
+`python -m scripts.mcp_contracts --check` 校验51项与实现/生成文档，外部 `tools.json`
+明确仅19项；Bot批准池仍22项，七项canonical写、品项生命周期写与 Gene 入库写禁止Bot执行。
 
 通过 Model Context Protocol 提供 AI Agent 数据访问能力。支持两种传输模式：
 - **stdio**: 本地 Claude Code 使用（`flask mcp`）
@@ -153,6 +153,7 @@ docs/
 | `movements_list` | 近期库存变动流水 |
 | `restock_create` | 创建入库记录 |
 | `restock_list` | 列出入库记录 |
+| `purchase_receive` | 采购到货入账（源单行/批次/绑定操作者；同事务入账） |
 | `outbound_create` | 创建出库申请（扣减库存） |
 | `outbound_list` | 列出出库申请 |
 | `outbound_rollback` | 回滚出库申请 |
@@ -178,6 +179,7 @@ docs/
 | `store_order_detail` | 单张门店订单详情（只读；头 + 明细 + 发货 + 收货 + 状态历史） |
 | `store_order_review` | 审核门店订单（批准/拒绝；须覆盖全部参与仓） |
 | `store_order_ship` | 按行来源仓发货（op_no 幂等） |
+| `store_order_receive` | 按行收货入账（收货仓 order.receive；op_no 幂等） |
 | `store_order_create` | 创建门店订货或总仓调货 |
 | `store_order_change_submit` | 提交订单变更申请（不接受） |
 | `item_lifecycle_list` | Gene 品项生命周期：列主数据 |
