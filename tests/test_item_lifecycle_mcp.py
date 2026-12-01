@@ -284,3 +284,88 @@ def test_set_orderable_on_source_after_publish(life_env):
         life_env["master"], DC, store_warehouse_code=STORE,
     )
     assert cid not in {int(i["canonical_id"]) for i in items}
+
+
+def test_audit_receipt_fields_for_non_admin_actor(life_env):
+    """脱敏审计回执字段：操作者/动作/品项/门店，不依赖扩权读接口。"""
+    set_current_auth(_ctx([DC, STORE]))
+    cid = int(item_lifecycle_create_impl({
+        "actor_id": 6, "name": "审计样例", "unit": "件", "category_code": "PACKAGING",
+        "aux_unit": "盒", "aux_rate": 12,
+    })["canonical"]["id"])
+    item_lifecycle_set_source_impl({
+        "actor_id": 6, "canonical_id": cid, "source_warehouse_code": DC,
+    })
+    item_lifecycle_publish_impl({
+        "actor_id": 6, "canonical_id": cid, "store_warehouse_codes": [STORE],
+    })
+    rows = life_env["master"].execute(
+        """SELECT actor_id, username, action, canonical_id, warehouse_codes_json
+           FROM item_lifecycle_audit WHERE canonical_id=? ORDER BY id""",
+        (cid,),
+    ).fetchall()
+    assert rows
+    assert all(int(r["actor_id"]) == 6 for r in rows)
+    assert all(r["username"] for r in rows)
+    assert {r["action"] for r in rows} >= {
+        "item_lifecycle.create", "item_lifecycle.set_source", "item_lifecycle.publish",
+    }
+    assert all(int(r["canonical_id"]) == cid for r in rows)
+    publish = [r for r in rows if r["action"] == "item_lifecycle.publish"][0]
+    assert STORE in publish["warehouse_codes_json"]
+
+
+def test_delist_keeps_stock_movements_traceable(life_env):
+    """有入出库流水的合成品：下架后 is_active/流水仍可追溯。"""
+    set_current_auth(_ctx([DC, STORE]))
+    cid = int(item_lifecycle_create_impl({
+        "actor_id": 6, "name": "可追溯下架", "unit": "件", "category_code": "PACKAGING",
+    })["canonical"]["id"])
+    item_lifecycle_set_source_impl({
+        "actor_id": 6, "canonical_id": cid, "source_warehouse_code": DC,
+    })
+    item_lifecycle_publish_impl({
+        "actor_id": 6, "canonical_id": cid, "store_warehouse_codes": [STORE],
+    })
+    store = sqlite3.connect(str(life_env["paths"][STORE]))
+    item_id = store.execute(
+        "SELECT id FROM items WHERE canonical_id=?", (cid,),
+    ).fetchone()[0]
+    store.execute(
+        "UPDATE items SET quantity=? WHERE id=?", (20.0, item_id),
+    )
+    store.execute(
+        "INSERT INTO stock_movements (item_id, action, delta, note, created_at) "
+        "VALUES (?, '入库', 20, 'synth-in', ?)",
+        (item_id, TS),
+    )
+    store.execute(
+        "INSERT INTO stock_movements (item_id, action, delta, note, created_at) "
+        "VALUES (?, '出库', -3, 'synth-out', ?)",
+        (item_id, TS),
+    )
+    store.commit()
+    before = store.execute(
+        "SELECT action, delta, note FROM stock_movements WHERE item_id=? ORDER BY id",
+        (item_id,),
+    ).fetchall()
+    store.close()
+    assert len(before) == 2
+
+    delisted = item_lifecycle_delist_impl({
+        "actor_id": 6, "canonical_id": cid, "store_warehouse_code": STORE,
+    })
+    assert delisted["is_orderable"] is False
+    assert delisted["is_active"] == 1
+
+    store = sqlite3.connect(str(life_env["paths"][STORE]))
+    row = store.execute(
+        "SELECT is_orderable, is_active, quantity FROM items WHERE id=?", (item_id,),
+    ).fetchone()
+    after = store.execute(
+        "SELECT action, delta, note FROM stock_movements WHERE item_id=? ORDER BY id",
+        (item_id,),
+    ).fetchall()
+    store.close()
+    assert row[0] == 0 and row[1] == 1 and float(row[2]) == 20.0
+    assert after == before

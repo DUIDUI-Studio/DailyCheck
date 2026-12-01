@@ -430,9 +430,10 @@ def cart_add_batch() -> str:
     Form contract (catalog.html):
         selected[]: canonical_id (one per card)
         qty[]:      number (may be empty = skipped)
-        unit[]:     'base' | 'aux' (default 'base')
+        unit[]:     base unit name, or legacy 'base' (aux / 辅单位名会被拒绝)
 
     Items with empty qty are skipped. After processing, redirect to /cart.
+    Store ordering is base-unit only (Issue #144); catalog no longer offers aux pills.
     """
     multi = sop.multi_warehouse_enabled()
     dc_code = request.form.get("dc") or (None if multi else session.get("store_ordering_dc"))
@@ -482,6 +483,9 @@ def cart_add_batch() -> str:
         except sop.CartRoutingError as e:
             routing_errors.append(str(e))
             continue
+        except sop.CartUnitError as e:
+            rejected.append(str(e))
+            continue
         except sop.OrderMultipleError as e:
             # 起订倍数不符：不再静默吞掉，逐项告诉门店要改成什么数量。
             rejected.append(
@@ -496,7 +500,7 @@ def cart_add_batch() -> str:
     if added:
         flash(f"已加入购物车 {added} 项")
     if rejected:
-        flash("以下品项未加入（数量不符合起订倍数）：" + "；".join(rejected))
+        flash("以下品项未加入：" + "；".join(rejected))
     if routing_errors:
         flash("；".join(routing_errors))
     if not added and not rejected and not routing_errors:

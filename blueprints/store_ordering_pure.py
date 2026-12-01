@@ -128,6 +128,60 @@ class OrderMultipleError(ValueError):
         )
 
 
+class CartUnitError(ValueError):
+    """门店订货仅接受履约基础单位（Issue #144）；辅单位须由门店自行换算后按件填。
+
+    ARCHITECTURE：提交路径拒绝与履约基础单位不一致的购物车，不推定隐式换算。
+    目录/加购与提交必须同口径——不得再提供辅单位作为可订单位。
+    """
+
+    def __init__(self, name: str, *, base_unit: str, aux_unit: str | None = None, aux_rate: float = 0) -> None:
+        self.name = name
+        self.base_unit = base_unit
+        self.aux_unit = aux_unit
+        self.aux_rate = float(aux_rate or 0)
+        if self.aux_unit and self.aux_rate > 0:
+            hint = (
+                f"请按基础单位「{base_unit}」填写"
+                f"（参考：1 {self.aux_unit} = {fmt_multiple(self.aux_rate)} {base_unit}）"
+            )
+        else:
+            hint = f"请按基础单位「{base_unit}」填写"
+        super().__init__(f"{name} 门店订货仅支持基础单位；{hint}")
+
+
+def resolve_cart_order_unit(
+    master_conn: sqlite3.Connection,
+    canonical_id: int,
+    unit_raw: str | None,
+) -> str:
+    """Normalize cart unit to the fulfillment base unit or raise CartUnitError.
+
+    Accepts empty / ``base`` / the canonical base unit name. Rejects ``aux`` and
+    the configured auxiliary unit name so catalog → cart → submit stay aligned
+    with Issue #144 (no implicit aux→base conversion on submit).
+    """
+    master_conn.row_factory = sqlite3.Row
+    row = master_conn.execute(
+        "SELECT name, unit, aux_unit, aux_rate FROM canonical_items WHERE id=?",
+        (canonical_id,),
+    ).fetchone()
+    if row is None:
+        raise ValueError(f"canonical #{canonical_id} not found")
+    name = str(row["name"] or f"#{canonical_id}")
+    base_unit = (str(row["unit"] or "").strip() or "件")
+    aux_unit = (str(row["aux_unit"] or "").strip() or None)
+    aux_rate = float(row["aux_rate"] or 0)
+    raw = (unit_raw or "").strip()
+    if raw in ("", "base") or raw == base_unit:
+        return base_unit
+    if raw == "aux" or (aux_unit and raw == aux_unit):
+        raise CartUnitError(name, base_unit=base_unit, aux_unit=aux_unit, aux_rate=aux_rate)
+    if raw != base_unit:
+        raise CartUnitError(name, base_unit=base_unit, aux_unit=aux_unit, aux_rate=aux_rate)
+    return base_unit
+
+
 def normalize_order_multiple(raw: Any) -> float:
     """把配置值归一化成合法的订货倍数。
 
@@ -439,7 +493,8 @@ def add_cart_item(
         qty = parse_qty(quantity)
         if qty <= 0:
             raise ValueError("quantity must be positive")
-        unit = (unit or "").strip() or "件"
+        # Issue #144 / #69 验收：加购即归一到履约基础单位；辅单位不得入车。
+        unit = resolve_cart_order_unit(master_conn, canonical_id, unit)
         existing = master_conn.execute(
             "SELECT id, quantity FROM store_order_cart_items WHERE cart_id=? AND canonical_id=?",
             (cart_id, canonical_id),

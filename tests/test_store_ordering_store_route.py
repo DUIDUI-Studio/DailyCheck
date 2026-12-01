@@ -139,6 +139,53 @@ def test_catalog_with_dc(store_env):
     assert "加入购物车" in body
 
 
+def test_catalog_hides_aux_unit_pill_and_shows_base_hint(store_env):
+    """Issue #144/#69: catalog must not offer aux as an orderable unit."""
+    master = sqlite3.connect(str(store_env["master_path"]))
+    master.execute(
+        "UPDATE canonical_items SET aux_unit=?, aux_rate=? WHERE id=?",
+        ("盒", 12, 101),
+    )
+    master.commit()
+    master.close()
+
+    resp = store_env["client"].get("/store-ordering/catalog?dc=dc_test")
+    assert resp.status_code == 200
+    body = resp.data.decode()
+    assert 'data-aux-unit="盒"' in body
+    assert 'data-aux-rate="12' in body or 'data-aux-rate="12.0"' in body
+    # aux pill stays hidden; only base-unit ordering is offered
+    assert 'id="cm-pill-aux" style="display:none" hidden' in body
+    assert "订货按「" in body and "参考 1 " in body
+    assert "数量（基础单位）" in body
+
+
+def test_cart_rejects_aux_unit_name(store_env):
+    """Aux unit names are rejected at add-time with a conversion hint."""
+    master = sqlite3.connect(str(store_env["master_path"]))
+    master.execute(
+        "UPDATE canonical_items SET aux_unit=?, aux_rate=? WHERE id=?",
+        ("盒", 12, 101),
+    )
+    # Ensure DC row is orderable for cart routing checks when multi is off.
+    master.commit()
+    master.close()
+    resp = store_env["client"].post(
+        "/store-ordering/cart/add-batch",
+        data={
+            "dc": "dc_test",
+            "selected[]": ["101"],
+            "qty[]": ["1"],
+            "unit[]": ["盒"],
+        },
+        follow_redirects=True,
+    )
+    assert resp.status_code == 200
+    body = resp.data.decode()
+    assert "门店订货仅支持基础单位" in body
+    assert "1 盒 = 12 件" in body or "1 盒 = 12.0 件" in body
+
+
 def test_catalog_displays_store_stock_not_dc_stock(store_env):
     """Issue #67 + #69: store stock on cards; unbound SKUs stay out of catalog."""
     resp = store_env["client"].get("/store-ordering/catalog?dc=dc_test")

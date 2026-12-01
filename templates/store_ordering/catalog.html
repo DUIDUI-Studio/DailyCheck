@@ -152,11 +152,13 @@
     <p class="modal-stock" id="cm-stock"></p>
 
     <div class="pill-group" id="cm-pills">
+      {# Issue #144 / #69：门店订货仅基础单位可订；辅单位 pill 永久隐藏，仅作换算参考。 #}
       <button type="button" class="pill pill--active" data-u="base" id="cm-pill-base"></button>
-      <button type="button" class="pill" data-u="aux" id="cm-pill-aux"></button>
+      <button type="button" class="pill" data-u="aux" id="cm-pill-aux" style="display:none" hidden></button>
     </div>
+    <div id="cm-aux-hint" class="calc-hint" style="margin:0 0 8px;display:none"></div>
 
-    <label style="font-size:13px;color:var(--muted);display:block;margin-bottom:4px">数量</label>
+    <label style="font-size:13px;color:var(--muted);display:block;margin-bottom:4px">数量（基础单位）</label>
     <input id="cm-qty" type="number" step="0.01" min="0" inputmode="decimal"
            style="width:100%;padding:10px 12px;font-size:16px;border:1.5px solid var(--border);border-radius:10px;box-sizing:border-box" />
 
@@ -403,17 +405,22 @@
     }
 
     cmPillBase.textContent = unit;
-    if (auxUnit && auxRate > 0) {
-      cmPillAux.textContent = auxUnit;
-      cmPillAux.style.display = '';
-    } else {
-      cmPillAux.style.display = 'none';
+    // 辅单位不可选（与提交同口径）；仅展示换算参考，避免 1 盒入车后提交被拒。
+    cmPillAux.style.display = 'none';
+    cmPillAux.setAttribute('hidden', '');
+    var auxHint = document.getElementById('cm-aux-hint');
+    if (auxHint) {
+      if (auxUnit && auxRate > 0) {
+        auxHint.style.display = '';
+        auxHint.textContent = '订货按「' + unit + '」；参考 1 ' + auxUnit + ' = ' + auxRate + ' ' + unit;
+      } else {
+        auxHint.style.display = 'none';
+        auxHint.textContent = '';
+      }
     }
 
-    // restore from previous edit: the pill key lives in data-saved-unit because
-    // unit[] holds the human-readable unit name (e.g. "箱"), not base/aux.
-    var savedPill = el.getAttribute('data-saved-unit') || 'base';
-    if (savedPill === 'aux' && cmPillAux.style.display === 'none') savedPill = 'base';
+    // Always base: ignore any legacy saved aux selection from older drafts.
+    var savedPill = 'base';
     setActiveCmPill(savedPill);
 
     var savedQty = el.getAttribute('data-saved-qty') || '';
@@ -493,14 +500,12 @@
     var v = cmQty.value.trim();
     var activePill = document.querySelector('#cm-pills .pill--active');
     if (!activePill) return;
-    var u = activePill.getAttribute('data-u');
 
     var card = findCard(_currentId);
     if (!card) { closeCatalogModal(); return; }
 
-    // Store the actual unit name (e.g. "件" / "箱"), not the "base"/"aux"
-    // pill key, so the unit column shows the right thing downstream.
-    var labelUnit = (u === 'aux') ? (_currentAuxUnit || '') : (_currentUnit || '');
+    // Issue #144：始终写入基础单位名；忽略 aux pill（已隐藏）。
+    var labelUnit = _currentUnit || '';
     var n = parseFloat(v);
     if (v !== '' && !isNaN(n) && n > 0) {
       // 倍数不符时不静默丢：把建议值写进提示并停在弹窗里让门店确认。
@@ -515,8 +520,8 @@
         cmQty.select();
         return;
       }
-      applyCardSelection(card, v, u, labelUnit);
-      setDraftEntry(_currentId, v, u, labelUnit);
+      applyCardSelection(card, v, 'base', labelUnit);
+      setDraftEntry(_currentId, v, 'base', labelUnit);
     } else {
       clearCardSelection(card);
       removeDraftEntry(_currentId);
