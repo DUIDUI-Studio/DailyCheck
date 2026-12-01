@@ -264,6 +264,8 @@ def test_migrate_restore_and_legacy_code_compatibility(logged_client, tmp_path):
     current = _seed_item(candidate_path, "现行原料", "罐", 20, 0)
     recipe = _seed_product_with_bom(candidate_path, "现行配方", [(current, 2)])
     _submit(client, recipe)
+    # v9 restock receipt (#71) only allows single-step restamp; walk 9→8→7.
+    migration.downgrade(candidate_path, 8)
     migration.downgrade(candidate_path, 7)
     with closing(sqlite3.connect(":memory:")) as attached:
         attached.execute("PRAGMA user_version=8")
@@ -317,7 +319,7 @@ def test_migrate_restore_and_legacy_code_compatibility(logged_client, tmp_path):
         source.backup(target)
     migration.upgrade(restored)
     with closing(_wh(restored)) as conn:
-        assert migration.validate(restored) == 8
+        assert migration.validate(restored) == db.WAREHOUSE_SCHEMA_VERSION
         assert _stock_state(conn) == original and _revision(conn, item) == 0
 
 
