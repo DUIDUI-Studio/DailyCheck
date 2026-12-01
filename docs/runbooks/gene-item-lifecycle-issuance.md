@@ -11,14 +11,15 @@
 |---|---|---|---|---|
 | 列 / 详情主数据 | `item_lifecycle_list` / `detail` | 是 | token 白名单 | 详情绑定仅返回范围内仓 |
 | 新建主数据 | `item_lifecycle_create` | 是 | 白名单内全部仓持有 create | **无价格**；未映射前不可订 |
-| 更新单位/规格等 | `item_lifecycle_update` | 是 | 同上 update | 拒价格 / status / is_active |
+| 更新单位/规格等 | `item_lifecycle_update` | 是 | 同上 update | 拒 status / is_active / 库存字段 |
+| 已绑定分类同步 + 受限定价 | `item_lifecycle_update` + `warehouse_codes` | 是（#75） | 每个目标仓逐项鉴权且须已有绑定 | 写主档 `category_code` / `unit_cost` / `selling_price`，并只改所列仓绑定的 `category_id` 与价格；通用 fanout 仍不改已有 `category_id`；缺映射/无绑定明确失败且无部分写入 |
 | 唯一来源仓映射 | `item_lifecycle_set_source` | 是 | 履约仓 ∈ 白名单 | fanout + routing；来源 `is_orderable=0` |
 | 发布到目标门店 | `item_lifecycle_publish` | 是 | 每个目标门店逐项鉴权 | 空目标拒绝；发布后打开来源可订 |
 | 关/开可订 | `item_lifecycle_set_orderable` | 是 | 目标仓 ∈ 白名单 | 只改 `is_orderable` |
 | 门店下架 | `item_lifecycle_delist` | 是 | 门店仓 | 只改门店 `is_orderable=0`，**不改 is_active** |
 | 确认缺货停订 / 恢复 | `routing_*` | 是（既有） | 既有 Gene 精确策略 | 本单不改；与上架入口分工见上 |
 | 全局 canonical 扇出 / 平台主数据页 | 否 | — | — | 不得并入本凭据 |
-| 库存调整 / 改价 / 用户管理 | 否 | — | — | 不得并入本凭据 |
+| 库存调整 / 全局 `item.price.edit` / 用户管理 | 否 | — | — | 不得并入本凭据；定价只走上方受限 update |
 
 目录 / 加购 / 提交三入口一致：有门店上下文时须门店绑定且门店 `is_orderable=1`，并仍受来源仓可订、路由与缺货停订约束。
 
@@ -55,6 +56,14 @@ flask --app app create-agent-token '<descriptive-name>' \
 - **不要**把 `/api/v1/canonical*` 写 path 写进该 token（普通 `canonical_fanout` 未按目标仓逐项鉴权）。
 - 审计落在 master.`item_lifecycle_audit`（操作者、动作、品项、仓店、时间）。
 
+## 定价与分类规则（Issue #75）
+
+- **支持字段**：主档名称/主单位/辅单位/换算/条码/分类；采购成本 `unit_cost`；门店售价 `selling_price`（须 > 0）。
+- **不在本入口**：税率、定时生效、全局 `canonical_*` 写、库存数量、`is_active`、`status`、安全库存。
+- **分类同步**：对 `warehouse_codes` 内已有绑定，按目标仓匹配 `categories.canonical_code`（否则按品类名）写入 `items.category_id`；未映射 → `category_mapping_missing`，主档与各仓均不改。
+- **价格生效**：订货目录/购物车/提交取履约仓正售价，未设正售价才回退采购成本。须把价格同步到履约仓绑定后，再 `publish` 到目标店。
+- **范围**：只改显式列出的仓；定向门店发布仍用独立的 `publish` 授权。
+
 ## 合成验收（无生产副作用）
 
 现有 fanout **无**无副作用预览；在隔离合成库实走：
@@ -63,6 +72,8 @@ flask --app app create-agent-token '<descriptive-name>' \
 2. `publish` 到目标店 → 仅目标店目录可见；他店不可见。
 3. 目标店加购/提交可走通；他店目录与既有品不受影响。
 4. `delist` 后门店不可订，购物车提交明确列出该品；`is_active` 与库存仍在。
-5. 旧只读 / order-ops 凭据不能写本域；越权仓 / 价格字段拒绝。
+5. 旧只读 / order-ops 凭据不能写本域；越权仓 / `status`/`is_active` 拒绝。
+6. 已绑定仓把主档从「生产工具」改为「包材」并 `warehouse_codes=[履约仓]` → 仅该仓 `category_id` 变为包材，SKU/库存/可订不变。
+7. 同入口写 `unit_cost`/`selling_price` 到履约仓后，目标店目录与购物车单价=正售价；缺映射或无绑定失败且无部分写入。
 
 生产授权与真实品项发布由 Peter 在业务验收后沿正式流程安排。

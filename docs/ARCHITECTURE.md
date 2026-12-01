@@ -2822,7 +2822,7 @@ SQL 工具无 Flask 上下文依赖，供后续列表、报表与 MCP 统一复�
 
 **管理 UI（阶段 1）**：`users.list_users` 向 `templates/users.html` 注入 `role_options`（`[{code,label}]`，**来源 `permissions_manifest`，顺序 = `BUILTIN_ROLE_CODES`**（staff→manager→admin→viewer→finance→order_ops→item_ops），`label` 取自 `ROLE_META`）；模板的角色选项与标签**一律渲染 `role_options`**——模板不得硬编码角色名单/中文名。**绑定校验与展示同源**：`blueprints/users.py::VALID_ROLES = set(BUILTIN_ROLE_CODES)`（7 包）——管理员可把用户绑定到旁支角色含 `item_ops`；未知角色 code 由 `_parse_binding` 在绑定层先拒（与运行时 JOIN 空集 fail-closed 呼应）。角色标签样式见 `static/role-tags.css`（语义：实心=可写 / 描边=只读；`viewer` 虚线、`finance` teal 描边、平台管理员琥珀）。阶段 2 的 `/admin/permissions` 权限矩阵视图见 Spec §7。
 
-**品项生命周期 MCP（Issue #69）**：专属 path `/api/v1/item-lifecycle*`（8 工具），服务层 `mcp_server/service/item_lifecycle.py` 复用 `canonical_pure` / `store_ordering_pure` / `item_routing_pure`，但**不**签发全局 `/api/v1/canonical*` 写（普通 `canonical_fanout` 未按目标仓逐项鉴权）。写须显式仓白名单 + `bound_actor_id` 非管理员；下架只改门店 `items.is_orderable`，禁止改 `is_active`。订货目录在有门店上下文时要求门店绑定且门店可订，与加购/提交一致。签发见 `docs/runbooks/gene-item-lifecycle-issuance.md`；审计表 `item_lifecycle_audit`。
+**品项生命周期 MCP（Issue #69 / #75）**：专属 path `/api/v1/item-lifecycle*`（8 工具），服务层 `mcp_server/service/item_lifecycle.py` 复用 `canonical_pure` / `store_ordering_pure` / `item_routing_pure`，但**不**签发全局 `/api/v1/canonical*` 写（普通 `canonical_fanout` 未按目标仓逐项鉴权，且**仍不改**已有绑定的 `category_id`）。写须显式仓白名单 + `bound_actor_id` 非管理员；下架只改门店 `items.is_orderable`，禁止改 `is_active`。Issue #75：`item_lifecycle_update` 在显式 `warehouse_codes` 内可审计同步已绑定分类，并写入主档采购成本/门店售价到这些绑定；缺映射或无绑定明确失败且无部分写入；不授予全局 `item.price.edit`。订货目录在有门店上下文时要求门店绑定且门店可订，与加购/提交一致，单价取履约仓正售价。签发见 `docs/runbooks/gene-item-lifecycle-issuance.md`；审计表 `item_lifecycle_audit`。
 
 ---
 
