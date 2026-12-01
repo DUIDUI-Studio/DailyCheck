@@ -667,10 +667,13 @@ def update_item(
                             category_code=str(cat_code),
                             category_name=code_to_name.get(str(cat_code)),
                         )
-                    if "unit_cost" in clean:
-                        plan["unit_cost"] = clean["unit_cost"]
-                    if "selling_price" in clean:
-                        plan["selling_price"] = clean["selling_price"]
+                    # 订货价取履约仓正售价：价格只写非门店绑定；warehouse_codes 中的
+                    # 门店仅用于影响面确认，避免无意义的多门店价格提交半写入。
+                    if wh_row["warehouse_type"] != "storefront":
+                        if "unit_cost" in clean:
+                            plan["unit_cost"] = clean["unit_cost"]
+                        if "selling_price" in clean:
+                            plan["selling_price"] = clean["selling_price"]
                     planned.append(plan)
 
             # 写入前再核一次价格影响面，压缩检查与写入之间的发布竞态窗口。
