@@ -3107,11 +3107,11 @@
         "method": "POST",
         "path": "/api/v1/item-lifecycle/<id>/update",
         "path_enforcement": "handler",
-        "warehouse_scope": "bound actor with item.lifecycle.update"
+        "warehouse_scope": "bound actor with item.lifecycle.update; price/category sync needs warehouse_codes"
       },
       "bot_approved": false,
       "compatibility": "preserved-input-description-and-TextContent-JSON",
-      "description": "Update whitelist fields (name/unit/aux/category/barcode). Rejects price, status, is_active and inventory fields.",
+      "description": "Update whitelist fields (name/unit/aux/category/barcode) and, with explicit warehouse_codes, sync existing binding category and/or set master purchase cost plus store selling price on those bindings only. Rejects status, is_active and inventory fields. Generic fanout still does not rewrite existing category_id.",
       "domain": "item_lifecycle",
       "external_subset": false,
       "handler": "mcp_server.protocol.tools.item_lifecycle:item_lifecycle_update_impl",
@@ -3159,11 +3159,32 @@
               "null"
             ]
           },
+          "selling_price": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "sync_binding_category": {
+            "type": "boolean"
+          },
           "unit": {
             "type": [
               "string",
               "null"
             ]
+          },
+          "unit_cost": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "warehouse_codes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           }
         },
         "required": [
@@ -3181,13 +3202,20 @@
             "applied": {
               "type": "boolean"
             },
+            "bindings": {
+              "items": {
+                "type": "object"
+              },
+              "type": "array"
+            },
             "canonical": {
               "type": "object"
             }
           },
           "required": [
             "applied",
-            "canonical"
+            "canonical",
+            "bindings"
           ],
           "type": "object"
         }
