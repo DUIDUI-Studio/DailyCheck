@@ -89,6 +89,19 @@ def item_lifecycle_update_impl(args: dict, *, ctx=None) -> dict:
         raise ForbiddenError("forbidden_path")
     if args.get("canonical_id") is None:
         raise ValidationError("canonical_id required")
+    # Reject inventory/admin fields even if caller smuggles them.
+    for banned in ("status", "is_active", "quantity", "safety_stock", "canonical_sku", "id"):
+        if banned in args and args[banned] is not None:
+            raise ForbiddenError("forbidden_field")
+    allowed_keys = {
+        "actor_id", "canonical_id",
+        "name", "unit", "gram_per_unit", "aux_unit", "aux_rate",
+        "category_code", "barcode", "selling_price", "unit_cost",
+        "warehouse_codes", "sync_binding_category",
+    }
+    unknown = sorted(set(args) - allowed_keys)
+    if unknown:
+        raise ValidationError(f"unsupported fields: {unknown}")
     fields = {
         k: args[k]
         for k in (
@@ -97,10 +110,6 @@ def item_lifecycle_update_impl(args: dict, *, ctx=None) -> dict:
         )
         if k in args and args[k] is not None
     }
-    # Reject inventory/admin fields even if caller smuggles them.
-    for banned in ("status", "is_active", "quantity", "safety_stock"):
-        if banned in args and args[banned] is not None:
-            raise ForbiddenError("forbidden_field")
     warehouses = args.get("warehouse_codes")
     if warehouses is not None and not isinstance(warehouses, list):
         raise ValidationError("warehouse_codes must be an array")

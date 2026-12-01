@@ -372,25 +372,34 @@ def _normalize_price(field: str, raw: Any) -> float:
 def _resolve_local_category_id(
     wh_conn: sqlite3.Connection,
     *,
+    warehouse_code: str,
     category_code: str,
     category_name: str | None,
-) -> int | None:
-    """Match fanout mapping: canonical_code first, then category name."""
+) -> int:
+    """Resolve exactly one local category; missing/conflict → ValidationError."""
     wh_conn.row_factory = sqlite3.Row
-    row = wh_conn.execute(
-        "SELECT id FROM categories WHERE canonical_code=? ORDER BY id ASC LIMIT 1",
+    by_code = wh_conn.execute(
+        "SELECT id FROM categories WHERE canonical_code=? ORDER BY id ASC",
         (category_code,),
-    ).fetchone()
-    if row is not None:
-        return int(row["id"])
+    ).fetchall()
+    if len(by_code) > 1:
+        raise ValidationError(
+            f"category_mapping_conflict:{warehouse_code}:{category_code}"
+        )
+    if len(by_code) == 1:
+        return int(by_code[0]["id"])
     if category_name:
-        row = wh_conn.execute(
-            "SELECT id FROM categories WHERE name=? ORDER BY id ASC LIMIT 1",
+        by_name = wh_conn.execute(
+            "SELECT id FROM categories WHERE name=? ORDER BY id ASC",
             (category_name,),
-        ).fetchone()
-        if row is not None:
-            return int(row["id"])
-    return None
+        ).fetchall()
+        if len(by_name) > 1:
+            raise ValidationError(
+                f"category_mapping_conflict:{warehouse_code}:{category_code}"
+            )
+        if len(by_name) == 1:
+            return int(by_name[0]["id"])
+    raise ValidationError(f"category_mapping_missing:{warehouse_code}:{category_code}")
 
 
 def _load_binding_row(wh_conn: sqlite3.Connection, canonical_id: int) -> sqlite3.Row | None:
@@ -402,6 +411,68 @@ def _load_binding_row(wh_conn: sqlite3.Connection, canonical_id: int) -> sqlite3
            ORDER BY id ASC LIMIT 1""",
         (int(canonical_id),),
     ).fetchone()
+
+
+def _bound_storefront_codes(master_conn, canonical_id: int, tenant_id: int) -> list[str]:
+    """Storefronts that already have a non-alias binding for this canonical."""
+    stores: list[str] = []
+    rows = master_conn.execute(
+        """SELECT code, db_path FROM warehouses
+           WHERE warehouse_type='storefront' AND tenant_id=?
+           ORDER BY code""",
+        (tenant_id,),
+    ).fetchall()
+    for row in rows:
+        wh_conn = _open_warehouse(row["db_path"])
+        try:
+            if _load_binding_row(wh_conn, canonical_id) is not None:
+                stores.append(str(row["code"]))
+        finally:
+            wh_conn.close()
+    return stores
+
+
+def _update_master_fields(master_conn, canonical_id: int, fields: dict[str, Any]) -> dict:
+    """Apply whitelist fields without committing (caller owns the transaction)."""
+    if not fields:
+        return cp.get_canonical_item_detail(master_conn, canonical_id)
+    # Reuse validation from canonical_pure, then rewrite without its commit.
+    allowed = {
+        "name", "unit", "gram_per_unit", "aux_unit", "aux_rate",
+        "category_code", "barcode", "selling_price", "unit_cost",
+    }
+    bad = set(fields) - allowed
+    if bad:
+        raise ValidationError(f"unsupported fields: {sorted(bad)}")
+    payload = dict(fields)
+    for pf in _PRICE_FIELDS:
+        if pf in payload:
+            payload[pf] = _normalize_price(pf, payload[pf])
+    payload["updated_at"] = _now()
+    set_clause = ", ".join(f"{k}=?" for k in payload)
+    cur = master_conn.execute(
+        f"UPDATE canonical_items SET {set_clause} WHERE id=?",
+        (*payload.values(), canonical_id),
+    )
+    if cur.rowcount == 0:
+        raise NotFoundError("canonical_not_found")
+    return cp.get_canonical_item_detail(master_conn, canonical_id)
+
+
+def _restore_binding(wh_conn, item_id: int, before: dict[str, Any]) -> None:
+    wh_conn.execute(
+        """UPDATE items
+           SET category_id=?, unit_cost=?, selling_price=?, updated_at=?
+           WHERE id=?""",
+        (
+            before["category_id"],
+            before["unit_cost"],
+            before["selling_price"],
+            _now(),
+            item_id,
+        ),
+    )
+    wh_conn.commit()
 
 
 def update_item(
@@ -465,6 +536,19 @@ def update_item(
                 "selling_price": existing["selling_price"],
             }
 
+            if want_price:
+                # 履约仓正售价会被所有已绑定门店目录读取；要求这些门店都在
+                # 凭据范围与本次 warehouse_codes 显式列表内，否则拒绝。
+                for store_code in _bound_storefront_codes(conn, cid, tenant_id):
+                    if not check_warehouse(ctx, store_code):
+                        raise ForbiddenError(
+                            f"forbidden_price_affects_store:{store_code}"
+                        )
+                    if store_code not in targets:
+                        raise ValidationError(
+                            f"price_requires_explicit_store:{store_code}"
+                        )
+
             planned: list[dict[str, Any]] = []
             if targets and (want_price or want_category_sync):
                 code_to_name = {
@@ -506,16 +590,12 @@ def update_item(
                         )
                         if not cat_code:
                             raise ValidationError("category_code required for sync")
-                        local_cat = _resolve_local_category_id(
+                        plan["category_id"] = _resolve_local_category_id(
                             wh_conn,
+                            warehouse_code=code,
                             category_code=str(cat_code),
                             category_name=code_to_name.get(str(cat_code)),
                         )
-                        if local_cat is None:
-                            raise ValidationError(
-                                f"category_mapping_missing:{code}:{cat_code}"
-                            )
-                        plan["category_id"] = local_cat
                     if "unit_cost" in clean:
                         plan["unit_cost"] = clean["unit_cost"]
                     if "selling_price" in clean:
@@ -583,26 +663,40 @@ def update_item(
                     "changed": changed,
                 })
 
+            committed_codes: list[str] = []
             try:
                 row = (
-                    cp.update_canonical_item(conn, cid, dict(clean))
+                    _update_master_fields(conn, cid, dict(clean))
                     if clean
                     else cp.get_canonical_item_detail(conn, cid)
                 )
-            except ValueError as e:
-                for c in wh_db_map.values():
-                    c.rollback()
-                msg = str(e)
-                if "不存在" in msg:
-                    raise NotFoundError(msg) from None
-                raise ValidationError(msg) from None
+                for code, wh_conn in wh_db_map.items():
+                    wh_conn.commit()
+                    committed_codes.append(code)
+                conn.commit()
             except Exception:
                 for c in wh_db_map.values():
-                    c.rollback()
+                    try:
+                        c.rollback()
+                    except Exception:  # noqa: BLE001
+                        pass
+                # 已成功 commit 的仓回滚到 before 快照；主档未 commit 则 rollback。
+                try:
+                    conn.rollback()
+                except Exception:  # noqa: BLE001
+                    pass
+                for plan in planned:
+                    if plan["warehouse_code"] not in committed_codes:
+                        continue
+                    try:
+                        _restore_binding(
+                            wh_db_map[plan["warehouse_code"]],
+                            plan["item_id"],
+                            plan["before"],
+                        )
+                    except Exception:  # noqa: BLE001
+                        pass
                 raise
-
-            for c in wh_db_map.values():
-                c.commit()
 
             _audit(
                 conn,
