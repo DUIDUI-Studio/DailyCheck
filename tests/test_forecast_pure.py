@@ -15,7 +15,6 @@ from blueprints.forecast_pure import (
     compute_forecast_total,
 )
 
-
 # ---------------------------------------------------------------------------
 # compute_daily_avg
 # ---------------------------------------------------------------------------
@@ -29,7 +28,7 @@ def test_compute_daily_avg_empty_returns_zero():
 def test_compute_daily_avg_single_today():
     """One movement today → daily_avg equals its qty (weight = 30 alone)."""
     today = datetime(2026, 6, 29, 12, 0, 0)
-    assert compute_daily_avg([(today, 5.0)]) == pytest.approx(5.0)
+    assert compute_daily_avg([(today, 5.0)], now=today) == pytest.approx(5.0)
 
 
 def test_compute_daily_avg_uniform_30_days_is_one():
@@ -39,14 +38,14 @@ def test_compute_daily_avg_uniform_30_days_is_one():
     """
     today = datetime(2026, 6, 29, 12, 0, 0)
     rows = [(today - timedelta(days=i), 1.0) for i in range(30)]
-    assert compute_daily_avg(rows) == pytest.approx(1.0)
+    assert compute_daily_avg(rows, now=today) == pytest.approx(1.0)
 
 
 def test_compute_daily_avg_uniform_15_days_is_one():
     """15 uniform days → daily_avg = 1.0 (weights still sum correctly)."""
     today = datetime(2026, 6, 29, 12, 0, 0)
     rows = [(today - timedelta(days=i), 1.0) for i in range(15)]
-    assert compute_daily_avg(rows) == pytest.approx(1.0)
+    assert compute_daily_avg(rows, now=today) == pytest.approx(1.0)
 
 
 def test_compute_daily_avg_sparse_five_days():
@@ -56,7 +55,7 @@ def test_compute_daily_avg_sparse_five_days():
     """
     today = datetime(2026, 6, 29, 12, 0, 0)
     rows = [(today - timedelta(days=i), 1.0) for i in range(5)]
-    assert compute_daily_avg(rows) == pytest.approx(1.0)
+    assert compute_daily_avg(rows, now=today) == pytest.approx(1.0)
 
 
 def test_compute_daily_avg_recent_spike_dominates():
@@ -71,7 +70,7 @@ def test_compute_daily_avg_recent_spike_dominates():
     rows = [(today - timedelta(days=i), 1.0) for i in range(1, 7)]
     rows.insert(0, (today, 100.0))
     # 2dp quantize rounds 16.714... → 16.71
-    assert compute_daily_avg(rows) == pytest.approx(16.71)
+    assert compute_daily_avg(rows, now=today) == pytest.approx(16.71)
 
 
 def test_compute_daily_avg_old_data_weighs_less_than_recent():
@@ -91,7 +90,7 @@ def test_compute_daily_avg_old_data_weighs_less_than_recent():
     rows = [(today, 1.0), (today - timedelta(days=29), 100.0)]
     # 2dp quantize rounds 4.1935... → 4.19
     # Expected ≈ 4.19, NOT anywhere near 50.5 (which would be naive mean).
-    result = compute_daily_avg(rows)
+    result = compute_daily_avg(rows, now=today)
     assert result == pytest.approx(4.19)
     assert result < 10  # well below naive (1+100)/2 = 50.5
 
@@ -100,7 +99,7 @@ def test_compute_daily_avg_quantize_2dp():
     """Result rounds to 2 decimal places (avoid float display noise)."""
     today = datetime(2026, 6, 29, 12, 0, 0)
     rows = [(today, 1.0), (today - timedelta(days=1), 1.0), (today - timedelta(days=2), 1.0)]
-    result = compute_daily_avg(rows)
+    result = compute_daily_avg(rows, now=today)
     # 3 uniform entries: weights 30,29,28 → sum=87, sum(wq)=87, avg=1.0
     assert result == 1.0  # already 2dp clean
 
@@ -116,7 +115,7 @@ def test_compute_daily_avg_filters_outside_30d():
         (today, 1.0),
         (today - timedelta(days=35), 9999.0),  # should be ignored
     ]
-    assert compute_daily_avg(rows) == pytest.approx(1.0)
+    assert compute_daily_avg(rows, now=today) == pytest.approx(1.0)
 
 
 # ---------------------------------------------------------------------------
