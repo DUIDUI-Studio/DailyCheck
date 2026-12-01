@@ -7,6 +7,7 @@
 
   <h2>新登记 / 更正</h2>
   <form method="post" action="{{ url_for('inbound_sources.register') }}" class="stack">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
     <label>源单号 doc_no <input name="doc_no" required maxlength="128"></label>
     <label>行号 line_no <input name="line_no" required maxlength="64"></label>
     <label>收货仓

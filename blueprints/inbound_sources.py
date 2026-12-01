@@ -139,7 +139,8 @@ def register():
     detail = (
         f"inbound_source.register doc={result['row']['doc_no']} line={result['row']['line_no']} "
         f"wh={result['row']['warehouse_code']} item={result['row']['item_id']} "
-        f"applied={result['applied']} replayed={result['replayed']} corrected={result['corrected']}"
+        f"applied={result['applied']} replayed={result['replayed']} corrected={result['corrected']} "
+        f"skip_verify={int(skip_verify)}"
     )
     if result.get("corrected"):
         detail += f" reason={result['row'].get('correction_reason')}"
