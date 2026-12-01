@@ -786,7 +786,7 @@ def test_restore_binding_preserves_null_updated_at(tmp_path):
     # 模拟旧库允许 updated_at NULL：重建同结构但去掉 NOT NULL。
     cols = conn.execute("PRAGMA table_info(items)").fetchall()
     col_defs = []
-    for cid, name, ctype, notnull, dflt, pk in cols:
+    for _cid, name, ctype, notnull, dflt, pk in cols:
         piece = f"{name} {ctype or 'TEXT'}"
         if pk:
             piece += " PRIMARY KEY"
@@ -857,25 +857,27 @@ def test_price_freeze_holds_until_master_commit(life_env, monkeypatch):
         "actor_id": 6, "canonical_id": cid, "store_warehouse_codes": [STORE],
     })
 
-    observed = {"locked": False}
+    observed = {"store2": False, "written_store": False}
+
+    def _probe(path: str) -> bool:
+        probe = sqlite3.connect(str(path), timeout=0.05)
+        try:
+            probe.execute("BEGIN IMMEDIATE")
+            probe.rollback()
+            return False
+        except sqlite3.OperationalError:
+            return True
+        finally:
+            probe.close()
 
     class _ConnProxy:
         def __init__(self, real):
             object.__setattr__(self, "_real", real)
 
         def commit(self):
-            # 主库提交瞬间，未绑定的 STORE2 仍应被租户级冻结锁挡住。
-            probe = sqlite3.connect(
-                str(life_env["paths"][STORE2]), timeout=0.05,
-            )
-            try:
-                probe.execute("BEGIN IMMEDIATE")
-                probe.rollback()
-                observed["locked"] = False
-            except sqlite3.OperationalError:
-                observed["locked"] = True
-            finally:
-                probe.close()
+            # 主库提交瞬间：未写入门店与已写入门店都仍应被冻结。
+            observed["store2"] = _probe(life_env["paths"][STORE2])
+            observed["written_store"] = _probe(life_env["paths"][STORE])
             return self._real.commit()
 
         def __getattr__(self, name):
@@ -883,6 +885,7 @@ def test_price_freeze_holds_until_master_commit(life_env, monkeypatch):
 
     def _wrapping_master_connection():
         from contextlib import contextmanager
+
         from mcp_server.data.unit_of_work import master_connection as real_mc
 
         @contextmanager
@@ -893,10 +896,14 @@ def test_price_freeze_holds_until_master_commit(life_env, monkeypatch):
         return _cm()
 
     monkeypatch.setattr(life_svc, "master_connection", _wrapping_master_connection)
+    # 组合请求：改价 + 同步已发布门店分类；写入门店 commit 后仍须重占冻结锁。
     updated = item_lifecycle_update_impl({
         "actor_id": 6, "canonical_id": cid,
+        "category_code": "PACKAGING",
         "unit_cost": 11, "selling_price": 30,
         "warehouse_codes": [DC, STORE],
+        "sync_binding_category": True,
     })
     assert float(updated["canonical"]["selling_price"]) == 30
-    assert observed["locked"] is True
+    assert observed["store2"] is True
+    assert observed["written_store"] is True
