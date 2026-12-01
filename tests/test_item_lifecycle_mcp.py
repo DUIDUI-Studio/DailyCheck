@@ -697,6 +697,33 @@ def test_rejects_smuggled_admin_field_with_valid_price(life_env):
     assert row["selling_price"] in (None, 0) or float(row["selling_price"] or 0) == 0
 
 
+def test_rejects_non_finite_prices(life_env):
+    set_current_auth(_ctx([DC, STORE]))
+    cid = int(item_lifecycle_create_impl({
+        "actor_id": 6, "name": "有限价", "unit": "件", "category_code": "PACKAGING",
+    })["canonical"]["id"])
+    item_lifecycle_set_source_impl({
+        "actor_id": 6, "canonical_id": cid, "source_warehouse_code": DC,
+    })
+    before = life_env["master"].execute(
+        "SELECT unit_cost, selling_price FROM canonical_items WHERE id=?", (cid,),
+    ).fetchone()
+    with pytest.raises(ValidationError, match="finite"):
+        item_lifecycle_update_impl({
+            "actor_id": 6, "canonical_id": cid,
+            "unit_cost": 10, "selling_price": 1e309, "warehouse_codes": [DC],
+        })
+    with pytest.raises(ValidationError, match="finite"):
+        item_lifecycle_update_impl({
+            "actor_id": 6, "canonical_id": cid,
+            "unit_cost": float("nan"), "selling_price": 12, "warehouse_codes": [DC],
+        })
+    after = life_env["master"].execute(
+        "SELECT unit_cost, selling_price FROM canonical_items WHERE id=?", (cid,),
+    ).fetchone()
+    assert after == before
+
+
 def test_price_requires_all_bound_stores_in_explicit_scope(life_env):
     set_current_auth(_ctx([DC, STORE, STORE2]))
     cid = int(item_lifecycle_create_impl({

@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import json
+import math
 import sqlite3
 from datetime import datetime
 from typing import Any
@@ -364,6 +365,8 @@ def _normalize_price(field: str, raw: Any) -> float:
         val = float(raw)
     except (TypeError, ValueError):
         raise ValidationError(f"{field} must be a number") from None
+    if not math.isfinite(val):
+        raise ValidationError(f"{field} must be a finite number")
     if val < 0:
         raise ValidationError(f"{field} must be non-negative")
     if field == "selling_price" and val <= 0:
