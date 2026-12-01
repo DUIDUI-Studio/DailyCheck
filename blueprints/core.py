@@ -128,7 +128,9 @@ def _compute_summary_metrics(db, range_param):
             qty_start = float(r["quantity"]) - float(r["d"])
             if qty_start < 0:
                 qty_start = 0
-            start_value += qty_start * float(r["unit_cost"])
+            # Recipe-created items can have pending (blank) prices.
+            if r["unit_cost"] not in (None, ""):
+                start_value += qty_start * float(r["unit_cost"])
 
     avg_stock_value = (start_value + end_value) / 2
 

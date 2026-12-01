@@ -1,11 +1,13 @@
 """items.selling_price + 配方 CRUD 端到端测试。"""
 from datetime import datetime
 
+from tests.rd_recipe_helpers import post_recipe_edit
+
 
 def test_create_item_stores_selling_price(tmp_path, monkeypatch):
     """POST /items 含 selling_price=12.50 → DB 写入。"""
-    import db as db_module
     import config as config_module
+    import db as db_module
     from db import init_master_db, init_warehouse_db, migrate_warehouse_db_columns
     master_path = tmp_path / "master.db"
     wh_path = tmp_path / "wh.db"
@@ -72,8 +74,8 @@ def test_create_item_stores_selling_price(tmp_path, monkeypatch):
 
 def test_edit_item_updates_selling_price(tmp_path, monkeypatch):
     """POST /items/<id>/edit 改 selling_price → DB 更新 + 时间戳。"""
-    import db as db_module
     import config as config_module
+    import db as db_module
     from db import init_master_db, init_warehouse_db, migrate_warehouse_db_columns
     master_path = tmp_path / "master.db"
     wh_path = tmp_path / "wh.db"
@@ -146,8 +148,8 @@ def test_edit_item_updates_selling_price(tmp_path, monkeypatch):
 
 def test_ic_recipe_crud(tmp_path, monkeypatch):
     """冰激凌配方 CRUD 完整链路。"""
-    import db as db_module
     import config as config_module
+    import db as db_module
     from db import init_master_db, init_warehouse_db, migrate_warehouse_db_columns
     master_path = tmp_path / "master.db"
     wh_path = tmp_path / "wh.db"
@@ -212,7 +214,7 @@ def test_ic_recipe_crud(tmp_path, monkeypatch):
         "SELECT id FROM ic_recipes WHERE name='香草冰淇淋'"
     ).fetchone()["id"]
 
-    resp = client.post(f"/recipe-cost/ic-recipes/{ic_id}/edit", data={
+    resp = post_recipe_edit(client, f"/recipe-cost/ic-recipes/{ic_id}/edit", data={
         "name": "香草冰淇淋",
         "note": "测试",
         "output_unit": "g",
@@ -225,7 +227,8 @@ def test_ic_recipe_crud(tmp_path, monkeypatch):
     }, follow_redirects=True)
     assert resp.status_code == 200
 
-    # 编辑页应渲染原料销售单价试算功能 + 负利润警告容器
+    assert b'id="margin-warning"' not in resp.data
+    resp = client.get(f"/recipe-cost/ic-recipes/{ic_id}/edit?historical=1")
     assert b'id="margin-warning"' in resp.data, "编辑页应含负利润警告容器"
     assert '净利润' in resp.data.decode('utf-8'), "页脚利润应改标为净利润"
 
@@ -241,11 +244,11 @@ def test_ic_recipe_crud(tmp_path, monkeypatch):
     html = resp.data.decode("utf-8")
     assert "糖" in html, "配方卡片应展示完整原料行（品项名）"
     assert "采购毛利" in html, "卡片应展示采购毛利"
-    assert "销售毛利" in html, "卡片应展示销售毛利"
+    assert "供货毛利率" in html, "卡片应展示供货毛利率"
     assert "利润" in html, "卡片应展示利润"
 
     # 验证原料销售单价保存到品项表 items.selling_price
-    resp = client.post(f"/recipe-cost/ic-recipes/{ic_id}/edit", data={
+    resp = post_recipe_edit(client, f"/recipe-cost/ic-recipes/{ic_id}/edit", data={
         "name": "香草冰淇淋",
         "note": "测试",
         "output_unit": "g",
@@ -264,13 +267,13 @@ def test_ic_recipe_crud(tmp_path, monkeypatch):
     ).fetchone()
     assert float(new_sp["selling_price"]) == 12.0
 
-    # 编辑页 GET — 调整售价输入框应回填新价格 12
-    resp = client.get(f"/recipe-cost/ic-recipes/{ic_id}/edit")
+    # 历史试算入口保留已配置的原料售价。
+    resp = client.get(f"/recipe-cost/ic-recipes/{ic_id}/edit?historical=1")
     assert resp.status_code == 200
     assert b'value="12.0"' in resp.data or b'value="12"' in resp.data
 
     # 恢复原价
-    client.post(f"/recipe-cost/ic-recipes/{ic_id}/edit", data={
+    post_recipe_edit(client, f"/recipe-cost/ic-recipes/{ic_id}/edit", data={
         "name": "香草冰淇淋",
         "sale_price": "25",
         "bom_row_id": [str(row["id"])],
@@ -295,8 +298,8 @@ def test_ic_recipe_crud(tmp_path, monkeypatch):
 
 def test_ic_recipe_delete_blocked_when_referenced(tmp_path, monkeypatch):
     """冰激凌配方被 recipe_items 引用时禁止删除。"""
-    import db as db_module
     import config as config_module
+    import db as db_module
     from db import init_master_db, init_warehouse_db
     master_path = tmp_path / "master.db"
     wh_path = tmp_path / "wh.db"
@@ -363,8 +366,8 @@ def test_ic_recipe_delete_blocked_when_referenced(tmp_path, monkeypatch):
 
 def test_recipe_crud_with_mixed_sources(tmp_path, monkeypatch):
     """出品配方 CRUD：含 item + ic_recipe 引用。"""
-    import db as db_module
     import config as config_module
+    import db as db_module
     from db import init_master_db, init_warehouse_db, migrate_warehouse_db_columns
     master_path = tmp_path / "master.db"
     wh_path = tmp_path / "wh.db"
@@ -430,7 +433,7 @@ def test_recipe_crud_with_mixed_sources(tmp_path, monkeypatch):
         "SELECT id FROM recipes WHERE name='柠檬茶'"
     ).fetchone()["id"]
 
-    resp = client.post(f"/recipe-cost/recipes/{rid}/edit", data={
+    resp = post_recipe_edit(client, f"/recipe-cost/recipes/{rid}/edit", data={
         "name": "柠檬茶",
         "note": "test",
         "output_unit": "杯",
@@ -438,8 +441,8 @@ def test_recipe_crud_with_mixed_sources(tmp_path, monkeypatch):
         "sale_price": "15",
         "bom_row_id": ["", ""],
         "bom_source_type": ["item", "ic_recipe"],
-        "bom_item_id": [str(item_id), ""],
-        "bom_ic_recipe_id": ["", str(ic_id)],
+        "bom_item_id": [str(item_id)],
+        "bom_ic_recipe_id": [str(ic_id)],
         "bom_qty": ["60", "50"],
         "bom_delete": ["", ""],
     }, follow_redirects=True)
@@ -469,8 +472,8 @@ def test_recipe_crud_with_mixed_sources(tmp_path, monkeypatch):
 
 def test_update_selling_price_endpoint(tmp_path, monkeypatch):
     """POST /recipe-cost/items/<id>/update-selling-price 写 DB + audit_log。"""
-    import db as db_module
     import config as config_module
+    import db as db_module
     from db import init_master_db, init_warehouse_db, migrate_warehouse_db_columns
     master_path = tmp_path / "master.db"
     wh_path = tmp_path / "wh.db"
@@ -535,8 +538,8 @@ def test_update_selling_price_endpoint(tmp_path, monkeypatch):
 
 def test_update_selling_price_rejects_negative(tmp_path, monkeypatch):
     """负数 → flash 拦截 + DB 不变。"""
-    import db as db_module
     import config as config_module
+    import db as db_module
     from db import init_master_db, init_warehouse_db, migrate_warehouse_db_columns
     master_path = tmp_path / "master.db"
     wh_path = tmp_path / "wh.db"
@@ -599,8 +602,8 @@ def test_update_selling_price_rejects_negative(tmp_path, monkeypatch):
 
 def test_api_cost_returns_json(tmp_path, monkeypatch):
     """GET /recipe-cost/api/cost/<kind>/<id> 返回成本 JSON。"""
-    import db as db_module
     import config as config_module
+    import db as db_module
     from db import init_master_db, init_warehouse_db
     master_path = tmp_path / "master.db"
     wh_path = tmp_path / "wh.db"
@@ -647,16 +650,17 @@ def test_api_cost_returns_json(tmp_path, monkeypatch):
     resp = client.get(f"/recipe-cost/api/cost/ic_recipe/{ic_id}")
     assert resp.status_code == 200
     data = resp.get_json()
-    assert data["cost_purchase"] == 0.0
-    assert data["cost_selling"] == 0.0
+    assert data["cost_purchase"] is None
+    assert data["cost_selling"] is None
+    assert data["missing"] == ["empty_bom"]
     assert data["sale_price"] == 25.0
-    assert data["margin_purchase"] == 1.0  # (25-0)/25 = 100%
+    assert data["margin_purchase"] is None
 
 
 def test_items_delete_blocked_when_referenced_by_recipe(tmp_path, monkeypatch):
     """品项被 ic_recipe_items 引用时禁止删除。"""
-    import db as db_module
     import config as config_module
+    import db as db_module
     from db import init_master_db, init_warehouse_db, migrate_warehouse_db_columns
     master_path = tmp_path / "master.db"
     wh_path = tmp_path / "wh.db"
@@ -728,8 +732,8 @@ def test_items_delete_blocked_when_referenced_by_recipe(tmp_path, monkeypatch):
 
 def _setup_csv_fixture(tmp_path, monkeypatch):
     """Common setup for CSV export tests: master + wh + admin + 1 ic_recipe."""
-    import db as db_module
     import config as config_module
+    import db as db_module
     from db import init_master_db, init_warehouse_db, migrate_warehouse_db_columns
     master_path = tmp_path / "master.db"
     wh_path = tmp_path / "wh.db"
@@ -904,8 +908,8 @@ def test_recipe_bom_export_csv_includes_ic_recipe_lines(tmp_path, monkeypatch):
 
 def test_csv_export_empty_recipes(tmp_path, monkeypatch):
     """Empty recipe list still returns header-only CSV (downloadable file)."""
-    import db as db_module
     import config as config_module
+    import db as db_module
     from db import init_master_db, init_warehouse_db
     master_path = tmp_path / "master.db"
     wh_path = tmp_path / "wh.db"

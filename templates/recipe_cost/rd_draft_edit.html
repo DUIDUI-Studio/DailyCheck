@@ -1,0 +1,78 @@
+{% extends "recipe_cost/base_recipe.html" %}
+{% set is_ic = recipe_type == 'ic_recipe' %}
+{% set list_endpoint = 'recipe_cost.ic_recipes_list' if is_ic else 'recipe_cost.recipes_list' %}
+{% block recipe_content %}
+<div class="list-head">
+  <h2>{{ '编辑' if recipe else '新建' }}{{ '冰激凌配方' if is_ic else '出品配方' }}草稿</h2>
+  <a class="btn" href="{{ url_for(list_endpoint) }}">返回列表</a>
+  {% if g.user.is_admin %}<a class="btn" href="{{ request.path }}?historical=1">历史价格试算</a>{% endif %}
+  {% if recipe %}
+  <a class="btn" href="{{ url_for('recipe_cost.recipe_versions_history', recipe_type=recipe_type, recipe_id=recipe.id) }}">版本历史与提交审批</a>
+  {% endif %}
+</div>
+
+{% macro bom_row(b=none) %}
+  <div class="grid cols-3">
+    <input type="hidden" name="bom_row_id" value="{{ b.id if b else '' }}">
+    {% if not is_ic %}
+    <label>原料类型
+      <select name="bom_source_type">
+        <option value="item">品项</option>
+        <option value="ic_recipe" {% if b and b.source_type == 'ic_recipe' %}selected{% endif %}>冰激凌配方</option>
+      </select>
+    </label>
+    {% endif %}
+    <label>品项
+      <select name="bom_item_id">
+        <option value="">请选择</option>
+        {% for item in items %}
+        <option value="{{ item.id }}" {% if b and b.item_id == item.id %}selected{% endif %}>{{ item.name }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    {% if not is_ic %}
+    <label>冰激凌配方
+      <select name="bom_ic_recipe_id">
+        <option value="">请选择</option>
+        {% for ref in ic_recipes %}
+        <option value="{{ ref.id }}" {% if b and b.ic_recipe_id == ref.id %}selected{% endif %}>{{ ref.name }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    {% endif %}
+    <label>用量（克） <input type="number" name="bom_qty" step="0.01" min="0" value="{{ b.qty_per_unit if b else '' }}"></label>
+    {% if b %}<button type="submit" form="del-bom-{{ b.id }}">删除此原料</button>{% endif %}
+  </div>
+{% endmacro %}
+
+<form method="post" class="form-block">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  {% if recipe %}<input type="hidden" name="edit_token" value="{{ edit_token }}">{% endif %}
+  <label>名称 <input name="name" required value="{{ recipe.name if recipe else '' }}"></label>
+  {% if g.user.is_admin %}
+  <label>配方售价（¥） <input name="sale_price" type="number" min="0" step="0.01" value="{{ recipe.sale_price if recipe else 0 }}"></label>
+  {% endif %}
+  <label>备注 <input name="note" value="{{ recipe.note or '' if recipe else '' }}"></label>
+  {% if recipe %}<p>配方出品量 {{ recipe.output_qty | fmt_qty }} g</p>{% endif %}
+  <div id="draft-bom">
+    {% for b in bom_rows %}{{ bom_row(b) }}{% else %}{{ bom_row() }}{% endfor %}
+  </div>
+  <button type="button" id="draft-add">增加原料</button>
+  <button type="submit" class="btn-primary">保存草稿</button>
+</form>
+<template id="draft-row">{{ bom_row() }}</template>
+{% for b in bom_rows %}
+{% set args = {'ic_recipe_id': recipe.id} if is_ic else {'recipe_id': recipe.id} %}
+<form method="post" id="del-bom-{{ b.id }}"
+      action="{{ url_for('recipe_cost.' ~ recipe_type ~ '_bom_row_delete', bom_id=b.id, **args) }}">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <input type="hidden" name="edit_token" value="{{ edit_token }}">
+</form>
+{% endfor %}
+<script>
+  document.getElementById("draft-add").addEventListener("click", function () {
+    const row = document.getElementById("draft-row").content.cloneNode(true);
+    document.getElementById("draft-bom").appendChild(row);
+  });
+</script>
+{% endblock %}

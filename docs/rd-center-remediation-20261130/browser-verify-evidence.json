@@ -1,0 +1,51 @@
+{
+  "base": "http://localhost:8080",
+  "recipe_id": 1,
+  "actors": {
+    "editor": {
+      "versions_url": "http://localhost:8080/recipe-cost/ic_recipe/1/versions",
+      "has_store_form": true,
+      "no_cost_numbers": true,
+      "store_versions_path": "http://localhost:8080/recipe-cost/ic_recipe/1/store-versions?warehouse_codes=mock_a&warehouse_codes=mock_b&warehouse_codes=mock_c",
+      "store_versions_abc": [
+        2,
+        2,
+        1
+      ],
+      "business_adoption_note": true
+    },
+    "cost": {
+      "frozen_page_v1": "http://localhost:8080/recipe-cost/api/cost/ic_recipe/1?version_id=1&view=page",
+      "frozen_page_v2": "http://localhost:8080/recipe-cost/api/cost/ic_recipe/1?version_id=2&view=page",
+      "has_purchase_label": true,
+      "has_supply_label": true,
+      "has_freeze_time": true,
+      "sees_50": true,
+      "sees_70": true,
+      "v2_page": {
+        "sees_60": true,
+        "sees_84": true
+      }
+    },
+    "approver": {
+      "edit_status": 403,
+      "after_approve_url": "http://localhost:8080/recipe-cost/ic_recipe/1/versions",
+      "after_text_has_status": true,
+      "pending_for_carl_visible": true,
+      "approve_operator": "carl_rd_approver",
+      "approved_version_id": 3,
+      "pending_for_carl_version_id": 4
+    }
+  },
+  "notes": [
+    "Store A/B/C=2/2/1 proves config writeback only; business_adoption remains P1.",
+    "Frozen cost HTML labels are minimal readability; further UX polish deferred."
+  ],
+  "ok": true,
+  "samples": {
+    "v1": "superseded",
+    "v2": "published",
+    "v3_eng_approved": "approved",
+    "v4_pending_for_carl": "draft/submitted"
+  }
+}

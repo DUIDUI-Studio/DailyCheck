@@ -21,6 +21,8 @@
 import re
 import sqlite3
 
+from tests.rd_recipe_helpers import post_recipe_edit
+
 TS = "2026-10-27 10:00:00"
 
 
@@ -231,7 +233,7 @@ def test_ic_bom_save_duplicate_item_rolls_back(logged_client):
 
     r = client.get(f"/recipe-cost/ic-recipes/{rid}/edit")
     token = _csrf(r.get_data(as_text=True))
-    r2 = client.post(
+    r2 = post_recipe_edit(client,
         f"/recipe-cost/ic-recipes/{rid}/edit",
         data={
             "csrf_token": token,
@@ -267,7 +269,7 @@ def test_ic_bom_save_updates_qty_normally(logged_client):
 
     r = client.get(f"/recipe-cost/ic-recipes/{rid}/edit")
     token = _csrf(r.get_data(as_text=True))
-    client.post(
+    post_recipe_edit(client,
         f"/recipe-cost/ic-recipes/{rid}/edit",
         data={
             "csrf_token": token,
@@ -336,7 +338,7 @@ def test_ic_save_with_duplicate_new_rows_reports_row_number(logged_client):
 
     r = client.get(f"/recipe-cost/ic-recipes/{rid}/edit")
     token = _csrf(r.get_data(as_text=True))
-    r2 = client.post(
+    r2 = post_recipe_edit(client,
         f"/recipe-cost/ic-recipes/{rid}/edit",
         data={
             "csrf_token": token,
@@ -479,7 +481,7 @@ def test_recipe_bom_save_duplicate_item_rolls_back(logged_client):
 
     r = client.get(f"/recipe-cost/recipes/{rid}/edit")
     token = _csrf(r.get_data(as_text=True))
-    r2 = client.post(
+    r2 = post_recipe_edit(client,
         f"/recipe-cost/recipes/{rid}/edit",
         data={
             "csrf_token": token,
@@ -517,7 +519,7 @@ def test_recipe_bom_save_updates_qty_normally(logged_client):
 
     r = client.get(f"/recipe-cost/recipes/{rid}/edit")
     token = _csrf(r.get_data(as_text=True))
-    client.post(
+    post_recipe_edit(client,
         f"/recipe-cost/recipes/{rid}/edit",
         data={
             "csrf_token": token,

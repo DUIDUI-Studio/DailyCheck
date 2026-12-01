@@ -14,7 +14,7 @@
 from __future__ import annotations
 
 # ---------------------------------------------------------------------------
-# 权限点目录（30 点：order 6 / stock 6 / item 10 / report 3 / admin 5）
+# 权限点目录（32 点：order 6 / stock 6 / item 10 / report 3 / recipe 2 / admin 5）
 #   category  : 分组（UI 矩阵分域）
 #   risk      : 'normal' | 'sensitive' | 'critical'（UI 高亮 + 测试断言）
 #   description: 中文可读
@@ -50,6 +50,10 @@ PERMISSION_CATALOG: dict[str, dict[str, str]] = {
     "report.view":             {"category": "report", "risk": "normal",    "description": "查看非成本报表"},
     "report.export":           {"category": "report", "risk": "sensitive", "description": "导出报表（CSV）"},
     "report.cost.view":        {"category": "report", "risk": "sensitive", "description": "查看报表 / 导出中的成本金额列"},
+    # recipe.rd.* (source warehouse grants)
+    "recipe.rd.edit":           {"category": "recipe", "risk": "normal", "description": "编辑研发配方草稿、提交审批及预览"},
+    "recipe.rd.approve":        {"category": "recipe", "risk": "critical", "description": "独立批准并冻结研发配方"},
+
     # admin.*（不进任何仓库角色包，仅平台超管）
     "admin.user.manage":       {"category": "admin",  "risk": "critical",  "description": "用户与绑定管理"},
     "admin.token.manage":      {"category": "admin",  "risk": "critical",  "description": "Agent Token 管理"},
@@ -59,8 +63,8 @@ PERMISSION_CATALOG: dict[str, dict[str, str]] = {
 }
 
 # ---------------------------------------------------------------------------
-# 7 个内置角色包（Spec 附录 A + order_ops / item_ops 旁支）
-#   阶梯包 staff ⊆ manager ⊆ admin；viewer / finance / order_ops / item_ops 为旁支
+# 9 个内置角色包（Spec 附录 A + order_ops / item_ops / RD 旁支）
+#   阶梯包 staff ⊆ manager ⊆ admin；viewer / finance / order_ops / item_ops / rd_* 为旁支（rank=None）
 # ---------------------------------------------------------------------------
 ROLE_PACKAGES: dict[str, frozenset[str]] = {
     "staff": frozenset({
@@ -87,6 +91,8 @@ ROLE_PACKAGES: dict[str, frozenset[str]] = {
         "item.price.edit",  # 终裁②：item.delete 已移出，不含
         "transfer.create",
     }),
+    "rd_research": frozenset({"recipe.rd.edit"}),
+    "rd_approver": frozenset({"recipe.rd.approve"}),
     "viewer": frozenset({"item.view", "report.view", "report.export"}),
     "finance": frozenset({"item.view", "report.view", "report.export", "report.cost.view"}),
     # 订单专属旁支：仅订单读写操作点，不含库存调整 / 主数据 / 平台管理。
@@ -104,9 +110,10 @@ ROLE_PACKAGES: dict[str, frozenset[str]] = {
     }),
 }
 
-# 内置包 code（7 个：阶梯 3 + 旁支 4）
+# 内置包 code（9 个：阶梯 3 + 旁支 6）
 BUILTIN_ROLE_CODES: tuple[str, ...] = (
     "staff", "manager", "admin", "viewer", "finance", "order_ops", "item_ops",
+    "rd_research", "rd_approver",
 )
 # 阶梯三包（只此三者参与包含关系断言）
 LADDER_ROLE_CODES: tuple[str, ...] = ("staff", "manager", "admin")
@@ -114,11 +121,13 @@ LADDER_ROLE_CODES: tuple[str, ...] = ("staff", "manager", "admin")
 # 权限数契约（播种断言 / 测试核对基准）
 BUILTIN_PACKAGE_SIZES: dict[str, int] = {
     "staff": 10, "manager": 18, "admin": 19, "viewer": 3, "finance": 4,
-    "order_ops": 4, "item_ops": 4,
+    "order_ops": 4, "item_ops": 4, "rd_research": 1, "rd_approver": 1,
 }
 
 # 角色显示名 + rank（rank=None 表示旁支，不参与阶梯）
 ROLE_META: dict[str, tuple[str, int | None]] = {
+    "rd_research": ("研发配方编辑", None),
+    "rd_approver": ("研发配方审批", None),
     "staff":   ("基础作业", 1),
     "manager": ("管理审批", 2),
     "admin":   ("仓管理", 3),
@@ -299,15 +308,15 @@ ROUTE_MATRIX: dict[str, str] = {
     # ---- recipe_cost ----
     "recipe_cost.landing": LOGIN,
     "recipe_cost.ic_recipes_list": LOGIN,
-    "recipe_cost.ic_recipe_new": PLATFORM,
-    "recipe_cost.ic_recipe_edit": PLATFORM,
+    "recipe_cost.ic_recipe_new": perm("recipe.rd.edit"),
+    "recipe_cost.ic_recipe_edit": perm("recipe.rd.edit"),
     "recipe_cost.ic_recipe_delete": PLATFORM,
-    "recipe_cost.ic_recipe_bom_row_delete": PLATFORM,
+    "recipe_cost.ic_recipe_bom_row_delete": perm("recipe.rd.edit"),
     "recipe_cost.recipes_list": LOGIN,
-    "recipe_cost.recipe_new": PLATFORM,
-    "recipe_cost.recipe_edit": PLATFORM,
+    "recipe_cost.recipe_new": perm("recipe.rd.edit"),
+    "recipe_cost.recipe_edit": perm("recipe.rd.edit"),
     "recipe_cost.recipe_delete": PLATFORM,
-    "recipe_cost.recipe_bom_row_delete": PLATFORM,
+    "recipe_cost.recipe_bom_row_delete": perm("recipe.rd.edit"),
     "recipe_cost.update_selling_price": PLATFORM,
     # R1 终裁（2026-10-13，验证报告 R1）：配方成本读接口收紧至 report.cost.view
     # （staff/viewer 403；manager/finance/admin 放行）。
@@ -318,6 +327,12 @@ ROUTE_MATRIX: dict[str, str] = {
     "recipe_cost.recipe_bom_export_csv": perm("report.cost.view"),
     "recipe_cost.ic_recipe_publish": PLATFORM,
     "recipe_cost.recipe_publish": PLATFORM,
+    "recipe_cost.recipe_capture_draft": perm("recipe.rd.edit"),
+    "recipe_cost.recipe_submit": perm("recipe.rd.edit"),
+    "recipe_cost.recipe_approve": perm("recipe.rd.approve"),
+    "recipe_cost.recipe_publish_preview": perm("recipe.rd.edit"),
+    "recipe_cost.recipe_store_versions": perm("recipe.rd.edit"),
+    "recipe_cost.recipe_publish_event_action": PLATFORM,
     "recipe_cost.recipe_versions_history": LOGIN,
     # F1 全品牌成本总览（2026-10-16）：读挂 report.cost.view（与 CSV 导出同口径）
     "recipe_cost.overview": perm("report.cost.view"),

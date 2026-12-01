@@ -1,0 +1,5 @@
+151 core targeted passed (earlier)
+285 broader related passed, 1 deselected, 5 pre-existing utc warnings
+ruff: All checks passed
+arch_map --check: OK
+carl replay: exit 0
