@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "changes": [
+    {
+      "category": "更新",
+      "tools": ["item_consumption", "items_list", "items_detail"],
+      "reason": "待采购价场景：门店配方发布可将 items.unit_cost 写为空字符串；items_list/items_detail 原样返回空串（不强制 0.0）；item_consumption 在 include_turnover=true 时 inventory_turnover.cogs_value / turnover_value 可为 null。工具名、路径 ACL 与入参不变。",
+      "evidence": [
+        "python -m pytest tests/mcp_server/test_data/test_warehouse.py -k 'blank_unit_cost or preserve_blank' -q",
+        "python -m scripts.rd_center_carl_replay"
+      ]
+    },
+    {
+      "category": "不变",
+      "tools": [],
+      "reason": "未新增/删除/重命名 MCP 工具；未改 registry 名称或路径级 ACL。Gene 入库与 #75 生命周期工具保持现行 main 既有契约。",
+      "evidence": ["python -m scripts.mcp_contracts --check"]
+    }
+  ]
+}

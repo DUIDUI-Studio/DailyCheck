@@ -72,6 +72,25 @@ def test_list_items_returns_rows():
     assert items[0]["category_name"] == "调味酱"
 
 
+def test_list_and_get_item_preserve_blank_unit_cost():
+    """Pending purchase price must surface as empty string, not coerced to 0.0."""
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    create_categories_table(conn)
+    create_items_table(conn)
+    conn.execute("INSERT INTO categories (id, name) VALUES (1, '调味酱')")
+    conn.execute(
+        "INSERT INTO items (sku, name, category_id, quantity, unit, unit_cost) "
+        "VALUES ('PEND', 'pending-cost', 1, 3, 'pcs', '')"
+    )
+    items = warehouse.list_items(conn)
+    assert len(items) == 1
+    assert items[0]["unit_cost"] == ""
+    detail = warehouse.get_item(conn, items[0]["id"])
+    assert detail is not None
+    assert detail["unit_cost"] == ""
+
+
 def test_get_item_returns_none_for_missing():
     """Test get_item returns None when item not found."""
     conn = sqlite3.connect(":memory:")

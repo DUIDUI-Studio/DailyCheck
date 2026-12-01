@@ -27,6 +27,7 @@
 | 原始表 | `items` + `categories`（相关子查询，按 `category_id` 取品类名） |
 | 计算逻辑 | 无，直接 SELECT 返回；带 `category_name` |
 | 输出字段 | `id, sku, name, category_id, category_name, current_stock, safety_stock, unit, unit_cost, gram_per_unit, updated_at` |
+| 备注 | 同 `items_list`：待采购价场景 `unit_cost` 可为空字符串，不得当作 `0.0` |
 
 ### outbound_list
 | 项目 | 说明 |

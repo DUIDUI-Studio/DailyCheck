@@ -56,3 +56,8 @@ pytest <40 paths> （deselect test_create_item_stores_selling_price）
 2. 增补 `test_inventory_turnover_blank_unit_cost_yields_null_cogs`。
 
 请独审对最终 tip 复核。
+
+### 复审剩余 BLOCKER 处置
+
+`ctx_8877ffefe257`：`items_list`/`items_detail` 的 `unit_cost=""` 未在 #81 MCP 影响中声明。  
+本候选已同步 `calculation-logic.md` 两处备注、增补 `test_list_and_get_item_preserve_blank_unit_cost`，并准备 `mcp-impact-draft.json`（更新三项工具）供后续同 H 更新 #81 正文时粘贴。行为本身为 P0 既定语义。
