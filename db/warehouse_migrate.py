@@ -33,7 +33,7 @@ def validate(path: Path) -> int:
 
         if version > WAREHOUSE_SCHEMA_VERSION:
             raise RuntimeError("unknown future warehouse version")
-        if version == 8 and PRODUCTION_ITEM_REVISIONS not in tables:
+        if version >= 8 and PRODUCTION_ITEM_REVISIONS not in tables:
             raise RuntimeError("production item revision history is missing or from an unreleased preview")
         return version
 
@@ -101,22 +101,25 @@ def upgrade(db_path: Path | str) -> None:
 
 
 def downgrade(path: Path, target: int) -> None:
-    """Restamp v8 as v7 for a quiesced code rollback, preserving all columns."""
+    """Restamp for a quiesced code rollback, preserving additive columns."""
     path = path.resolve()
     with migration_lock(path):
         version = validate(path)
         if target == 6 and version >= 7:
             with closing(connect_existing(path)) as conn:
                 WAREHOUSE_MIGRATIONS[0][3](conn)
-        if (version, target) != (8, 7):
+        allowed = {(8, 7), (9, 8)}
+        if (version, target) not in allowed:
             raise RuntimeError("unsupported warehouse downgrade")
         backup(path, version, target)
         with closing(connect_existing(path)) as conn, conn:
             conn.execute("BEGIN IMMEDIATE")
             if conn.execute("PRAGMA user_version").fetchone()[0] != version:
                 raise RuntimeError("warehouse version changed during migration")
-            WAREHOUSE_MIGRATIONS[1][3](conn)
-            conn.execute("PRAGMA user_version=7")
+            # v9→8 uses restock receipt down; v8→7 uses production snapshot down.
+            stage = 2 if version == 9 else 1
+            WAREHOUSE_MIGRATIONS[stage][3](conn)
+            conn.execute(f"PRAGMA user_version={target}")
 
 
 def main(argv=None) -> None:

@@ -1135,10 +1135,13 @@ def test_B22_master_disabled_reflected_on_dc_items_page(env):
     conn.commit()
     conn.close()
 
-    # 门店 catalog：101 消失，102 仍在。
+    # #69：未绑定门店的 102 本就不进 catalog。先绑定 102，再验证「未停用对照项仍可订」。
+    _raw_insert(env["store_path"], "测试乳制品B", CAT_DAIRY, 0.0, 102)
+
+    # 门店 catalog：101 消失，已绑定且未停用的 102 仍在。
     body = client.get("/store-ordering/catalog?dc=dc_test").get_data(as_text=True)
     assert "测试包材A" not in body, "主数据停用后 catalog 不应再有 101"
-    assert "测试乳制品B" in body, "未停用的 102 应仍然可订"
+    assert "测试乳制品B" in body, "未停用且已绑定的 102 应仍然可订"
 
     # DC 品项管理页：仍列出，但被标记且开关不可用。
     _login(client, 4, 1)  # dc_mgr

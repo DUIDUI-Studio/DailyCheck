@@ -341,6 +341,68 @@ REGISTRY = (
     ),
     ToolRegistration(
         tool=Tool(
+            name="purchase_receive",
+            title="Receive Purchase Arrival",
+            description=(
+                "Gene purchase arrival posting. Reuses the restock document-write transaction. "
+                "Requires a bound non-admin operator with stock.purchase_receive on the target "
+                "warehouse, a registered inbound_source_lines row matching warehouse/item, "
+                "paired doc_no/line_no, batch_code, and quantity/factor. Identical replay returns "
+                "replayed=true; conflicting payload or source mismatch rejects without rewriting stock."
+            ),
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "warehouse_code": {"type": "string"},
+                    "item_id": {"type": "integer"},
+                    "quantity": {"type": "number", "exclusiveMinimum": 0},
+                    "doc_no": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 128,
+                        "description": "Opaque source document identity",
+                    },
+                    "line_no": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 64,
+                        "description": "Opaque source line identity",
+                    },
+                    "batch_code": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 128,
+                        "description": "Caller batch / lot receipt identity",
+                    },
+                    "actor_id": {
+                        "type": "integer",
+                        "description": "Must match token bound_actor_id when presented",
+                    },
+                    "factor": {
+                        "type": "number",
+                        "exclusiveMinimum": 0,
+                        "default": 1,
+                        "description": "Source-to-base multiplier before 2dp HALF_EVEN",
+                    },
+                    "reason": {"type": ["string", "null"]},
+                },
+                "required": [
+                    "warehouse_code", "item_id", "quantity",
+                    "doc_no", "line_no", "batch_code",
+                ],
+            },
+        ),
+        domain='inbound', handler=inbound.purchase_receive_impl,
+        access=AccessContract(
+            'POST', '/api/v1/restock/receive', 'handler',
+            'warehouse must be in token scope; bound actor holds stock.purchase_receive; source line registered',
+        ),
+        output_shape=DOCUMENT,
+        external_subset=False, bot_approved=False,
+        tests=("tests/test_mcp_registry.py::test_registered_tool_real_serialized_shape[purchase_receive]",),
+    ),
+    ToolRegistration(
+        tool=Tool(
             name="item_forecast",
             title="Get Item Forecast",
             description="Get consumption forecast for an item. Returns: {item_id, warehouse_code, horizon_days, daily_avg, forecast_total, confidence, computed_at, data_status}.",
@@ -1183,6 +1245,48 @@ REGISTRY = (
         ),
         external_subset=False, bot_approved=False,
         tests=("tests/test_mcp_registry.py::test_registered_tool_real_serialized_shape[store_order_ship]",),
+    ),
+    ToolRegistration(
+        tool=Tool(
+            name="store_order_receive",
+            title="Receive Store Order Lines",
+            description=(
+                "Receive shipped quantities into the order destination warehouse via "
+                "receive_partial. Token must bind a non-admin operator; actor_id must "
+                "match and hold explicit order.receive on the receiving warehouse "
+                "(MCP does not use the Web manager/admin ladder). op_no is the "
+                "idempotency key; identical replay returns replayed=true."
+            ),
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "order_id": {"type": "integer"},
+                    "actor_id": {"type": "integer"},
+                    "op_no": {
+                        "type": "string",
+                        "description": "Caller-supplied idempotency key",
+                    },
+                    "item_qty": {
+                        "type": "object",
+                        "description": "Map of store_order_items.id -> positive qty",
+                        "additionalProperties": {"type": "number"},
+                    },
+                    "note": {"type": ["string", "null"]},
+                },
+                "required": ["order_id", "op_no", "item_qty"],
+            },
+        ),
+        domain='store_order', handler=store_order.store_order_receive_impl,
+        access=AccessContract(
+            'POST', '/api/v1/store-orders/<id>/receive', 'handler',
+            'receiving warehouse must be in token scope; actor holds order.receive',
+        ),
+        output_shape=obj(
+            applied=BOOLEAN, replayed=BOOLEAN, op_no=STRING,
+            receiving_warehouse_code=STRING, order=obj(id=INTEGER, status=STRING),
+        ),
+        external_subset=False, bot_approved=False,
+        tests=("tests/test_mcp_registry.py::test_registered_tool_real_serialized_shape[store_order_receive]",),
     ),
     ToolRegistration(
         tool=Tool(

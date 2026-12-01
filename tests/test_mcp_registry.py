@@ -42,13 +42,13 @@ WMS_READS = {"wms_stock_list", "wms_stock_summary", "wms_documents_list", "wms_d
 def test_registry_matches_every_implementation_and_dispatch():
     mcp_contracts.validate_implementation_set()
     names = {entry.name for entry in registry.REGISTRY}
-    assert len(names) == len(registry.REGISTRY) == 49
+    assert len(names) == len(registry.REGISTRY) == 51
     assert {tool.name for tool in get_tools()} == set(server._tool_map) == set(LEGACY_NAMES)
-    assert len(LEGACY_NAMES) == 44
+    assert len(LEGACY_NAMES) == 46
     assert names - set(LEGACY_NAMES) == ROUTING | {"wms_document_lines", "production_consumption"}
     assert server._tool_map == registry.get_handlers()
     order_writes = {
-        "store_order_review", "store_order_ship",
+        "store_order_review", "store_order_ship", "store_order_receive",
         "store_order_create", "store_order_change_submit",
     }
     lifecycle_tools = {
@@ -60,15 +60,19 @@ def test_registry_matches_every_implementation_and_dispatch():
     lifecycle_writes = lifecycle_tools - {
         "item_lifecycle_list", "item_lifecycle_detail",
     }
+    inbound_gene_writes = {"purchase_receive"}
     assert {e.name for e in registry.REGISTRY if not e.bot_approved} == (
         CANONICAL_WRITES | WMS_READS | ROUTING | order_writes | lifecycle_tools
-        | {"production_consumption"}
+        | inbound_gene_writes | {"production_consumption"}
     )
     assert sum(e.external_subset for e in registry.REGISTRY) == 19
     assert sum(e.bot_approved for e in registry.REGISTRY) == 22
-    assert {e.name for e in registry.REGISTRY if e.mode == 'write'} == CANONICAL_WRITES | order_writes | lifecycle_writes | {
-        'restock_create', 'outbound_create', 'outbound_rollback', 'routing_pause_item', 'routing_restore_item',
-    }
+    assert {e.name for e in registry.REGISTRY if e.mode == 'write'} == (
+        CANONICAL_WRITES | order_writes | lifecycle_writes | inbound_gene_writes | {
+            'restock_create', 'outbound_create', 'outbound_rollback',
+            'routing_pause_item', 'routing_restore_item',
+        }
+    )
     for entry in registry.REGISTRY:
         Draft202012Validator.check_schema(entry.output_shape)
         assert "outputSchema" not in entry.tool.model_dump(mode="json", exclude_none=True)
@@ -308,6 +312,9 @@ def test_registered_tool_real_serialized_shape(contract_env, name, monkeypatch):
             'order_id': 1, 'actor_id': 1, 'operator_warehouse_code': 'wh_a',
             'op_no': 'shape-op', 'line_qty': {'1': 1},
         },
+        'store_order_receive': {
+            'order_id': 1, 'actor_id': 1, 'op_no': 'recv-op', 'item_qty': {'1': 1},
+        },
         'store_order_create': {
             'flow_type': 'dc_transfer', 'actor_id': 1,
             'from_warehouse_code': 'wh_a', 'to_warehouse_code': 'wh_b',
@@ -335,6 +342,10 @@ def test_registered_tool_real_serialized_shape(contract_env, name, monkeypatch):
         },
         'item_lifecycle_delist': {
             'actor_id': 1, 'canonical_id': 1, 'store_warehouse_code': 'wh_a',
+        },
+        'purchase_receive': {
+            'warehouse_code': 'wh_a', 'item_id': 1, 'quantity': 2,
+            'doc_no': 'po:SYN-1', 'line_no': '1', 'batch_code': 'B1', 'actor_id': 1,
         },
     }
     lifecycle_payloads = {
@@ -381,6 +392,16 @@ def test_registered_tool_real_serialized_shape(contract_env, name, monkeypatch):
             'order': {'id': 1, 'status': 'shipped'},
             'items': [], 'deliveries': [], 'receipts': [], 'status_history': [],
         },
+        'store_order_receive': {
+            'applied': True, 'replayed': False, 'op_no': 'recv-op',
+            'receiving_warehouse_code': 'wh_b',
+            'order': {'id': 1, 'status': 'delivered'},
+            'items': [], 'deliveries': [], 'receipts': [], 'status_history': [],
+            'receive': {
+                'receipts': [], 'new_order_status': 'delivered',
+                'is_fully_received': True, 'transitioned_to_delivered': True,
+            },
+        },
         'store_order_create': {
             'applied': True, 'replayed': False,
             'order': {'id': 1, 'status': 'approved'},
@@ -391,11 +412,18 @@ def test_registered_tool_real_serialized_shape(contract_env, name, monkeypatch):
             'proposal_id': 1, 'status': 'pending',
         },
     }
+    purchase_payload = {
+        'id': 1, 'item_id': 1, 'quantity': 2.0, 'warehouse_code': 'wh_a',
+        'doc_no': 'po:SYN-1', 'line_no': '1', 'input_quantity': 2,
+        'factor': 1, 'status': '入库', 'rolled_back': None,
+        'replayed': False, 'applied': True, 'batch_code': 'B1', 'created_by': 1,
+    }
     if name in order_write_payloads:
         import mcp_server.protocol.tools.store_order as store_order_tools
         stubs = {
             'store_order_review_impl': 'review_store_order',
             'store_order_ship_impl': 'ship_store_order',
+            'store_order_receive_impl': 'receive_store_order',
             'store_order_create_impl': 'create_store_order',
             'store_order_change_submit_impl': 'submit_store_order_change',
         }
@@ -420,6 +448,18 @@ def test_registered_tool_real_serialized_shape(contract_env, name, monkeypatch):
             server._tool_map, name,
             lambda args, _n=name: lifecycle_payloads[_n],
         )
+    if name == 'purchase_receive':
+        import mcp_server.protocol.tools.inbound as inbound_tools
+        import mcp_server.service.purchase_receive as purchase_svc
+        monkeypatch.setattr(
+            purchase_svc, 'receive_purchase',
+            lambda *a, **k: purchase_payload,
+        )
+        monkeypatch.setattr(
+            inbound_tools, 'purchase_receive_impl',
+            lambda args, ctx=None: purchase_payload,
+        )
+        monkeypatch.setitem(server._tool_map, name, lambda args: purchase_payload)
     if name == 'canonical_claim':
         with sqlite3.connect(path / 'wh_a.db') as conn:
             conn.execute('UPDATE items SET canonical_id=NULL WHERE id=1')
@@ -524,7 +564,7 @@ def test_documented_health_auth_and_db_status_use_actual_app(registry_db, monkey
 
 
 @pytest.mark.parametrize('old,new', [
-    ('实时 49 项', '合计 27 项'),
+    ('实时 51 项', '合计 27 项'),
     ('`store_order_list` / `store_order_detail`', '未说明订单范围'),
     ('[完整工具台账](./registry.md)', '没有权威台账链接'),
 ])

@@ -1,0 +1,61 @@
+{% extends "base.html" %}
+{% block title %}采购来源登记{% endblock %}
+{% block content %}
+<section class="page">
+  <h1>采购来源登记</h1>
+  <p>平台管理员将已核对的外部入库单行登记为 <code>external_mirror</code>。Gene 到货仅调用 <code>purchase_receive</code>，不在此扩权。</p>
+
+  <h2>新登记 / 更正</h2>
+  <form method="post" action="{{ url_for('inbound_sources.register') }}" class="stack">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <label>源单号 doc_no <input name="doc_no" required maxlength="128"></label>
+    <label>行号 line_no <input name="line_no" required maxlength="64"></label>
+    <label>收货仓
+      <select name="warehouse_code" required>
+        <option value="">选择仓库</option>
+        {% for wh in warehouses %}
+        <option value="{{ wh.code }}">{{ wh.code }} — {{ wh.name }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label>品项 item_id（目标仓 items.id） <input name="item_id" type="number" min="1" required></label>
+    <label>基位可收上限 expected_qty <input name="expected_qty" type="number" step="any" min="0"></label>
+    <label>外部数量 source_qty <input name="source_qty" type="number" step="any" min="0"></label>
+    <label>外部单位 source_unit <input name="source_unit" maxlength="32"></label>
+    <label>原单回查 source_ref <input name="source_ref" maxlength="256"></label>
+    <label>备注 note <input name="note" maxlength="256"></label>
+    <label><input type="checkbox" name="correct" value="1"> 更正已有登记（须填原因）</label>
+    <label>更正原因 <input name="correction_reason" maxlength="256"></label>
+    <label><input type="checkbox" name="skip_verify" value="1"> 跳过外部核实（仅应急；正式流程勿勾）</label>
+    <button type="submit">登记</button>
+  </form>
+
+  <h2>已登记 external_mirror</h2>
+  {% if rows %}
+  <table>
+    <thead>
+      <tr>
+        <th>doc/line</th><th>仓</th><th>item</th><th>expected</th>
+        <th>source qty/unit</th><th>ref</th><th>created_by</th><th>created_at</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for r in rows %}
+      <tr>
+        <td>{{ r.doc_no }} / {{ r.line_no }}</td>
+        <td>{{ r.warehouse_code }}</td>
+        <td>{{ r.item_id }}</td>
+        <td>{{ r.expected_qty if r.expected_qty is not none else '—' }}</td>
+        <td>{{ r.source_qty if r.source_qty is not none else '—' }} {{ r.source_unit or '' }}</td>
+        <td>{{ r.source_ref or '—' }}</td>
+        <td>{{ r.created_by or '—' }}</td>
+        <td>{{ r.created_at }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p>暂无登记。</p>
+  {% endif %}
+</section>
+{% endblock %}

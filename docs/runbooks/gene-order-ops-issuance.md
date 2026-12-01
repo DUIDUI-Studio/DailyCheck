@@ -13,18 +13,20 @@
 | 提交变更申请 | 是 | 全部参与仓 + actor `order.approve` | `pending`/`approved` | 本入口**不接受**变更；接受仍走 Web |
 | 创建门店订货 | 是 | 门店仓（及可选头仓） | — | 无 `order.create` |
 | 创建调货 | 是 | 发货仓 + 收货仓 | 建单即 `approved` | 跨租户；非 DC 发货 |
-| 收货 / 变更接受 | **否（MCP）** | — | — | MCP 不开放；变更接受仍走 Web 门店侧 |
+| 收货 | **见入库 runbook** | 收货仓 | approved/shipped | Issue #71：需 `gene_ops` + `store_order_receive`；Web 仍 manager/admin |
+| 变更接受 | **否（MCP）** | — | — | 变更接受仍走 Web 门店侧 |
 | 取消 | **MCP 否** | — | — | MCP 无取消工具。Web：若主体在履约仓同时持有 `order.create`+`order.approve`（`order_ops` 整包绑仓时会发生），既有取消路由仍可能取消已审批单——运营绑仓时注意，不作为本交付目标能力 |
 | 库存调整 / 主数据 / 平台管理 | **否** | — | — | 不得并入本凭据 |
 
-## Web：旁支角色 `order_ops`
+## Web：旁支角色 `order_ops`（仅订单，不附入库）
 
 1. 部署含本变更的版本后，在目标环境执行一次 `flask reseed-builtin-roles`（只重建内置包，不动自定义角色）。
-2. 将核准主体绑定到其操作仓：
-   - 四门店仓：`order_ops`（获得 `order.create`；Web 建单/购物车可用）
-   - 两履约仓：`order_ops`（获得 `order.approve` / `order.ship` / `transfer.create`）
+2. 将**仅订单**核准主体绑定到其操作仓为 `order_ops`（四店 + 两履约仓形状）：
+   - 获得 `order.create` / `order.approve` / `order.ship` / `transfer.create`
+   - **不含** `order.receive` / `stock.restock` / `stock.purchase_receive`
 3. **发货入口口径**：Web `ship_order_route` 仍是 `require_role('staff')` 阶梯判定，`order_ops`（`rank=NULL`）**不能**从网页发货；履约仓发货走 MCP `store_order_ship`（**仅**认显式 `order.ship`，不走 staff/manager 阶梯兜底）。审核/变更申请可走 Web 权限点或 MCP。
-4. 不要改用 `manager`/`admin` 包来「顺便」给订单权——会附带库存与主数据写点。
+4. **收货/采购到货**：获准主体绑 `gene_ops`，见 `gene-inbound-issuance.md`。Web 收货仍 manager/admin。
+5. 不要改用 `manager`/`admin` 包来「顺便」给订单权——会附带库存调整与主数据写点。
 
 ## MCP：订单范围经典 token（与只读报表凭据分离）
 

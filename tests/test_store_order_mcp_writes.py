@@ -172,8 +172,11 @@ def test_order_ops_package_has_no_stock_or_canonical_writes():
         "order.create", "order.approve", "order.ship", "transfer.create",
     })
     assert BUILTIN_PACKAGE_SIZES["order_ops"] == 4
+    assert "order.receive" not in perms
+    assert "stock.restock" not in perms
+    assert "stock.purchase_receive" not in perms
     assert not (perms & {
-        "stock.adjust", "stock.restock", "stock.outbound", "item.edit",
+        "stock.adjust", "stock.outbound", "item.edit",
         "item.create", "admin.user.manage", "admin.canonical.manage",
     })
 

@@ -279,10 +279,10 @@ def _binding_role_of(wh_path, uid, wh_id):
 
 @pytest.mark.parametrize(
     "role,uid",
-    [("viewer", 6), ("finance", 7), ("order_ops", 8), ("item_ops", 9)],
+    [("viewer", 6), ("finance", 7), ("order_ops", 8), ("gene_ops", 9), ("item_ops", 10)],
 )
 def test_bind_accepts_side_branch_roles(rbac_env, monkeypatch, role, uid):
-    """平台管理员必须能把用户绑定到旁支角色（含 order_ops / item_ops）。"""
+    """平台管理员必须能把用户绑定到旁支角色（含 order_ops / gene_ops / item_ops）。"""
     app, client, wh_path = rbac_env
     import blueprints.audit_pure as audit_pure
     monkeypatch.setattr(
@@ -433,7 +433,7 @@ def test_builtin_package_sizes():
     assert actual == BUILTIN_PACKAGE_SIZES
     assert BUILTIN_PACKAGE_SIZES == {
         "staff": 10, "manager": 18, "admin": 19, "viewer": 3, "finance": 4,
-        "order_ops": 4, "item_ops": 4,
+        "order_ops": 4, "gene_ops": 6, "item_ops": 4,
     }
 
 

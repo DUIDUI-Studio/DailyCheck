@@ -2,7 +2,7 @@
 
 Source: `mcp_server/protocol/registry.py`. Regenerate with `python -m scripts.mcp_contracts --write`; verify in CI with `python -m scripts.mcp_contracts --check`.
 
-Runtime: **49** tools; external integration subset: **19**; Bot approved: **22**; business writes: **22**.
+Runtime: **51** tools; external integration subset: **19**; Bot approved: **22**; business writes: **24**.
 
 `registry.json` contains every input declaration, handler, minimum output JSON shape, ACL enforcement/scope, test reference and compatibility status. `tools.json` intentionally publishes only the external integration subset. Neither file grants permissions.
 
@@ -16,6 +16,7 @@ Read/write classifies business intent; legacy HTTP/stdio reads may run migration
 | `movements_list` | inventory | read | `GET /api/v1/movements` | handler | warehouse_code checked in handler/service | yes | yes |
 | `restock_create` | inbound | write | `POST /api/v1/restock` | handler | warehouse_code checked in handler/service | yes | yes |
 | `restock_list` | inbound | read | `GET /api/v1/restock` | handler | warehouse_code checked in handler/service | yes | yes |
+| `purchase_receive` | inbound | write | `POST /api/v1/restock/receive` | handler | warehouse must be in token scope; bound actor holds stock.purchase_receive; source line registered | no | no |
 | `item_forecast` | forecast | read | `GET /api/v1/forecast/item/<id>` | handler | warehouse_code checked in handler/service | yes | yes |
 | `procurement_store` | procurement | read | `GET /api/v1/procurement/store` | handler | warehouse_code checked in handler/service | yes | yes |
 | `procurement_hub` | procurement | read | `GET /api/v1/procurement/hub` | handler | filter authorized warehouses before aggregation | yes | yes |
@@ -41,6 +42,7 @@ Read/write classifies business intent; legacy HTTP/stdio reads may run migration
 | `store_order_detail` | store_order | read | `GET /api/v1/store-orders/<id>` | handler; exact path or path plus slash | any participating warehouse grants full order visibility, including other warehouses | yes | yes |
 | `store_order_review` | store_order | write | `POST /api/v1/store-orders/<id>/review` | handler | token must cover all participating warehouses; actor audited | no | no |
 | `store_order_ship` | store_order | write | `POST /api/v1/store-orders/<id>/ship` | handler | operator warehouse must be in token scope and own the shipped lines | no | no |
+| `store_order_receive` | store_order | write | `POST /api/v1/store-orders/<id>/receive` | handler | receiving warehouse must be in token scope; actor holds order.receive | no | no |
 | `store_order_create` | store_order | write | `POST /api/v1/store-orders` | handler | store/from/to warehouses must be in token scope | no | no |
 | `store_order_change_submit` | store_order | write | `POST /api/v1/store-orders/<id>/changes` | handler | all participants in token scope; Web order.approve for actor | no | no |
 | `item_lifecycle_list` | item_lifecycle | read | `GET /api/v1/item-lifecycle` | handler | token read path; warehouse scope does not hide master rows | no | no |

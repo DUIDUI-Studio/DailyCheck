@@ -711,6 +711,29 @@ CREATE TABLE IF NOT EXISTS approval_policies (
 CREATE INDEX IF NOT EXISTS idx_approval_policies_lookup
     ON approval_policies(tenant_id, scope, warehouse_code);
 
+-- 采购到货来源核对登记（非采购审批流程）。
+-- 行内容是外部可读源（如 WMS 入库单行）或隔离合成源的核对镜像；
+-- purchase_receive 入账前必须命中且仓/品项一致，否则拒写。
+CREATE TABLE IF NOT EXISTS inbound_source_lines (
+    doc_no          TEXT NOT NULL,
+    line_no         TEXT NOT NULL,
+    warehouse_code  TEXT NOT NULL,
+    item_id         INTEGER NOT NULL,
+    source_kind     TEXT NOT NULL,           -- external_mirror | synthetic
+    expected_qty    REAL,                   -- 基位最大可收量；NULL = 不设上限
+    source_qty      REAL,                   -- 外部原单数量（审计）
+    source_unit     TEXT,                   -- 外部原单单位（审计）
+    source_ref      TEXT,                   -- 外部原单回查标识（如 WMS doc）
+    note            TEXT,
+    created_by      INTEGER,                -- 核对登记人 users.id
+    created_at      TEXT NOT NULL,
+    updated_by      INTEGER,
+    updated_at      TEXT,
+    PRIMARY KEY (doc_no, line_no)
+);
+CREATE INDEX IF NOT EXISTS idx_inbound_source_lines_wh
+    ON inbound_source_lines(warehouse_code, doc_no);
+
 -- ---------------------------------------------------------------------------
 -- 用户反馈 / 问题提单（2026-10-17）
 -- 系统级数据 → master.db：反馈描述的是「这套系统用起来哪里不对」，
@@ -1385,6 +1408,26 @@ def init_master_db() -> None:
                     "ON agent_tokens(token_prefix)"
                 )
 
+                # Gene 采购来源登记：存量 inbound_source_lines 补审计/原单列。
+                isl_cols = {
+                    r[1] for r in conn.execute(
+                        "PRAGMA table_info(inbound_source_lines)"
+                    ).fetchall()
+                }
+                if isl_cols:
+                    for col, decl in (
+                        ("source_qty", "REAL"),
+                        ("source_unit", "TEXT"),
+                        ("source_ref", "TEXT"),
+                        ("created_by", "INTEGER"),
+                        ("updated_by", "INTEGER"),
+                        ("updated_at", "TEXT"),
+                    ):
+                        if col not in isl_cols:
+                            conn.execute(
+                                f"ALTER TABLE inbound_source_lines ADD COLUMN {col} {decl}"
+                            )
+
                 # 2026-10-25 反馈二审制：feedback_tickets 补分析 / 草稿列。
                 # 全部可空且无默认值 —— 存量单子自然处于「没分析过」，
                 # 不需要回填（`NOT NULL` + 默认值会让老单看起来像分析失败）。
@@ -1444,10 +1487,10 @@ def init_master_db() -> None:
 
 
 def _seed_permissions_and_roles(conn: sqlite3.Connection) -> None:
-    """幂等播种：权限点目录 + 6 内置角色 + 角色-权限包。
+    """幂等播种：权限点目录 + 8 内置角色 + 角色-权限包。
 
-    - permissions:      INSERT OR IGNORE（来源 PERMISSION_CATALOG，26 点）
-    - roles:            INSERT OR IGNORE（6 内置，is_builtin=1，tenant_id=1）
+    - permissions:      INSERT OR IGNORE（来源 PERMISSION_CATALOG，31 点）
+    - roles:            INSERT OR IGNORE（8 内置，is_builtin=1，tenant_id=1）
     - role_permissions: INSERT OR IGNORE（来源 ROLE_PACKAGES）
     - permission_routes: Phase 3 不播种（Phase B 由路由覆盖测试填充，见 ADR-004）
 
@@ -1632,7 +1675,8 @@ def init_warehouse_db(db_path: Path, seed_categories=None) -> None:
 #   v6 → stock_movements.op_no（多仓履约发货/收货回链）
 #   v7 → document line identity/conversion and permanent write journal (#87)
 #   v8 → production run and ingredient measurement snapshots (#53)
-WAREHOUSE_SCHEMA_VERSION = 8
+#   v9 → restock receipt operator/batch for Gene purchase receive (#71)
+WAREHOUSE_SCHEMA_VERSION = 9
 
 
 def migrate_warehouse_db_columns(db_path: Path) -> None:
@@ -1825,6 +1869,24 @@ def _migrate_warehouse_baseline(db_path: Path) -> None:
         conn.execute("PRAGMA user_version = 6")
         conn.commit()
 
+
+
+def migrate_warehouse_restock_receipt_columns(conn: sqlite3.Connection) -> None:
+    """Registered v9 helper; caller owns transaction and version stamp."""
+    columns = {
+        "created_by": "INTEGER DEFAULT NULL",
+        "batch_code": "TEXT DEFAULT NULL",
+    }
+    existing = {r[1]: r for r in conn.execute("PRAGMA table_info(restock_requests)")}
+    for name, definition in columns.items():
+        if name not in existing:
+            conn.execute(f"ALTER TABLE restock_requests ADD COLUMN {name} {definition}")
+    actual = {r[1]: r for r in conn.execute("PRAGMA table_info(restock_requests)")}
+    for name, definition in columns.items():
+        col = actual[name]
+        kind = definition.split()[0].upper()
+        if col[2].upper() != kind or col[3] != 0:
+            raise RuntimeError(f"incompatible restock receipt column: restock_requests.{name}")
 
 
 def migrate_warehouse_document_columns(conn: sqlite3.Connection) -> None:
