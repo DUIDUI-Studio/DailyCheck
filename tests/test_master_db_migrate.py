@@ -391,7 +391,7 @@ def test_rbac_seed_idempotent(tmp_path, monkeypatch):
     rp = conn.execute("SELECT COUNT(*) FROM role_permissions").fetchone()[0]
     roles = conn.execute("SELECT COUNT(*) FROM roles WHERE is_builtin=1").fetchone()[0]
     conn.close()
-    assert perms == 26 and roles == 6 and rp == 58, (perms, roles, rp)
+    assert perms == 26 and roles == 6 and rp == 60, (perms, roles, rp)
 
 
 def test_agent_tokens_permission_codes_json_column_added(tmp_path, monkeypatch):

@@ -4192,7 +4192,7 @@ flowchart TB
 
 **门店订单 MCP 写工具矩阵（Gene order-ops）**：`tests/test_store_order_mcp_writes.py` 在隔离合成库覆盖审核全参与仓、发货行来源仓与 `op_no` 幂等、创建越权仓拒绝、未限定仓写拒绝、`order_ops` 不含 adjust/outbound/canonical/admin；变更申请仅测路径/仓拒绝与工具登记（正式接受不在本授权）。`tests/test_route_permission_matrix.py` 绑定旁支含 `order_ops`。
 
-**Gene 入库写工具矩阵（Issue #71）**：`tests/test_gene_inbound_mcp_writes.py` 覆盖 `purchase_receive`（单位换算、源单行幂等、批次冲突、仓外/无权限/路径拒绝）与 `store_order_receive`（部分收货、收齐、超量拒绝、同键重放、收货仓范围拒绝）；warehouse schema v9 为 `restock_requests.created_by` / `batch_code`。
+**Gene 入库写工具矩阵（Issue #71）**：`tests/test_gene_inbound_mcp_writes.py` 覆盖 `purchase_receive`（单位换算、源单行幂等、批次冲突、仓外/无权限/路径拒绝）与 `store_order_receive`（部分收货、收齐、超量拒绝、同键重放、收货仓范围拒绝）；warehouse schema v9 为 `restock_requests.created_by` / `batch_code`。内存单测夹具 `tests/mcp_server/test_data/test_warehouse.py` 的 `restock_requests` 须同步带齐单据列与 v9 回执列；`test_rbac_seed_idempotent` 的内置 `role_permissions` 合计随 `order_ops` 扩至 60。
 
 **MCP 列表分页（Issue #74）**：`tests/test_mcp_list_pagination.py`（39 用例，真实临时
 `master.db` + warehouse DB，默认种 120 条关联 outbound + 5 条孤儿 outbound / 120 条 restock，

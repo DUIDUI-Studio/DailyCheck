@@ -357,7 +357,14 @@ def create_restock_requests_table(conn: sqlite3.Connection) -> None:
         "reason TEXT, status TEXT DEFAULT '提交', created_at TEXT)"
     )
 
-    for definition in ("doc_no TEXT", "line_no TEXT", "input_quantity TEXT", "factor TEXT NOT NULL DEFAULT '1'"):
+    for definition in (
+        "doc_no TEXT",
+        "line_no TEXT",
+        "input_quantity TEXT",
+        "factor TEXT NOT NULL DEFAULT '1'",
+        "created_by INTEGER",
+        "batch_code TEXT",
+    ):
         conn.execute("ALTER TABLE restock_requests ADD COLUMN " + definition)
 
 
