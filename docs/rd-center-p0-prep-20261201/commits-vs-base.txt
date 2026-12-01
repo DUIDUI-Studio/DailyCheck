@@ -1,3 +1,4 @@
+c0ff43e7c4908406600f40761f9960d1cce10a28 docs(rd): clarify P0 package tip is branch HEAD at delivery
 c5e79625a3a85706d62157ace3c9a5deef325c1f docs(rd): pin final P0 package tip SHA and tree
 adf081dfbf74d7196be21d3908d381a0521a3802 docs(rd): fill P0 package H/B references after packaging commit
 69ea84b25f5a3da5cb3a904d254a1e8a3b8ad8e0 docs(rd): package P0 candidate onto baseline 0c39f0f for Peter handoff
