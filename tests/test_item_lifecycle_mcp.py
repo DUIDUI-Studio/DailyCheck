@@ -857,7 +857,12 @@ def test_price_freeze_holds_until_master_commit(life_env, monkeypatch):
         "actor_id": 6, "canonical_id": cid, "store_warehouse_codes": [STORE],
     })
 
-    observed = {"store2": False, "written_store": False}
+    observed = {
+        "store2": False,
+        "written_store": False,
+        "store_commit_before_master": False,
+        "master_done": False,
+    }
 
     def _probe(path: str) -> bool:
         probe = sqlite3.connect(str(path), timeout=0.05)
@@ -875,13 +880,36 @@ def test_price_freeze_holds_until_master_commit(life_env, monkeypatch):
             object.__setattr__(self, "_real", real)
 
         def commit(self):
-            # 主库提交瞬间：未写入门店与已写入门店都仍应被冻结。
+            # 主库提交瞬间：未写入门店与待写入门店都仍应被冻结。
             observed["store2"] = _probe(life_env["paths"][STORE2])
             observed["written_store"] = _probe(life_env["paths"][STORE])
-            return self._real.commit()
+            result = self._real.commit()
+            observed["master_done"] = True
+            return result
 
         def __getattr__(self, name):
             return getattr(self._real, name)
+
+    real_open = life_svc._open_warehouse
+
+    def _open_tracked(db_path: str):
+        conn = real_open(db_path)
+        if str(db_path) != str(life_env["paths"][STORE]):
+            return conn
+
+        class _StoreProxy:
+            def __init__(self, real):
+                object.__setattr__(self, "_real", real)
+
+            def commit(self):
+                if not observed["master_done"]:
+                    observed["store_commit_before_master"] = True
+                return self._real.commit()
+
+            def __getattr__(self, name):
+                return getattr(self._real, name)
+
+        return _StoreProxy(conn)
 
     def _wrapping_master_connection():
         from contextlib import contextmanager
@@ -895,8 +923,9 @@ def test_price_freeze_holds_until_master_commit(life_env, monkeypatch):
 
         return _cm()
 
+    monkeypatch.setattr(life_svc, "_open_warehouse", _open_tracked)
     monkeypatch.setattr(life_svc, "master_connection", _wrapping_master_connection)
-    # 组合请求：改价 + 同步已发布门店分类；写入门店 commit 后仍须重占冻结锁。
+    # 组合请求：改价 + 同步已发布门店分类；门店写入不得早于主库 commit。
     updated = item_lifecycle_update_impl({
         "actor_id": 6, "canonical_id": cid,
         "category_code": "PACKAGING",
@@ -907,3 +936,5 @@ def test_price_freeze_holds_until_master_commit(life_env, monkeypatch):
     assert float(updated["canonical"]["selling_price"]) == 30
     assert observed["store2"] is True
     assert observed["written_store"] is True
+    assert observed["store_commit_before_master"] is False
+    assert observed["master_done"] is True
