@@ -25,8 +25,16 @@ DOC_NAMES = frozenset({
     "readme.md", "license", "license.md", "changelog.md", "agents.md",
     "claude.md", "agent.md", "contributing.md",
 })
+# Repo/process metadata with no runtime import surface: select nothing (docs_only-
+# compatible empty contribution). Never used to silence application/deploy code.
+PROCESS_EXACT = frozenset({
+    ".gitignore",
+    ".gitattributes",
+    ".editorconfig",
+    ".mailmap",
+})
 CODE_SUFFIXES = {".py", ".sql", ".html", ".js", ".css", ".yml", ".yaml", ".toml",
-                 ".cfg", ".ini", ".sh", ".json"}
+                 ".cfg", ".ini", ".sh", ".json", ".mjs", ".service"}
 DEPENDENCY_NAMES = frozenset({
     "pyproject.toml", "setup.cfg", "pipfile", "pipfile.lock", "poetry.lock",
     "uv.lock", "pdm.lock", "pylock.toml", "pip.conf", ".python-version",
@@ -38,6 +46,7 @@ EXPLICIT_FULL_EXACT = frozenset({
     "tests/known_failures.txt",
 })
 EXPLICIT_FULL_CONFTTEST = re.compile(r"^tests/.+/conftest\.py$")
+SCRIPT_CODE_SUFFIXES = {".py", ".mjs", ".js", ".sh"}
 CI_SELF_TESTS = (
     "tests/test_ci_hosted_runtime.py",
     "tests/test_trusted_ci_producer.py",
@@ -85,6 +94,10 @@ def changed_paths(repo: Path, base: str, head: str) -> list[str]:
         repo, "diff", "--no-renames", "--name-only", "-z", f"{base}...{head}"
     ).split("\0") if p]
     return sorted(set(three) | set(both))
+
+
+def is_process_path(path: str) -> bool:
+    return path in PROCESS_EXACT
 
 
 def is_docs_path(path: str) -> bool:
@@ -247,11 +260,27 @@ def map_scripts(repo: Path, path: str) -> list[str] | None:
         hits.extend(str(p.relative_to(repo)) for p in repo.glob("tests/test_blue_green_*.py"))
         hits.extend(str(p.relative_to(repo)) for p in repo.glob("tests/test_verify_*.py"))
         return sorted(set(hits)) or None
-    if path.startswith("scripts/") and path.endswith(".py"):
+    # Acceptance / helper scripts: require stem-matched tests (fail closed).
+    if path.startswith("scripts/") and PurePosixPath(path).suffix.lower() in SCRIPT_CODE_SUFFIXES:
         stem = PurePosixPath(path).stem
         hits = [str(p.relative_to(repo)) for p in repo.glob(f"tests/test_{stem}*.py")]
         return sorted(set(hits)) or None
     return None
+
+
+def map_deploy(repo: Path, path: str) -> list[str] | None:
+    """Map deploy unit/config files to explicit contract tests (fail closed)."""
+    stem = PurePosixPath(path).stem
+    # Unit names use hyphens; pytest modules use underscores.
+    tokens = sorted({stem, stem.replace("-", "_")})
+    hits: list[str] = []
+    for token in tokens:
+        hits.extend(str(p.relative_to(repo)) for p in repo.glob(f"tests/test_{token}*.py"))
+        hits.extend(str(p.relative_to(repo)) for p in repo.glob(f"tests/test_*{token}*.py"))
+    if path.startswith("deploy/systemd/") and path.endswith(".service"):
+        hits.extend(str(p.relative_to(repo)) for p in repo.glob("tests/test_systemd*.py"))
+        hits.extend(str(p.relative_to(repo)) for p in repo.glob("tests/test_deploy_systemd*.py"))
+    return sorted(set(hits)) or None
 
 
 def map_path(repo: Path, path: str) -> tuple[list[str] | None, str | None]:
@@ -260,6 +289,8 @@ def map_path(repo: Path, path: str) -> tuple[list[str] | None, str | None]:
     reason = is_explicit_full(path)
     if reason:
         return ["tests/"], reason
+    if path in PROCESS_EXACT:
+        return [], f"process:{path}"
     if path == ".github/workflows/ci.yml":
         return list(CI_SELF_TESTS), f"ci_workflow:{path}"
     if path == "cli.py":
@@ -311,6 +342,9 @@ def map_path(repo: Path, path: str) -> tuple[list[str] | None, str | None]:
     if path.startswith("scripts/"):
         mapped = map_scripts(repo, path)
         return (mapped, f"script:{path}") if mapped else (None, None)
+    if path.startswith("deploy/"):
+        mapped = map_deploy(repo, path)
+        return (mapped, f"deploy:{path}") if mapped else (None, None)
     if path in {"docs/ARCHITECTURE_MAP.md"}:
         return ["tests/test_arch_map.py", "tests/test_route_permission_matrix.py"], f"arch_map:{path}"
     if path == "docs/integrations/dailycheck-mcp/registry.json":
@@ -392,7 +426,8 @@ def select(repo: Path, base: str, head: str) -> dict:
             continue
         if reason:
             reasons.append(reason)
-        if not is_docs_path(path):
+        # Process metadata contributes no pytest paths; treat like docs for suite mode.
+        if not (is_docs_path(path) or is_process_path(path)):
             only_docs = False
         if mapped == ["tests/"]:
             wants_full = True
