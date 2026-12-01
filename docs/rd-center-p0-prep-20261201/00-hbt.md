@@ -8,12 +8,13 @@
 | 工作树 | `/Users/ericmr/orca/workspaces/DailyCheck-GitHub/rd-p0-prep-20261201` |
 | 分支 | `feat/rd-center-p0-prep-20261201` |
 | 基线 B | `0c39f0f724a14737c53f368b34a61a807aff534f`（在服 / 现行基线） |
-| 候选 H（打包 tip） | `PENDING_PACKAGE_TIP` |
-| tree（打包 tip） | `PENDING_PACKAGE_TIP` |
-| 代码 tip（配方/发布语义） | `e25afc57c212d1200084027c3b6198cbe3f2e51a` |
+| 候选 H / tree | 以本分支 `git rev-parse HEAD` 与 `HEAD^{tree}` 为准（worker_done 交付精确值） |
+| 代码 tip（配方/发布语义封板） | `e25afc57c212d1200084027c3b6198cbe3f2e51a` |
 | tree（代码 tip） | `40d53d750a66b04f5239bb564022f5460f3839b6` |
 | 旧最终候选（只读） | `dbc4570e5882c02765e20ae70d8ea14ef9f6a2e1` @ `/Users/ericmr/orca/workspaces/DailyCheck-GitHub/rd-center-remediation-20261130` |
 | 旧候选 fork 点 | `26ae90f970575e2a9624a42d79f32be6789d38a1` |
+
+说明：`e25afc5` 起后续提交仅为 P0 打包文档与提交列表刷新，**不含**配方/发布/成本业务代码变更，也不含 P1。
 
 ## 相对 B 的提交列表（cherry-pick 链，不含 P1）
 
