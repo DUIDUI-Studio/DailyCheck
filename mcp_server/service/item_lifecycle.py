@@ -493,11 +493,22 @@ def _update_master_fields(master_conn, canonical_id: int, fields: dict[str, Any]
     for pf in _PRICE_FIELDS:
         if pf in payload:
             payload[pf] = _normalize_price(pf, payload[pf])
-    # §1.8.2：aux_unit!='克' 时强制 gram_per_unit=0（与 update_canonical_item 一致）。
-    if payload.get("aux_unit") is not None and payload.get("aux_unit") != "克":
-        payload["gram_per_unit"] = 0.0
-    elif "aux_rate" in payload and payload.get("aux_unit") != "克":
-        payload["gram_per_unit"] = 0.0
+    # §1.8.2：gram_per_unit = aux_rate if aux_unit=='克' else 0（扇出口径）。
+    if "aux_unit" in payload or "aux_rate" in payload:
+        existing = master_conn.execute(
+            "SELECT aux_unit, aux_rate FROM canonical_items WHERE id=?",
+            (canonical_id,),
+        ).fetchone()
+        if existing is None:
+            raise NotFoundError("canonical_not_found")
+        new_aux_unit = (
+            payload["aux_unit"] if "aux_unit" in payload else existing["aux_unit"]
+        )
+        if "aux_rate" in payload:
+            new_aux_rate = float(payload["aux_rate"] or 0)
+        else:
+            new_aux_rate = float(existing["aux_rate"] or 0)
+        payload["gram_per_unit"] = new_aux_rate if new_aux_unit == "克" else 0.0
     payload["updated_at"] = _now()
     set_clause = ", ".join(f"{k}=?" for k in payload)
     cur = master_conn.execute(
@@ -780,6 +791,7 @@ def update_item(
                 })
 
             committed_codes: list[str] = []
+            master_committed = False
             try:
                 row = (
                     _update_master_fields(conn, cid, dict(clean))
@@ -821,44 +833,61 @@ def update_item(
                     wh_db_map[code].commit()
                     committed_codes.append(code)
                 conn.commit()
+                master_committed = True
+                store_failures: list[str] = []
                 for code in store_write_codes:
-                    wh_db_map[code].commit()
-                    committed_codes.append(code)
+                    last_exc: Exception | None = None
+                    for _ in range(8):
+                        try:
+                            wh_db_map[code].commit()
+                            committed_codes.append(code)
+                            last_exc = None
+                            break
+                        except Exception as store_exc:  # noqa: BLE001
+                            last_exc = store_exc
+                    if last_exc is not None:
+                        store_failures.append(f"{code}:{last_exc}")
                 for scode, sconn in freeze_store_conns.items():
-                    if scode in store_write_codes:
+                    if scode in store_write_codes and scode in committed_codes:
                         continue
                     try:
                         sconn.rollback()
                     except Exception:  # noqa: BLE001
                         pass
+                if store_failures:
+                    # 主档与非门店已提交：不得回滚补偿履约仓，否则与主档分裂。
+                    raise ValidationError(
+                        "store_binding_sync_failed:" + ",".join(store_failures)
+                    )
             except Exception as exc:
                 for c in wh_db_map.values():
                     try:
                         c.rollback()
                     except Exception:  # noqa: BLE001
                         pass
-                try:
-                    conn.rollback()
-                except Exception:  # noqa: BLE001
-                    pass
-                restore_errors: list[str] = []
-                for plan in planned:
-                    if plan["warehouse_code"] not in committed_codes:
-                        continue
+                if not master_committed:
                     try:
-                        _restore_binding(
-                            plan["db_path"],
-                            plan["item_id"],
-                            plan["before"],
-                        )
-                    except Exception as restore_exc:  # noqa: BLE001
-                        restore_errors.append(
-                            f"{plan['warehouse_code']}:{restore_exc}"
-                        )
-                if restore_errors:
-                    raise ValidationError(
-                        "partial_write_unrestored:" + ",".join(restore_errors)
-                    ) from exc
+                        conn.rollback()
+                    except Exception:  # noqa: BLE001
+                        pass
+                    restore_errors: list[str] = []
+                    for plan in planned:
+                        if plan["warehouse_code"] not in committed_codes:
+                            continue
+                        try:
+                            _restore_binding(
+                                plan["db_path"],
+                                plan["item_id"],
+                                plan["before"],
+                            )
+                        except Exception as restore_exc:  # noqa: BLE001
+                            restore_errors.append(
+                                f"{plan['warehouse_code']}:{restore_exc}"
+                            )
+                    if restore_errors:
+                        raise ValidationError(
+                            "partial_write_unrestored:" + ",".join(restore_errors)
+                        ) from exc
                 if isinstance(exc, (ValidationError, ForbiddenError, NotFoundError)):
                     raise
                 raise ValidationError(f"binding_commit_failed:{exc}") from exc

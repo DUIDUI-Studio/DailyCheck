@@ -753,7 +753,7 @@ def test_price_requires_all_bound_stores_in_explicit_scope(life_env):
 
 
 def test_aux_unit_change_clears_gram_per_unit(life_env):
-    """§1.8.2：辅单位从克改为袋时强制 gram_per_unit=0。"""
+    """§1.8.2：克↔袋切换时 gram_per_unit = aux_rate if aux_unit=='克' else 0。"""
     set_current_auth(_ctx([DC, STORE]))
     created = item_lifecycle_create_impl({
         "actor_id": 6,
@@ -774,6 +774,20 @@ def test_aux_unit_change_clears_gram_per_unit(life_env):
     })
     assert updated["canonical"]["aux_unit"] == "袋"
     assert float(updated["canonical"]["gram_per_unit"] or 0) == 0
+    back = item_lifecycle_update_impl({
+        "actor_id": 6,
+        "canonical_id": cid,
+        "aux_unit": "克",
+        "aux_rate": 100,
+    })
+    assert back["canonical"]["aux_unit"] == "克"
+    assert float(back["canonical"]["gram_per_unit"] or 0) == 100
+    rate_only = item_lifecycle_update_impl({
+        "actor_id": 6,
+        "canonical_id": cid,
+        "aux_rate": 200,
+    })
+    assert float(rate_only["canonical"]["gram_per_unit"] or 0) == 200
 
 
 def test_restore_binding_preserves_null_updated_at(tmp_path):
