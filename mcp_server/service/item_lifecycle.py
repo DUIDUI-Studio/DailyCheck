@@ -376,7 +376,12 @@ def _resolve_local_category_id(
     category_code: str,
     category_name: str | None,
 ) -> int:
-    """Resolve exactly one local category; missing/conflict → ValidationError."""
+    """Resolve exactly one local category; missing/conflict → ValidationError.
+
+    Prefer unique ``canonical_code`` match. Name fallback only accepts rows whose
+    ``canonical_code`` is empty; a same-name row already mapped to another code
+    is a conflict, not a silent rematch.
+    """
     wh_conn.row_factory = sqlite3.Row
     by_code = wh_conn.execute(
         "SELECT id FROM categories WHERE canonical_code=? ORDER BY id ASC",
@@ -390,23 +395,49 @@ def _resolve_local_category_id(
         return int(by_code[0]["id"])
     if category_name:
         by_name = wh_conn.execute(
-            "SELECT id FROM categories WHERE name=? ORDER BY id ASC",
+            """SELECT id, canonical_code FROM categories
+               WHERE name=? ORDER BY id ASC""",
             (category_name,),
         ).fetchall()
-        if len(by_name) > 1:
+        if not by_name:
+            raise ValidationError(
+                f"category_mapping_missing:{warehouse_code}:{category_code}"
+            )
+        usable = [
+            r for r in by_name
+            if not (r["canonical_code"] or "").strip()
+        ]
+        conflicting = [
+            r for r in by_name
+            if (r["canonical_code"] or "").strip()
+            and str(r["canonical_code"]) != str(category_code)
+        ]
+        if conflicting or len(usable) != 1:
             raise ValidationError(
                 f"category_mapping_conflict:{warehouse_code}:{category_code}"
             )
-        if len(by_name) == 1:
-            return int(by_name[0]["id"])
+        return int(usable[0]["id"])
     raise ValidationError(f"category_mapping_missing:{warehouse_code}:{category_code}")
 
 
-def _load_binding_row(wh_conn: sqlite3.Connection, canonical_id: int) -> sqlite3.Row | None:
+def _load_binding_row(
+    wh_conn: sqlite3.Connection,
+    canonical_id: int,
+    *,
+    include_alias: bool = False,
+) -> sqlite3.Row | None:
     wh_conn.row_factory = sqlite3.Row
+    if include_alias:
+        return wh_conn.execute(
+            """SELECT id, category_id, unit_cost, selling_price, quantity, is_active,
+                      is_orderable, sku, canonical_id, COALESCE(is_alias, 0) AS is_alias
+               FROM items WHERE canonical_id=?
+               ORDER BY COALESCE(is_alias, 0) ASC, id ASC LIMIT 1""",
+            (int(canonical_id),),
+        ).fetchone()
     return wh_conn.execute(
         """SELECT id, category_id, unit_cost, selling_price, quantity, is_active,
-                  is_orderable, sku, canonical_id
+                  is_orderable, sku, canonical_id, COALESCE(is_alias, 0) AS is_alias
            FROM items WHERE canonical_id=? AND COALESCE(is_alias, 0)=0
            ORDER BY id ASC LIMIT 1""",
         (int(canonical_id),),
@@ -414,7 +445,7 @@ def _load_binding_row(wh_conn: sqlite3.Connection, canonical_id: int) -> sqlite3
 
 
 def _bound_storefront_codes(master_conn, canonical_id: int, tenant_id: int) -> list[str]:
-    """Storefronts that already have a non-alias binding for this canonical."""
+    """Storefronts visible to catalog for this canonical (any binding, incl. alias)."""
     stores: list[str] = []
     rows = master_conn.execute(
         """SELECT code, db_path FROM warehouses
@@ -425,11 +456,21 @@ def _bound_storefront_codes(master_conn, canonical_id: int, tenant_id: int) -> l
     for row in rows:
         wh_conn = _open_warehouse(row["db_path"])
         try:
-            if _load_binding_row(wh_conn, canonical_id) is not None:
+            if _load_binding_row(
+                wh_conn, canonical_id, include_alias=True,
+            ) is not None:
                 stores.append(str(row["code"]))
         finally:
             wh_conn.close()
     return stores
+
+
+def _assert_price_store_scope(ctx: AuthContext, master_conn, cid: int, tenant_id: int, targets: list[str]) -> None:
+    for store_code in _bound_storefront_codes(master_conn, cid, tenant_id):
+        if not check_warehouse(ctx, store_code):
+            raise ForbiddenError(f"forbidden_price_affects_store:{store_code}")
+        if store_code not in targets:
+            raise ValidationError(f"price_requires_explicit_store:{store_code}")
 
 
 def _update_master_fields(master_conn, canonical_id: int, fields: dict[str, Any]) -> dict:
@@ -539,15 +580,7 @@ def update_item(
             if want_price:
                 # 履约仓正售价会被所有已绑定门店目录读取；要求这些门店都在
                 # 凭据范围与本次 warehouse_codes 显式列表内，否则拒绝。
-                for store_code in _bound_storefront_codes(conn, cid, tenant_id):
-                    if not check_warehouse(ctx, store_code):
-                        raise ForbiddenError(
-                            f"forbidden_price_affects_store:{store_code}"
-                        )
-                    if store_code not in targets:
-                        raise ValidationError(
-                            f"price_requires_explicit_store:{store_code}"
-                        )
+                _assert_price_store_scope(ctx, conn, cid, tenant_id, targets)
 
             planned: list[dict[str, Any]] = []
             if targets and (want_price or want_category_sync):
@@ -565,9 +598,21 @@ def update_item(
                     if wh is None:
                         raise NotFoundError("warehouse_not_found")
                     wh_conn = _open_warehouse(wh["db_path"])
+                    # 先占写锁，避免部分仓已 commit、他仓因锁失败留下半写入。
+                    try:
+                        wh_conn.execute("BEGIN IMMEDIATE")
+                    except sqlite3.OperationalError as e:
+                        for c in wh_db_map.values():
+                            c.rollback()
+                        wh_conn.close()
+                        raise ValidationError(
+                            f"warehouse_busy:{code}:{e}"
+                        ) from None
                     wh_db_map[code] = wh_conn
                     binding = _load_binding_row(wh_conn, cid)
                     if binding is None:
+                        for c in wh_db_map.values():
+                            c.rollback()
                         raise ValidationError(
                             f"binding_not_found:{code}"
                         )
@@ -601,6 +646,10 @@ def update_item(
                     if "selling_price" in clean:
                         plan["selling_price"] = clean["selling_price"]
                     planned.append(plan)
+
+            # 写入前再核一次价格影响面，压缩检查与写入之间的发布竞态窗口。
+            if want_price:
+                _assert_price_store_scope(ctx, conn, cid, tenant_id, targets)
 
             applied_bindings: list[dict[str, Any]] = []
             for plan in planned:
@@ -670,21 +719,22 @@ def update_item(
                     if clean
                     else cp.get_canonical_item_detail(conn, cid)
                 )
+                # 全部仓已持有写锁后再依次 commit；任一失败则回滚未提交仓并补偿。
                 for code, wh_conn in wh_db_map.items():
                     wh_conn.commit()
                     committed_codes.append(code)
                 conn.commit()
-            except Exception:
+            except Exception as exc:
                 for c in wh_db_map.values():
                     try:
                         c.rollback()
                     except Exception:  # noqa: BLE001
                         pass
-                # 已成功 commit 的仓回滚到 before 快照；主档未 commit 则 rollback。
                 try:
                     conn.rollback()
                 except Exception:  # noqa: BLE001
                     pass
+                restore_errors: list[str] = []
                 for plan in planned:
                     if plan["warehouse_code"] not in committed_codes:
                         continue
@@ -694,9 +744,17 @@ def update_item(
                             plan["item_id"],
                             plan["before"],
                         )
-                    except Exception:  # noqa: BLE001
-                        pass
-                raise
+                    except Exception as restore_exc:  # noqa: BLE001
+                        restore_errors.append(
+                            f"{plan['warehouse_code']}:{restore_exc}"
+                        )
+                if restore_errors:
+                    raise ValidationError(
+                        "partial_write_unrestored:" + ",".join(restore_errors)
+                    ) from exc
+                if isinstance(exc, (ValidationError, ForbiddenError, NotFoundError)):
+                    raise
+                raise ValidationError(f"binding_commit_failed:{exc}") from exc
 
             _audit(
                 conn,

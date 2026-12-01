@@ -591,6 +591,75 @@ def test_rejects_category_mapping_conflict(life_env):
     assert after == before
 
 
+def test_rejects_name_fallback_when_local_category_mapped_elsewhere(life_env):
+    """同名「包材」若已映射到其他 code，不得被 PACKAGING 同步静默命中。"""
+    set_current_auth(_ctx([DC, STORE]))
+    cid = int(item_lifecycle_create_impl({
+        "actor_id": 6, "name": "同名错映", "unit": "件", "category_code": "PRODUCE_TOOL",
+    })["canonical"]["id"])
+    item_lifecycle_set_source_impl({
+        "actor_id": 6, "canonical_id": cid, "source_warehouse_code": DC,
+    })
+    dc = sqlite3.connect(str(life_env["paths"][DC]))
+    # 无 PACKAGING code；同名「包材」已挂到 PRODUCE_TOOL，不得被 PACKAGING 兜底命中。
+    dc.execute("UPDATE categories SET canonical_code=NULL WHERE name='生产工具'")
+    dc.execute("UPDATE categories SET canonical_code='PRODUCE_TOOL' WHERE name='包材'")
+    before = dc.execute(
+        "SELECT category_id FROM items WHERE canonical_id=?", (cid,),
+    ).fetchone()
+    dc.commit()
+    dc.close()
+    with pytest.raises(ValidationError, match="category_mapping_conflict"):
+        item_lifecycle_update_impl({
+            "actor_id": 6,
+            "canonical_id": cid,
+            "category_code": "PACKAGING",
+            "warehouse_codes": [DC],
+        })
+    dc = sqlite3.connect(str(life_env["paths"][DC]))
+    after = dc.execute(
+        "SELECT category_id FROM items WHERE canonical_id=?", (cid,),
+    ).fetchone()
+    master = life_env["master"].execute(
+        "SELECT category_code FROM canonical_items WHERE id=?", (cid,),
+    ).fetchone()
+    dc.close()
+    assert after == before
+    assert master["category_code"] == "PRODUCE_TOOL"
+
+
+def test_price_guard_includes_alias_only_store_bindings(life_env):
+    set_current_auth(_ctx([DC, STORE, STORE2]))
+    cid = int(item_lifecycle_create_impl({
+        "actor_id": 6, "name": "别名门店", "unit": "箱", "category_code": "PACKAGING",
+    })["canonical"]["id"])
+    item_lifecycle_set_source_impl({
+        "actor_id": 6, "canonical_id": cid, "source_warehouse_code": DC,
+    })
+    item_lifecycle_update_impl({
+        "actor_id": 6, "canonical_id": cid,
+        "unit_cost": 10, "selling_price": 20, "warehouse_codes": [DC],
+    })
+    # STORE2 仅别名绑定：目录仍可见，改价必须显式覆盖。
+    store2 = sqlite3.connect(str(life_env["paths"][STORE2]))
+    pack_id = store2.execute("SELECT id FROM categories WHERE name='包材'").fetchone()[0]
+    store2.execute(
+        """INSERT INTO items
+           (sku, name, category_id, quantity, safety_stock, unit, selling_price, unit_cost,
+            canonical_id, is_alias, is_active, is_orderable, updated_at)
+           VALUES (?, ?, ?, 0, 0, '箱', 0, 0, ?, 1, 1, 1, ?)""",
+        ("ALIAS-1", "别名门店", pack_id, cid, TS),
+    )
+    store2.commit()
+    store2.close()
+    set_current_auth(_ctx([DC, STORE]))
+    with pytest.raises(ForbiddenError, match="forbidden_price_affects_store"):
+        item_lifecycle_update_impl({
+            "actor_id": 6, "canonical_id": cid,
+            "unit_cost": 11, "selling_price": 30, "warehouse_codes": [DC, STORE],
+        })
+
+
 def test_rejects_smuggled_admin_field_with_valid_price(life_env):
     set_current_auth(_ctx([DC, STORE]))
     cid = int(item_lifecycle_create_impl({
