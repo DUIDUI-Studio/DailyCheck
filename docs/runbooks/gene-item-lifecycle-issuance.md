@@ -63,7 +63,7 @@ flask --app app create-agent-token '<descriptive-name>' \
 - **分类同步**：对 `warehouse_codes` 内已有绑定，按目标仓匹配 `categories.canonical_code`（否则按品类名）写入 `items.category_id`；未映射 → `category_mapping_missing`，主档与各仓均不改。
 - **价格生效**：订货目录/购物车/提交取履约仓正售价，未设正售价才回退采购成本。须把价格同步到履约仓绑定后，再 `publish` 到目标店。
 - **价格影响面**：已绑定门店都会读取履约仓正售价。改价时这些门店必须同在凭据白名单与本次 `warehouse_codes` 内；否则拒绝，避免范围外门店静默变价。
-- **分类映射**：目标仓同一 `canonical_code`（或同名兜底）只能命中一条品类；多条 → `category_mapping_conflict`，零条 → `category_mapping_missing`。
+- **分类映射**：优先唯一 `canonical_code`；同名兜底仅接受 `canonical_code` 为空的一行。同名但已映射到其他 code、或多条候选 → `category_mapping_conflict`；零条 → `category_mapping_missing`。
 - **范围**：只改显式列出的仓；定向门店发布仍用独立的 `publish` 授权。混入未声明字段（如 `canonical_sku`）直接拒绝。
 
 ## 合成验收（无生产副作用）
