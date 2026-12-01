@@ -3876,10 +3876,14 @@ flowchart LR
 研发中心 P0 用独立临时 SQLite 执行 `python -m scripts.rd_center_carl_replay`，
 由 Flask 测试客户端回放双价与冻结、两级读权限、陈旧写入、三门店部分失败、重试与撤回。
 并发批准和发布中断恢复由 `tests/test_rd_center_remediation_pure.py` 覆盖。
-选测映射契约（W2-261201-E14F5439）：`tests/test_core_blank_unit_cost.py`、
-`tests/test_dailycheck_app_service.py`、`tests/test_rd_center_{add_pending,carl_replay,dev_seed,carl_browser_verify}.py`
+选测映射契约（W2-261201-E14F5439 → 本单 W2-261201-5BF95C8A 复用到 main `#77` 基线）：
+`tests/test_core_blank_unit_cost.py`、`tests/test_dailycheck_app_service.py`、
+`tests/test_rd_center_{add_pending,carl_replay,dev_seed,carl_browser_verify}.py`
 分别覆盖汇总空白成本、`dailycheck-app.service` venv ExecStart，以及合成验收脚本入口；
 `.gitignore` 由受信任选择器 `process:` 规则零选中，不依赖删文件过门。
+合入 `#69` 后 RBAC 播种断言为 permissions=32 / builtin roles=9 / role_permissions=64
+（`item_ops` 与 `rd_*` 并存）；`POST /items` 本地新建已收敛拒绝，售价回归改走编辑/
+主数据路径及配方成本路由用例。
 
 
 `test_external_warehouse_paths.py` 以真实 SQLite 验证相对注册的替换候选、预览及

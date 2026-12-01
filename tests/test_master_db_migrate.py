@@ -359,15 +359,15 @@ def test_rbac_tables_created_on_empty_db(tmp_path, monkeypatch):
 
 
 def test_rbac_seed_row_counts(tmp_path, monkeypatch):
-    """播种：permissions==28；内置 roles==8；各包权限数精确等于契约。"""
+    """播种：permissions==32；内置 roles==9；各包权限数精确等于契约。"""
     import sqlite3
 
     from permissions_manifest import BUILTIN_PACKAGE_SIZES
     master = _init_empty(tmp_path, monkeypatch)
     conn = sqlite3.connect(master)
-    assert conn.execute("SELECT COUNT(*) FROM permissions").fetchone()[0] == 28
+    assert conn.execute("SELECT COUNT(*) FROM permissions").fetchone()[0] == 32
     assert conn.execute(
-        "SELECT COUNT(*) FROM roles WHERE is_builtin=1").fetchone()[0] == 8
+        "SELECT COUNT(*) FROM roles WHERE is_builtin=1").fetchone()[0] == 9
     sizes = {r[0]: r[1] for r in conn.execute(
         """SELECT r.code, COUNT(rp.permission_code)
              FROM roles r LEFT JOIN role_permissions rp ON rp.role_id=r.id
@@ -391,7 +391,7 @@ def test_rbac_seed_idempotent(tmp_path, monkeypatch):
     rp = conn.execute("SELECT COUNT(*) FROM role_permissions").fetchone()[0]
     roles = conn.execute("SELECT COUNT(*) FROM roles WHERE is_builtin=1").fetchone()[0]
     conn.close()
-    assert perms == 28 and roles == 8 and rp == 60, (perms, roles, rp)
+    assert perms == 32 and roles == 9 and rp == 64, (perms, roles, rp)
 
 
 def test_agent_tokens_permission_codes_json_column_added(tmp_path, monkeypatch):

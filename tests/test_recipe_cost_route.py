@@ -4,8 +4,8 @@ from datetime import datetime
 from tests.rd_recipe_helpers import post_recipe_edit
 
 
-def test_create_item_stores_selling_price(tmp_path, monkeypatch):
-    """POST /items 含 selling_price=12.50 → DB 写入。"""
+def test_create_item_post_rejects_local_insert(tmp_path, monkeypatch):
+    """POST /items 已收敛到主数据：拒绝本地新建并提示，售价改走既有编辑/主数据路径。"""
     import config as config_module
     import db as db_module
     from db import init_master_db, init_warehouse_db, migrate_warehouse_db_columns
@@ -61,15 +61,15 @@ def test_create_item_stores_selling_price(tmp_path, monkeypatch):
         "aux_rate": "0",
     }, follow_redirects=True)
     assert resp.status_code == 200
+    body = resp.get_data(as_text=True)
+    assert "品项主数据" in body
 
     check = sqlite3.connect(wh_path)
-    check.row_factory = sqlite3.Row
-    row = check.execute(
-        "SELECT selling_price, selling_price_updated_at FROM items WHERE name='糖'"
-    ).fetchone()
+    count = check.execute(
+        "SELECT COUNT(*) FROM items WHERE name='糖'"
+    ).fetchone()[0]
     check.close()
-    assert float(row["selling_price"]) == 12.50
-    assert row["selling_price_updated_at"] is not None
+    assert count == 0
 
 
 def test_edit_item_updates_selling_price(tmp_path, monkeypatch):
