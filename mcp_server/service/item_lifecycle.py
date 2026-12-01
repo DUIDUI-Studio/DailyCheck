@@ -693,6 +693,7 @@ def update_item(
                         "warehouse_code": code,
                         "db_path": wh["db_path"],
                         "item_id": int(binding["id"]),
+                        "is_storefront": bool(is_store),
                         "before": {
                             "category_id": binding["category_id"],
                             "unit_cost": float(binding["unit_cost"] or 0),
@@ -827,7 +828,10 @@ def update_item(
                 # 非门店写入可先落盘；门店写入留在冻结事务内，待主库 commit
                 # 成功后再提交，避免「门店 commit → 重加锁」空窗被并发抢锁。
                 write_codes = {p["warehouse_code"] for p in planned}
-                store_write_codes = write_codes & set(freeze_store_conns)
+                # 按仓类型延迟门店提交（含仅分类同步、未进价格冻结集的路径）。
+                store_write_codes = {
+                    p["warehouse_code"] for p in planned if p.get("is_storefront")
+                }
                 non_store_write_codes = write_codes - store_write_codes
                 for code in non_store_write_codes:
                     wh_db_map[code].commit()

@@ -952,3 +952,78 @@ def test_price_freeze_holds_until_master_commit(life_env, monkeypatch):
     assert observed["written_store"] is True
     assert observed["store_commit_before_master"] is False
     assert observed["master_done"] is True
+
+
+def test_category_only_store_write_waits_for_master(life_env, monkeypatch):
+    """仅分类同步时，门店写入也必须晚于主库 commit。"""
+    import mcp_server.service.item_lifecycle as life_svc
+
+    set_current_auth(_ctx([DC, STORE]))
+    cid = int(item_lifecycle_create_impl({
+        "actor_id": 6, "name": "仅分类", "unit": "箱", "category_code": "PACKAGING",
+    })["canonical"]["id"])
+    item_lifecycle_set_source_impl({
+        "actor_id": 6, "canonical_id": cid, "source_warehouse_code": DC,
+    })
+    item_lifecycle_publish_impl({
+        "actor_id": 6, "canonical_id": cid, "store_warehouse_codes": [STORE],
+    })
+
+    observed = {"store_commit_before_master": False, "master_done": False}
+    real_open = life_svc._open_warehouse
+
+    def _open_tracked(db_path: str):
+        conn = real_open(db_path)
+        if str(db_path) != str(life_env["paths"][STORE]):
+            return conn
+
+        class _StoreProxy:
+            def __init__(self, real):
+                object.__setattr__(self, "_real", real)
+
+            def commit(self):
+                if not observed["master_done"]:
+                    observed["store_commit_before_master"] = True
+                return self._real.commit()
+
+            def __getattr__(self, name):
+                return getattr(self._real, name)
+
+        return _StoreProxy(conn)
+
+    class _ConnProxy:
+        def __init__(self, real):
+            object.__setattr__(self, "_real", real)
+
+        def commit(self):
+            result = self._real.commit()
+            observed["master_done"] = True
+            return result
+
+        def __getattr__(self, name):
+            return getattr(self._real, name)
+
+    def _wrapping_master_connection():
+        from contextlib import contextmanager
+
+        from mcp_server.data.unit_of_work import master_connection as real_mc
+
+        @contextmanager
+        def _cm():
+            with real_mc() as conn:
+                yield _ConnProxy(conn)
+
+        return _cm()
+
+    monkeypatch.setattr(life_svc, "_open_warehouse", _open_tracked)
+    monkeypatch.setattr(life_svc, "master_connection", _wrapping_master_connection)
+    updated = item_lifecycle_update_impl({
+        "actor_id": 6,
+        "canonical_id": cid,
+        "category_code": "PRODUCE_TOOL",
+        "warehouse_codes": [DC, STORE],
+        "sync_binding_category": True,
+    })
+    assert updated["canonical"]["category_code"] == "PRODUCE_TOOL"
+    assert observed["master_done"] is True
+    assert observed["store_commit_before_master"] is False
