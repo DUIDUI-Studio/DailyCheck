@@ -185,7 +185,7 @@ docs/
 | `item_lifecycle_list` | Gene 品项生命周期：列主数据 |
 | `item_lifecycle_detail` | Gene 品项生命周期：详情与范围内绑定 |
 | `item_lifecycle_create` | Gene 品项生命周期：新建主数据（无价格） |
-| `item_lifecycle_update` | Gene 品项生命周期：更新白名单字段 |
+| `item_lifecycle_update` | Gene 品项生命周期：更新白名单字段；显式仓可同步已绑定分类与受限定价（#75） |
 | `item_lifecycle_set_source` | Gene 品项生命周期：唯一来源仓映射 |
 | `item_lifecycle_publish` | Gene 品项生命周期：发布到目标门店 |
 | `item_lifecycle_set_orderable` | Gene 品项生命周期：切换可订（不改 is_active） |

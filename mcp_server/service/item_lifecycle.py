@@ -1,15 +1,18 @@
-"""Gene 品项生命周期 MCP 写服务（Issue #69）。
+"""Gene 品项生命周期 MCP 写服务（Issue #69 / #75）。
 
 复用 canonical_pure / store_ordering_pure / item_routing_pure，不开放全局
 ``/api/v1/canonical*`` 写 path。写操作要求：
   - 显式仓库白名单（拒绝 ``allowed_warehouses is None``）
   - 经典 token 绑定活跃非管理员 ``bound_actor_id``
   - 操作者对目标仓持有对应 ``item.lifecycle.*`` 权限点
-  - 禁止改价格、禁止改 ``items.is_active``（下架只改 ``is_orderable``）
+  - 禁止改 ``items.is_active``（下架只改 ``is_orderable``）
+  - Issue #75：受权仓内可审计地同步已绑定分类，并维护主档采购成本 /
+    门店售价（须显式 warehouse_codes；通用 fanout 仍不改已有 category_id）
 """
 from __future__ import annotations
 
 import json
+import math
 import sqlite3
 from datetime import datetime
 from typing import Any
@@ -29,9 +32,11 @@ from warehouse_paths import resolve_warehouse_path
 _UPDATE_FIELDS = frozenset({
     "name", "unit", "gram_per_unit", "aux_unit", "aux_rate",
     "category_code", "barcode",
+    "selling_price", "unit_cost",
 })
+_PRICE_FIELDS = frozenset({"selling_price", "unit_cost"})
 _FORBIDDEN_UPDATE = frozenset({
-    "selling_price", "unit_cost", "status", "quantity", "safety_stock",
+    "status", "quantity", "safety_stock",
     "is_active", "canonical_sku", "id",
 })
 
@@ -148,6 +153,7 @@ def _audit(
     canonical_id: int | None,
     warehouses: list[str],
     detail: dict[str, Any],
+    commit: bool = True,
 ) -> None:
     """Append master.item_lifecycle_audit（表由 migrate 幂等创建）。"""
     _ensure_audit_table(conn)
@@ -166,7 +172,8 @@ def _audit(
             _now(),
         ),
     )
-    conn.commit()
+    if commit:
+        conn.commit()
 
 
 def _ensure_audit_table(conn) -> None:
@@ -351,14 +358,222 @@ def create_item(
     return {"applied": True, "canonical": row}
 
 
+def _normalize_price(field: str, raw: Any) -> float:
+    if raw is None or (isinstance(raw, str) and not str(raw).strip()):
+        raise ValidationError(f"{field} required")
+    try:
+        val = float(raw)
+    except (TypeError, ValueError):
+        raise ValidationError(f"{field} must be a number") from None
+    if not math.isfinite(val):
+        raise ValidationError(f"{field} must be a finite number")
+    if val < 0:
+        raise ValidationError(f"{field} must be non-negative")
+    if field == "selling_price" and val <= 0:
+        raise ValidationError("selling_price must be positive")
+    return val
+
+
+def _resolve_local_category_id(
+    wh_conn: sqlite3.Connection,
+    *,
+    warehouse_code: str,
+    category_code: str,
+    category_name: str | None,
+) -> int:
+    """Resolve exactly one local category; missing/conflict → ValidationError.
+
+    Prefer unique ``canonical_code`` match. Name fallback only accepts rows whose
+    ``canonical_code`` is empty; a same-name row already mapped to another code
+    is a conflict, not a silent rematch.
+    """
+    wh_conn.row_factory = sqlite3.Row
+    by_code = wh_conn.execute(
+        "SELECT id FROM categories WHERE canonical_code=? ORDER BY id ASC",
+        (category_code,),
+    ).fetchall()
+    if len(by_code) > 1:
+        raise ValidationError(
+            f"category_mapping_conflict:{warehouse_code}:{category_code}"
+        )
+    if len(by_code) == 1:
+        return int(by_code[0]["id"])
+    if category_name:
+        by_name = wh_conn.execute(
+            """SELECT id, canonical_code FROM categories
+               WHERE name=? ORDER BY id ASC""",
+            (category_name,),
+        ).fetchall()
+        if not by_name:
+            raise ValidationError(
+                f"category_mapping_missing:{warehouse_code}:{category_code}"
+            )
+        usable = [
+            r for r in by_name
+            if not (r["canonical_code"] or "").strip()
+        ]
+        conflicting = [
+            r for r in by_name
+            if (r["canonical_code"] or "").strip()
+            and str(r["canonical_code"]) != str(category_code)
+        ]
+        if conflicting or len(usable) != 1:
+            raise ValidationError(
+                f"category_mapping_conflict:{warehouse_code}:{category_code}"
+            )
+        return int(usable[0]["id"])
+    raise ValidationError(f"category_mapping_missing:{warehouse_code}:{category_code}")
+
+
+def _load_binding_row(
+    wh_conn: sqlite3.Connection,
+    canonical_id: int,
+    *,
+    include_alias: bool = False,
+) -> sqlite3.Row | None:
+    wh_conn.row_factory = sqlite3.Row
+    if include_alias:
+        return wh_conn.execute(
+            """SELECT id, category_id, unit_cost, selling_price, quantity, is_active,
+                      is_orderable, sku, canonical_id, updated_at,
+                      COALESCE(is_alias, 0) AS is_alias
+               FROM items WHERE canonical_id=?
+               ORDER BY COALESCE(is_alias, 0) ASC, id ASC LIMIT 1""",
+            (int(canonical_id),),
+        ).fetchone()
+    return wh_conn.execute(
+        """SELECT id, category_id, unit_cost, selling_price, quantity, is_active,
+                  is_orderable, sku, canonical_id, updated_at,
+                  COALESCE(is_alias, 0) AS is_alias
+           FROM items WHERE canonical_id=? AND COALESCE(is_alias, 0)=0
+           ORDER BY id ASC LIMIT 1""",
+        (int(canonical_id),),
+    ).fetchone()
+
+
+def _bound_storefront_codes(master_conn, canonical_id: int, tenant_id: int) -> list[str]:
+    """Storefronts visible to catalog for this canonical (any binding, incl. alias)."""
+    stores: list[str] = []
+    rows = master_conn.execute(
+        """SELECT code, db_path FROM warehouses
+           WHERE warehouse_type='storefront' AND tenant_id=?
+           ORDER BY code""",
+        (tenant_id,),
+    ).fetchall()
+    for row in rows:
+        wh_conn = _open_warehouse(row["db_path"])
+        try:
+            if _load_binding_row(
+                wh_conn, canonical_id, include_alias=True,
+            ) is not None:
+                stores.append(str(row["code"]))
+        finally:
+            wh_conn.close()
+    return stores
+
+
+def _assert_price_store_scope(ctx: AuthContext, master_conn, cid: int, tenant_id: int, targets: list[str]) -> None:
+    for store_code in _bound_storefront_codes(master_conn, cid, tenant_id):
+        if not check_warehouse(ctx, store_code):
+            raise ForbiddenError(f"forbidden_price_affects_store:{store_code}")
+        if store_code not in targets:
+            raise ValidationError(f"price_requires_explicit_store:{store_code}")
+
+
+def _update_master_fields(master_conn, canonical_id: int, fields: dict[str, Any]) -> dict:
+    """Apply whitelist fields without committing (caller owns the transaction)."""
+    if not fields:
+        return cp.get_canonical_item_detail(master_conn, canonical_id)
+    # Reuse validation from canonical_pure, then rewrite without its commit.
+    allowed = {
+        "name", "unit", "gram_per_unit", "aux_unit", "aux_rate",
+        "category_code", "barcode", "selling_price", "unit_cost",
+    }
+    bad = set(fields) - allowed
+    if bad:
+        raise ValidationError(f"unsupported fields: {sorted(bad)}")
+    payload = dict(fields)
+    for pf in _PRICE_FIELDS:
+        if pf in payload:
+            payload[pf] = _normalize_price(pf, payload[pf])
+    # §1.8.2：gram_per_unit = aux_rate if aux_unit=='克' else 0（扇出口径）。
+    if "aux_unit" in payload or "aux_rate" in payload:
+        existing = master_conn.execute(
+            "SELECT aux_unit, aux_rate FROM canonical_items WHERE id=?",
+            (canonical_id,),
+        ).fetchone()
+        if existing is None:
+            raise NotFoundError("canonical_not_found")
+        new_aux_unit = (
+            payload["aux_unit"] if "aux_unit" in payload else existing["aux_unit"]
+        )
+        if "aux_rate" in payload:
+            new_aux_rate = float(payload["aux_rate"] or 0)
+        else:
+            new_aux_rate = float(existing["aux_rate"] or 0)
+        payload["gram_per_unit"] = new_aux_rate if new_aux_unit == "克" else 0.0
+    payload["updated_at"] = _now()
+    set_clause = ", ".join(f"{k}=?" for k in payload)
+    cur = master_conn.execute(
+        f"UPDATE canonical_items SET {set_clause} WHERE id=?",
+        (*payload.values(), canonical_id),
+    )
+    if cur.rowcount == 0:
+        raise NotFoundError("canonical_not_found")
+    return cp.get_canonical_item_detail(master_conn, canonical_id)
+
+
+def _restore_binding(db_path: str, item_id: int, before: dict[str, Any]) -> None:
+    """Restore binding via a fresh connection, including original updated_at (may be NULL)."""
+    last_exc: Exception | None = None
+    for _ in range(8):
+        conn = _open_warehouse(db_path)
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute(
+                """UPDATE items
+                   SET category_id=?, unit_cost=?, selling_price=?, updated_at=?
+                   WHERE id=?""",
+                (
+                    before["category_id"],
+                    before["unit_cost"],
+                    before["selling_price"],
+                    before.get("updated_at"),
+                    item_id,
+                ),
+            )
+            conn.commit()
+            return
+        except Exception as exc:  # noqa: BLE001
+            last_exc = exc
+            try:
+                conn.rollback()
+            except Exception:  # noqa: BLE001
+                pass
+        finally:
+            try:
+                conn.close()
+            except Exception:  # noqa: BLE001
+                pass
+    raise ValidationError(f"binding_restore_failed:{last_exc}")
+
+
 def update_item(
     ctx: AuthContext,
     *,
     actor_id: object,
     canonical_id: int,
     fields: dict[str, Any],
+    warehouse_codes: list[str] | None = None,
+    sync_binding_category: bool = False,
 ) -> dict:
-    scope = _require_write_scope(ctx)
+    """Update master whitelist fields; optionally sync category/prices to bindings.
+
+    Issue #75：价格与已绑定分类同步必须给出 ``warehouse_codes``。校验全部通过后
+    再写主档与目标仓；缺映射 / 越权 / 无绑定 → 明确失败且不做部分写入。
+    不改 SKU、库存、可订、启停、路由与订单历史。
+    """
+    _require_write_scope(ctx)
     bad = set(fields) & _FORBIDDEN_UPDATE
     if bad:
         raise ForbiddenError("forbidden_field")
@@ -366,30 +581,334 @@ def update_item(
     if unknown:
         raise ValidationError(f"unsupported fields: {sorted(unknown)}")
     clean = {k: v for k, v in fields.items() if k in _UPDATE_FIELDS}
-    if not clean:
+    targets = [
+        str(c).strip() for c in (warehouse_codes or []) if str(c).strip()
+    ]
+    want_price = bool(set(clean) & _PRICE_FIELDS)
+    want_category_sync = bool(sync_binding_category) or ("category_code" in clean)
+    if want_price or want_category_sync:
+        if not targets:
+            raise ValidationError(
+                "warehouse_codes required to sync binding category or prices"
+            )
+    if not clean and not (want_category_sync and targets):
         raise ValidationError("no fields to update")
-    with master_connection() as conn:
-        actor, tenant_id, username = _resolve_write_actor(ctx, conn, actor_id)
-        _require_actor_permission(
-            conn, actor, tenant_id, scope, "item.lifecycle.update",
-        )
-        try:
-            row = cp.update_canonical_item(conn, int(canonical_id), clean)
-        except ValueError as e:
-            msg = str(e)
-            if "不存在" in msg:
-                raise NotFoundError(msg) from None
-            raise ValidationError(msg) from None
-        _audit(
-            conn,
-            actor_id=actor,
-            username=username,
-            action="item_lifecycle.update",
-            canonical_id=int(canonical_id),
-            warehouses=scope,
-            detail={"fields": sorted(clean)},
-        )
-    return {"applied": True, "canonical": row}
+    if targets:
+        _require_warehouses(ctx, *targets)
+
+    for pf in list(set(clean) & _PRICE_FIELDS):
+        clean[pf] = _normalize_price(pf, clean[pf])
+
+    cid = int(canonical_id)
+    wh_db_map: dict[str, sqlite3.Connection] = {}
+    try:
+        with master_connection() as conn:
+            actor, tenant_id, username = _resolve_write_actor(ctx, conn, actor_id)
+            perm_targets = targets or list(ctx.allowed_warehouses or [])
+            _require_actor_permission(
+                conn, actor, tenant_id, perm_targets, "item.lifecycle.update",
+            )
+            existing = conn.execute(
+                "SELECT * FROM canonical_items WHERE id=?", (cid,),
+            ).fetchone()
+            if existing is None:
+                raise NotFoundError("canonical_not_found")
+            before_master = {
+                "category_code": existing["category_code"],
+                "unit_cost": existing["unit_cost"],
+                "selling_price": existing["selling_price"],
+            }
+
+            freeze_store_conns: dict[str, sqlite3.Connection] = {}
+            if want_price:
+                # 冻结本租户全部门店仓，阻止并发 publish 在检查后建出范围外绑定。
+                scoped_stores = conn.execute(
+                    """SELECT code, db_path FROM warehouses
+                       WHERE warehouse_type='storefront' AND tenant_id=?
+                       ORDER BY code""",
+                    (tenant_id,),
+                ).fetchall()
+                for srow in scoped_stores:
+                    scode = str(srow["code"])
+                    sconn = _open_warehouse(srow["db_path"])
+                    try:
+                        sconn.execute("BEGIN IMMEDIATE")
+                    except sqlite3.OperationalError as e:
+                        sconn.close()
+                        for c in freeze_store_conns.values():
+                            c.rollback()
+                            c.close()
+                        raise ValidationError(f"warehouse_busy:{scode}:{e}") from None
+                    freeze_store_conns[scode] = sconn
+                wh_db_map.update(freeze_store_conns)
+                _assert_price_store_scope(ctx, conn, cid, tenant_id, targets)
+
+            planned: list[dict[str, Any]] = []
+            if targets and (want_price or want_category_sync):
+                code_to_name = {
+                    r["code"]: r["name"]
+                    for r in conn.execute(
+                        "SELECT code, name FROM canonical_categories"
+                    ).fetchall()
+                }
+                for code in targets:
+                    wh_row = _warehouse_row(conn, code)
+                    if int(wh_row["tenant_id"]) != tenant_id:
+                        raise ForbiddenError("forbidden_actor_permission")
+                    wh = resolve_warehouse(code)
+                    if wh is None:
+                        raise NotFoundError("warehouse_not_found")
+                    if code in wh_db_map:
+                        wh_conn = wh_db_map[code]
+                    else:
+                        wh_conn = _open_warehouse(wh["db_path"])
+                        # 先占写锁，避免部分仓已 commit、他仓因锁失败留下半写入。
+                        try:
+                            wh_conn.execute("BEGIN IMMEDIATE")
+                        except sqlite3.OperationalError as e:
+                            for c in wh_db_map.values():
+                                c.rollback()
+                            wh_conn.close()
+                            raise ValidationError(
+                                f"warehouse_busy:{code}:{e}"
+                            ) from None
+                        wh_db_map[code] = wh_conn
+                    binding = _load_binding_row(
+                        wh_conn, cid, include_alias=True,
+                    )
+                    if binding is None:
+                        for c in wh_db_map.values():
+                            c.rollback()
+                        raise ValidationError(
+                            f"binding_not_found:{code}"
+                        )
+                    is_alias = int(binding["is_alias"] or 0) == 1
+                    is_store = wh_row["warehouse_type"] == "storefront"
+                    # 门店在改价场景只需确认影响面；仅别名绑定也可。
+                    if is_store and want_price and not want_category_sync:
+                        continue
+                    if want_category_sync and is_alias:
+                        for c in wh_db_map.values():
+                            c.rollback()
+                        raise ValidationError(f"primary_binding_required:{code}")
+                    prior_updated = binding["updated_at"]
+                    plan: dict[str, Any] = {
+                        "warehouse_code": code,
+                        "db_path": wh["db_path"],
+                        "item_id": int(binding["id"]),
+                        "is_storefront": bool(is_store),
+                        "before": {
+                            "category_id": binding["category_id"],
+                            "unit_cost": float(binding["unit_cost"] or 0),
+                            "selling_price": float(binding["selling_price"] or 0),
+                            "quantity": float(binding["quantity"] or 0),
+                            "is_active": int(binding["is_active"] or 0),
+                            "is_orderable": int(binding["is_orderable"] or 0),
+                            "sku": binding["sku"],
+                            "updated_at": prior_updated,
+                        },
+                    }
+                    if want_category_sync:
+                        cat_code = clean.get(
+                            "category_code", existing["category_code"]
+                        )
+                        if not cat_code:
+                            raise ValidationError("category_code required for sync")
+                        plan["category_id"] = _resolve_local_category_id(
+                            wh_conn,
+                            warehouse_code=code,
+                            category_code=str(cat_code),
+                            category_name=code_to_name.get(str(cat_code)),
+                        )
+                    # 订货价取履约仓正售价：价格只写非门店绑定。
+                    if not is_store:
+                        if "unit_cost" in clean:
+                            plan["unit_cost"] = clean["unit_cost"]
+                        if "selling_price" in clean:
+                            plan["selling_price"] = clean["selling_price"]
+                    if "category_id" in plan or "unit_cost" in plan or "selling_price" in plan:
+                        planned.append(plan)
+
+            # 写入前再核一次价格影响面，压缩检查与写入之间的发布竞态窗口。
+            if want_price:
+                _assert_price_store_scope(ctx, conn, cid, tenant_id, targets)
+
+            applied_bindings: list[dict[str, Any]] = []
+            for plan in planned:
+                wh_conn = wh_db_map[plan["warehouse_code"]]
+                sets: list[str] = []
+                params: list[Any] = []
+                changed: dict[str, Any] = {}
+                if "category_id" in plan:
+                    sets.append("category_id=?")
+                    params.append(plan["category_id"])
+                    changed["category_id"] = plan["category_id"]
+                if "unit_cost" in plan:
+                    sets.append("unit_cost=?")
+                    params.append(plan["unit_cost"])
+                    changed["unit_cost"] = plan["unit_cost"]
+                if "selling_price" in plan:
+                    sets.append("selling_price=?")
+                    params.append(plan["selling_price"])
+                    changed["selling_price"] = plan["selling_price"]
+                if not sets:
+                    continue
+                sets.append("updated_at=?")
+                params.append(_now())
+                params.append(plan["item_id"])
+                wh_conn.execute(
+                    f"UPDATE items SET {', '.join(sets)} WHERE id=?",
+                    params,
+                )
+                check = wh_conn.execute(
+                    """SELECT quantity, is_active, is_orderable, sku, category_id,
+                              unit_cost, selling_price
+                       FROM items WHERE id=?""",
+                    (plan["item_id"],),
+                ).fetchone()
+                before = plan["before"]
+                if (
+                    float(check["quantity"] or 0) != before["quantity"]
+                    or int(check["is_active"] or 0) != before["is_active"]
+                    or int(check["is_orderable"] or 0) != before["is_orderable"]
+                    or check["sku"] != before["sku"]
+                ):
+                    for c in wh_db_map.values():
+                        c.rollback()
+                    raise ValidationError("binding_identity_guard_failed")
+                plan["changed"] = changed
+                plan["after"] = {
+                    "category_id": int(check["category_id"]),
+                    "unit_cost": float(check["unit_cost"] or 0),
+                    "selling_price": float(check["selling_price"] or 0),
+                    "quantity": float(check["quantity"] or 0),
+                    "is_active": int(check["is_active"] or 0),
+                    "is_orderable": int(check["is_orderable"] or 0),
+                    "sku": check["sku"],
+                }
+                applied_bindings.append({
+                    "warehouse_code": plan["warehouse_code"],
+                    "item_id": plan["item_id"],
+                    "before": before,
+                    "after": plan["after"],
+                    "changed": changed,
+                })
+
+            committed_codes: list[str] = []
+            master_committed = False
+            try:
+                row = (
+                    _update_master_fields(conn, cid, dict(clean))
+                    if clean
+                    else cp.get_canonical_item_detail(conn, cid)
+                )
+                # commit 前最后一次影响面检查：若期间有新门店绑定，拒绝并回滚未提交写。
+                if want_price:
+                    _assert_price_store_scope(ctx, conn, cid, tenant_id, targets)
+                _audit(
+                    conn,
+                    actor_id=actor,
+                    username=username,
+                    action="item_lifecycle.update",
+                    canonical_id=cid,
+                    warehouses=targets or perm_targets,
+                    detail={
+                        "fields": sorted(clean),
+                        "warehouse_codes": targets,
+                        "sync_binding_category": bool(want_category_sync and targets),
+                        "before_master": before_master,
+                        "bindings": [
+                            {
+                                "warehouse_code": b["warehouse_code"],
+                                "item_id": b["item_id"],
+                                "changed": b["changed"],
+                            }
+                            for b in applied_bindings
+                        ],
+                    },
+                    commit=False,
+                )
+                # 非门店写入可先落盘；门店写入留在冻结事务内，待主库 commit
+                # 成功后再提交，避免「门店 commit → 重加锁」空窗被并发抢锁。
+                write_codes = {p["warehouse_code"] for p in planned}
+                # 按仓类型延迟门店提交（含仅分类同步、未进价格冻结集的路径）。
+                store_write_codes = {
+                    p["warehouse_code"] for p in planned if p.get("is_storefront")
+                }
+                non_store_write_codes = write_codes - store_write_codes
+                for code in non_store_write_codes:
+                    wh_db_map[code].commit()
+                    committed_codes.append(code)
+                conn.commit()
+                master_committed = True
+                store_failures: list[str] = []
+                for code in store_write_codes:
+                    last_exc: Exception | None = None
+                    for _ in range(8):
+                        try:
+                            wh_db_map[code].commit()
+                            committed_codes.append(code)
+                            last_exc = None
+                            break
+                        except Exception as store_exc:  # noqa: BLE001
+                            last_exc = store_exc
+                    if last_exc is not None:
+                        store_failures.append(f"{code}:{last_exc}")
+                for scode, sconn in freeze_store_conns.items():
+                    if scode in store_write_codes and scode in committed_codes:
+                        continue
+                    try:
+                        sconn.rollback()
+                    except Exception:  # noqa: BLE001
+                        pass
+                if store_failures:
+                    # 主档与非门店已提交：不得回滚补偿履约仓，否则与主档分裂。
+                    raise ValidationError(
+                        "store_binding_sync_failed:" + ",".join(store_failures)
+                    )
+            except Exception as exc:
+                for c in wh_db_map.values():
+                    try:
+                        c.rollback()
+                    except Exception:  # noqa: BLE001
+                        pass
+                if not master_committed:
+                    try:
+                        conn.rollback()
+                    except Exception:  # noqa: BLE001
+                        pass
+                    restore_errors: list[str] = []
+                    for plan in planned:
+                        if plan["warehouse_code"] not in committed_codes:
+                            continue
+                        try:
+                            _restore_binding(
+                                plan["db_path"],
+                                plan["item_id"],
+                                plan["before"],
+                            )
+                        except Exception as restore_exc:  # noqa: BLE001
+                            restore_errors.append(
+                                f"{plan['warehouse_code']}:{restore_exc}"
+                            )
+                    if restore_errors:
+                        raise ValidationError(
+                            "partial_write_unrestored:" + ",".join(restore_errors)
+                        ) from exc
+                if isinstance(exc, (ValidationError, ForbiddenError, NotFoundError)):
+                    raise
+                raise ValidationError(f"binding_commit_failed:{exc}") from exc
+        return {
+            "applied": True,
+            "canonical": row,
+            "bindings": applied_bindings,
+        }
+    finally:
+        for c in wh_db_map.values():
+            try:
+                c.close()
+            except Exception:  # noqa: BLE001
+                pass
 
 
 def set_source(

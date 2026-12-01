@@ -44,7 +44,7 @@ PERMISSION_CATALOG: dict[str, dict[str, str]] = {
     "item.price.edit":         {"category": "item",   "risk": "critical",  "description": "编辑售价 / 采购价（Q6 canonical_managed）"},
     # item.lifecycle.* —— Gene 品项上线旁支专用；不含价格 / 库存 / 平台主数据总闸
     "item.lifecycle.create":   {"category": "item",   "risk": "sensitive", "description": "品项生命周期：新建主数据（无价格）"},
-    "item.lifecycle.update":   {"category": "item",   "risk": "sensitive", "description": "品项生命周期：更新单位规格等白名单字段"},
+    "item.lifecycle.update":   {"category": "item",   "risk": "sensitive", "description": "品项生命周期：更新白名单字段，并可在授权仓同步已绑定分类与受限定价"},
     "item.lifecycle.publish":  {"category": "item",   "risk": "sensitive", "description": "品项生命周期：来源仓映射与目标门店发布"},
     "item.lifecycle.orderable":{"category": "item",   "risk": "sensitive", "description": "品项生命周期：可订开关与门店下架（不改 is_active）"},
     # report.*
@@ -108,8 +108,8 @@ ROLE_PACKAGES: dict[str, frozenset[str]] = {
         "order.create", "order.approve", "order.ship", "transfer.create",
         "order.receive", "stock.purchase_receive",
     }),
-    # 品项生命周期旁支：建档/更新白名单字段/发布/可订下架。
-    # 不含价格、库存调整、全局 canonical 管理或平台权；缺货停订仍走 routing_*。
+    # 品项生命周期旁支：建档/更新白名单字段（含受限仓内分类同步与定价）/发布/可订下架。
+    # 不含全局 item.price.edit、库存调整、全局 canonical 管理或平台权；缺货停订仍走 routing_*。
     "item_ops": frozenset({
         "item.lifecycle.create",
         "item.lifecycle.update",

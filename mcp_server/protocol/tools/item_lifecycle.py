@@ -1,4 +1,4 @@
-"""Gene 品项生命周期 MCP 工具（Issue #69）。
+"""Gene 品项生命周期 MCP 工具（Issue #69 / #75）。
 
 读路径 ACL：
   - GET  /api/v1/item-lifecycle
@@ -13,6 +13,7 @@
   - POST /api/v1/item-lifecycle/<id>/delist
 
 不开放 ``/api/v1/canonical*`` 写 path；缺货停订/恢复仍用 routing_*。
+Issue #75：update 可在显式 warehouse_codes 内同步已绑定分类与受限定价。
 """
 from __future__ import annotations
 
@@ -88,23 +89,37 @@ def item_lifecycle_update_impl(args: dict, *, ctx=None) -> dict:
         raise ForbiddenError("forbidden_path")
     if args.get("canonical_id") is None:
         raise ValidationError("canonical_id required")
+    # Reject inventory/admin fields even if caller smuggles them.
+    for banned in ("status", "is_active", "quantity", "safety_stock", "canonical_sku", "id"):
+        if banned in args and args[banned] is not None:
+            raise ForbiddenError("forbidden_field")
+    allowed_keys = {
+        "actor_id", "canonical_id",
+        "name", "unit", "gram_per_unit", "aux_unit", "aux_rate",
+        "category_code", "barcode", "selling_price", "unit_cost",
+        "warehouse_codes", "sync_binding_category",
+    }
+    unknown = sorted(set(args) - allowed_keys)
+    if unknown:
+        raise ValidationError(f"unsupported fields: {unknown}")
     fields = {
         k: args[k]
         for k in (
             "name", "unit", "gram_per_unit", "aux_unit", "aux_rate",
-            "category_code", "barcode",
+            "category_code", "barcode", "selling_price", "unit_cost",
         )
         if k in args and args[k] is not None
     }
-    # Reject price/status even if caller smuggles them.
-    for banned in ("selling_price", "unit_cost", "status", "is_active"):
-        if banned in args and args[banned] is not None:
-            raise ForbiddenError("forbidden_field")
+    warehouses = args.get("warehouse_codes")
+    if warehouses is not None and not isinstance(warehouses, list):
+        raise ValidationError("warehouse_codes must be an array")
     return svc.update_item(
         ctx,
         actor_id=args.get("actor_id"),
         canonical_id=int(args["canonical_id"]),
         fields=fields,
+        warehouse_codes=warehouses,
+        sync_binding_category=bool(args.get("sync_binding_category", False)),
     )
 
 

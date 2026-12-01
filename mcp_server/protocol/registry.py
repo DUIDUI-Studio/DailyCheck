@@ -1479,8 +1479,11 @@ REGISTRY = (
             name="item_lifecycle_update",
             title="Update Lifecycle Canonical Fields",
             description=(
-                "Update whitelist fields (name/unit/aux/category/barcode). Rejects price, "
-                "status, is_active and inventory fields."
+                "Update whitelist fields (name/unit/aux/category/barcode) and, with explicit "
+                "warehouse_codes, sync existing binding category and/or set master purchase "
+                "cost plus store selling price on those bindings only. Rejects status, "
+                "is_active and inventory fields. Generic fanout still does not rewrite "
+                "existing category_id."
             ),
             inputSchema={
                 "type": "object",
@@ -1494,6 +1497,13 @@ REGISTRY = (
                     "aux_unit": {"type": ["string", "null"]},
                     "aux_rate": {"type": ["number", "null"]},
                     "barcode": {"type": ["string", "null"]},
+                    "unit_cost": {"type": ["number", "null"]},
+                    "selling_price": {"type": ["number", "null"]},
+                    "warehouse_codes": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                    },
+                    "sync_binding_category": {"type": "boolean"},
                 },
                 "required": ["actor_id", "canonical_id"],
             },
@@ -1501,9 +1511,9 @@ REGISTRY = (
         domain="item_lifecycle", handler=item_lifecycle.item_lifecycle_update_impl,
         access=AccessContract(
             "POST", "/api/v1/item-lifecycle/<id>/update", "handler",
-            "bound actor with item.lifecycle.update",
+            "bound actor with item.lifecycle.update; price/category sync needs warehouse_codes",
         ),
-        output_shape=obj(applied=BOOLEAN, canonical=ROW),
+        output_shape=obj(applied=BOOLEAN, canonical=ROW, bindings=array(ROW)),
         external_subset=False, bot_approved=False,
         tests=("tests/test_mcp_registry.py::test_registered_tool_real_serialized_shape[item_lifecycle_update]",),
     ),

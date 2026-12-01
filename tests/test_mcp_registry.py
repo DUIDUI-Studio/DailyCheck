@@ -361,7 +361,7 @@ def test_registered_tool_real_serialized_shape(contract_env, name, monkeypatch):
             'applied': True, 'canonical': {'id': 2, 'name': '生命周期合成'},
         },
         'item_lifecycle_update': {
-            'applied': True, 'canonical': {'id': 1, 'name': '改名'},
+            'applied': True, 'canonical': {'id': 1, 'name': '改名'}, 'bindings': [],
         },
         'item_lifecycle_set_source': {
             'applied': True, 'canonical_id': 1, 'source_warehouse_code': 'wh_b',

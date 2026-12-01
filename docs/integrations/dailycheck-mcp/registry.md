@@ -48,7 +48,7 @@ Read/write classifies business intent; legacy HTTP/stdio reads may run migration
 | `item_lifecycle_list` | item_lifecycle | read | `GET /api/v1/item-lifecycle` | handler | token read path; warehouse scope does not hide master rows | no | no |
 | `item_lifecycle_detail` | item_lifecycle | read | `GET /api/v1/item-lifecycle/<id>` | handler | bindings filtered to token warehouses | no | no |
 | `item_lifecycle_create` | item_lifecycle | write | `POST /api/v1/item-lifecycle` | handler | bound actor; scoped warehouses; no price writes | no | no |
-| `item_lifecycle_update` | item_lifecycle | write | `POST /api/v1/item-lifecycle/<id>/update` | handler | bound actor with item.lifecycle.update | no | no |
+| `item_lifecycle_update` | item_lifecycle | write | `POST /api/v1/item-lifecycle/<id>/update` | handler | bound actor with item.lifecycle.update; price/category sync needs warehouse_codes | no | no |
 | `item_lifecycle_set_source` | item_lifecycle | write | `POST /api/v1/item-lifecycle/<id>/source` | handler | source DC must be in token scope; per-warehouse ACL | no | no |
 | `item_lifecycle_publish` | item_lifecycle | write | `POST /api/v1/item-lifecycle/<id>/publish` | handler | each target store and source DC checked individually | no | no |
 | `item_lifecycle_set_orderable` | item_lifecycle | write | `POST /api/v1/item-lifecycle/<id>/orderable` | handler | warehouse in token scope; item.lifecycle.orderable | no | no |
