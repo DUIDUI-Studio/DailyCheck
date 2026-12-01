@@ -535,8 +535,9 @@ class RelayPipeline(ProtectedPipeline):
                           "hosted_checks": ["test", "agent-framework-reports"]}, sort_keys=True))
 
     def _stockout_release(self, sha):
-        repo = self.policy.location("repo")
-        return bool(relay_git.git(repo, "ls-tree", sha, "--", "migrations/routing_stockout.py").strip())
+        present = relay_git.stockout_release(self.policy.location("repo"), sha)
+        require(present is not None, "stockout object lookup failed")
+        return present
 
     @contextmanager
     def _routing_switch_guard(self, stage):

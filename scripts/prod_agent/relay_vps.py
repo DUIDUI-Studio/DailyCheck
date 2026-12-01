@@ -13,6 +13,7 @@ import sys
 import time
 from pathlib import Path
 
+from routing_writer_fence import routing_writer_fence
 from scripts.blue_green import deploy_state as ds
 from scripts.blue_green.publication_authority import resolve_source_binding
 from scripts.hosting import HostingError, strict_json_loads
@@ -401,6 +402,59 @@ class Server:
                 (self.directory / MARKER).unlink()
                 sync_dir(self.directory)
 
+    def _stockout_at(self, repo, sha, *, tree=None):
+        return objects.stockout_release(repo, sha, tree=tree)
+
+    def _head_stockout_presence(self):
+        """Prove H stockout from protected local seed objects only.
+
+        Pin H against the configured tree before trusting ls-tree. This read-only
+        probe stays inside Lucy's ~8s caller bound: it never starts an anonymous
+        Git fetch (start/prepare keep their own fetch deadlines unchanged).
+        Missing or unverifiable local H returns None → objects_unavailable.
+        """
+        return self._stockout_at(self.seed, self.expected["head"],
+                                 tree=self.expected["tree"])
+
+    def _dispatch_readiness_applicability(self):
+        try:
+            base = self._stockout_at(self.seed, self.expected["base"])
+            if base is None:
+                return "unavailable", "objects_unavailable"
+            if base:
+                return "applicable", None
+            head = self._head_stockout_presence()
+        except ValueError:
+            return "unavailable", "objects_unavailable"
+        if head is None:
+            return "unavailable", "objects_unavailable"
+        if head:
+            return "applicable", None
+        return "not_applicable", None
+
+    def dispatch_readiness(self):
+        """Point-in-time writer-fence probe; never admits, stages, or locks an attempt."""
+        self.source()
+        # Full expected target binds the SSH receipt; the Worker projects the public
+        # subset from its already-verified identity and must not trust a separate
+        # binding field.
+        result = {"target": self.expected}
+        applicability, reason = self._dispatch_readiness_applicability()
+        if applicability == "unavailable":
+            result.update(readiness="unavailable", reason=reason)
+            return result
+        if applicability == "not_applicable":
+            result["readiness"] = "not_applicable"
+            return result
+        try:
+            with routing_writer_fence(switching=True):
+                pass
+        except OSError:
+            result.update(readiness="blocked", reason="writer_unfenced")
+            return result
+        result["readiness"] = "ready"
+        return result
+
     def status(self):
         with ds.state_transaction(self.directory):
             state = self.state()
@@ -530,7 +584,7 @@ class Server:
             verify(envelope, signers, self.directory)
         if op == "start":
             return self.admit(envelope, raw)
-        fields = {"status": set(), "arm": {"observation", "ci"},
+        fields = {"status": set(), "dispatch_readiness": set(), "arm": {"observation", "ci"},
                   "abort": {"observation", "remote"},
                   "reject": {"observation", "intent", "reason", "remote"},
                   "settle": {"observation", "intent", "remote"},
@@ -540,6 +594,8 @@ class Server:
                 "unsupported relay operation")
         if op == "status":
             return self.status()
+        if op == "dispatch_readiness":
+            return self.dispatch_readiness()
         if op.startswith("report_"):
             return self.publication(envelope)
         return self.action(envelope)

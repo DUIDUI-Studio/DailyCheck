@@ -146,6 +146,10 @@ class Worker:
                 "SSH receipt binding mismatch")
         return value
 
+    def dispatch_readiness(self):
+        """Signed no-arg probe; does not create local attempt custody."""
+        return self.ssh("dispatch_readiness")
+
     def start(self):
         require(not self.file.exists() and self.ssh("status")["phase"] == "absent",
                 "already submitted or outcome needs reconciliation")
@@ -414,7 +418,10 @@ class Worker:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("op", choices=("start", "status", "finalize", "reconcile", "abort", "report"))
+    parser.add_argument(
+        "op",
+        choices=("start", "status", "readiness", "finalize", "reconcile", "abort", "report"),
+    )
     parser.add_argument("--fixture-profile", type=Path)
     parser.add_argument("--fixture-root")
     args = parser.parse_args()
@@ -422,6 +429,13 @@ def main():
     worker = Worker(args.fixture_profile or WORKER_PATH, args.fixture_root)
     if args.op == "status":
         output = worker.ssh("status")
+    elif args.op == "readiness":
+        # Local argv is `readiness`; the signed SSH op remains dispatch_readiness.
+        # Project through the shared validator so malformed/status-shaped replies
+        # and drifted bindings never become exit-0 Lucy documents.
+        from scripts.prod_agent.dispatch_readiness_adapter import present
+
+        raise SystemExit(present(worker.dispatch_readiness(), expected=worker.expected))
     else:
         with (lock_file(worker.directory, ".guard.lock") as guard,
               lock_file(worker.directory, ".worker.lock") as attempt):

@@ -1323,6 +1323,23 @@ preflight、merge-read、finalize 或对账时使用。Worker 将 GitHub 令牌�
 Bearer 值，只校验传输字符和消息边界，支持 GitHub App 旧版和新版安装令牌。
 VPS 入口仅收固定命令、签名阶段动作和
 有界单 ref incremental bundle。SSH host key、传输 key 和动作签名分别校验。
+在正式 `start` 之前，已批准的本机入口以固定 argv `readiness`（无可变参数）发起探测，
+经 Worker 映射为签名 SSH op `dispatch_readiness`：只用受保护本地 seed 的精确 B/H
+判定停订迁移是否适用（B 有迁移即适用；需核 H 时先校验配置 tree；缺本地 H 或损坏
+对象立即 `unavailable`/`objects_unavailable`），不发起匿名 Git 取对象，以适配 Lucy
+~8s 调用上界。适用时瞬时获取并立即释放与切流相同的
+`routing_writer_fence(switching=True)`，不写 attempt/stage/锁或其它持久状态。
+stdout 契约为 `readiness`（`ready` / `not_applicable` / `blocked` /
+`unavailable`）+ 绑定 `pr/head/base/generation/attempt/tree`，失败带安全
+`reason`（如 `writer_unfenced`、`objects_unavailable`）；有效 JSON 文档（含 blocked/
+unavailable）退出码 0，便于 Lucy 在正常传输后解析，非零仅表示传输/拒绝/畸形。
+Worker 经共享 `dispatch_readiness_adapter.project` 用已核对的 `expected` 投影公开
+target，并按状态 fail-closed 精确字段集：`ready`/`not_applicable` 仅
+`{readiness,target}`；`blocked`/`unavailable` 为同二元组或再加配对 reason
+（`writer_unfenced`/`objects_unavailable`）。拒绝 `error`/`ok`/`binding` 等额外键、
+交叉 reason 与 status 形回复。start/prepare 原有取对象期限不变。正点就绪只证明当时
+快照，不削弱后续切流/回切上的独立围栏复核。私有 `release.py` 通过仓库内 adapter
+采纳本地 `readiness` 选择，不另起控制面。
 
 VPS 与既有生产流程共用 `.attempt.lock` 和 `.state.lock`。持久 guard 在接收时落盘。
 即使 SSH 已退出或 staging 进程丢失，未完成的 attempt 仍挡住旧 release 路径。
@@ -3098,7 +3115,10 @@ CLI裸入口默认stdio，HTTP默认bind `127.0.0.1:5100`；仓内systemd明确�
 独占锁并要求持久 disabled，随后核对配置绑定的实际 master 身份和 v10 暂停状态与审计，
 然后才运行阶段脚本，锁随 helper 继承。旧 Web 无法保留暂停时，活动或未知状态均拒绝，
 回切阻断保存原尝试，结果由发布控制面验证。此门禁需要单独更新受保护 relay，独立于应用
-源码包。写者围栏和受控恢复参见 [单品停订运行手册](mcp-routing-stockout.md)。
+源码包。派工前可用本机固定 argv `readiness`（SSH 签名 op 仍为 `dispatch_readiness`）
+对适用候选做瞬时围栏探测（B 有迁移即适用；仅 B 缺失时必须证得 H；两侧均无迁移才
+`not_applicable`），仍不替代切流时的独立复核。
+写者围栏和受控恢复参见 [单品停订运行手册](mcp-routing-stockout.md)。
 
 主库 v10 在既有 MCP 策略绑定上增加业务负责人和令牌的精确
 `(tenant, canonical_id, distribution_center)` 对和不可复用的审批记录。
@@ -3848,6 +3868,15 @@ flowchart LR
 ---
 
 ## 12. 测试架构
+
+`tests/test_dispatch_readiness.py` 覆盖本地 argv `readiness` → 签名 SSH
+`dispatch_readiness` 的适用性判定与瞬时写者围栏探测：B/H 迁移存在性、B 缺失时不得
+伪称 `not_applicable`、缺本地 H / H tree 不一致或损坏子树 → `unavailable` 且不
+匿名 fetch、适用围栏 enabled/missing/locked → `blocked/writer_unfenced`、正点
+`ready` 后仍可被后续 `_routing_switch_guard` 以 `writer_unfenced` 拒绝、status 形/
+额外 binding/ok/error 键 / 交叉 reason 拒绝、无 reason 的 blocked/unavailable 仍
+exit 0，以及探测不触碰 attempt/state。私有 `release.py` 采纳桥见
+`scripts/prod_agent/dispatch_readiness_adapter.py`。
 
 `test_external_warehouse_paths.py` 以真实 SQLite 验证相对注册的替换候选、预览及
 持久方案快照均取配置价 7（代码根诱饵价 99 保持不变）。独立子进程覆盖默认
