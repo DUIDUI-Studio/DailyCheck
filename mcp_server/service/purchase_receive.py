@@ -6,7 +6,7 @@ from functools import partial
 from mcp_server.data.master import resolve_warehouse
 from mcp_server.data.unit_of_work import master_connection, warehouse_connection
 from mcp_server.data.warehouse import create_restock as _create_restock
-from mcp_server.infra.errors import ForbiddenError, ValidationError
+from mcp_server.infra.errors import ForbiddenError, ValidationError, WriteError
 from mcp_server.service import document_writes as documents
 from mcp_server.service.auth import AuthContext, check_warehouse
 from mcp_server.service.purchase_source import require_source_line
@@ -56,7 +56,7 @@ def receive_purchase(
         ).fetchone()
         if wh_row is None or int(wh_row["tenant_id"]) != tenant_id:
             raise ForbiddenError("forbidden_warehouse")
-        require_source_line(
+        source = require_source_line(
             master,
             doc_no=doc_no,
             line_no=line_no,
@@ -74,6 +74,11 @@ def receive_purchase(
         batch_code=str(batch_code),
         created_by=actor,
     )
+    if source.get("expected_qty") is not None and float(payload.effective) > float(source["expected_qty"]):
+        raise WriteError(
+            "source_qty_exceeded",
+            "receive quantity exceeds registered expected_qty",
+        )
     wh = documents.resolve(code, ctx, resolve_warehouse)
     connection = (
         partial(warehouse_connection, base_dir=ctx.warehouse_base_dir)

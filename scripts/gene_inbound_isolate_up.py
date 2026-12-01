@@ -160,11 +160,22 @@ def _seed(db_dir: Path, *, admin_user: str, admin_pass: str,
         "SELECT id FROM items WHERE sku='ST-SYN-A'"
     ).fetchone()[0]
 
-    m.execute(
-        """INSERT INTO inbound_source_lines
-           (doc_no, line_no, warehouse_code, item_id, source_kind, expected_qty, note, created_at)
-           VALUES ('po:SYN-ISO-1', '01', 'dc_synth', ?, 'synthetic', 20, 'isolate purchase', ?)""",
-        (dc_item, ts),
+    # 正式路径：不预置 inbound_source_lines。仅提供模拟外部 WMS 夹具，
+    # 由平台管理员在 /admin/inbound-sources 核实后登记 external_mirror。
+    fixture_path = db_dir.parent / "wms_inbound_fixture.json"
+    fixture_path.write_text(
+        json.dumps([
+            {
+                "doc_no": "WMS-IN-ISO-1",
+                "line_no": "01",
+                "goods_code": "DC-SYN-A",
+                "qty": 20,
+                "unit": "件",
+                "warehouse_code": "dc_synth",
+                "source_ref": "synth:WMS-IN-ISO-1:01",
+            }
+        ], ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
     )
     m.execute(
         """INSERT INTO store_orders
@@ -221,10 +232,12 @@ def _seed(db_dir: Path, *, admin_user: str, admin_pass: str,
         "mcp_token": raw_token,
         "dc_item_id": dc_item,
         "store_item_id": store_item,
-        "purchase_doc": "po:SYN-ISO-1",
+        "purchase_doc": "WMS-IN-ISO-1",
         "purchase_line": "01",
         "transfer_order_id": 9001,
         "transfer_item_id": 90011,
+        "wms_fixture": str(fixture_path),
+        "admin_register_path": "/admin/inbound-sources",
     }
 
 
@@ -268,6 +281,8 @@ def main() -> int:
         "purchase_doc": secrets_blob["purchase_doc"],
         "purchase_line": secrets_blob["purchase_line"],
         "transfer_order_id": secrets_blob["transfer_order_id"],
+        "admin_register_path": secrets_blob["admin_register_path"],
+        "wms_fixture": secrets_blob["wms_fixture"],
         "note": "credentials only in private_delivery; do not paste into chat/PR",
     }
     (ISO_ROOT / "public-meta.json").write_text(
@@ -280,6 +295,8 @@ def main() -> int:
         env = os.environ.copy()
         env["DAILYCHECK_DB_DIR"] = str(db_dir)
         env["DAILYCHECK_SECRET_KEY"] = "iso-dev-key"
+        env["DAILYCHECK_INBOUND_SOURCE_VERIFY"] = "synthetic"
+        env["DAILYCHECK_INBOUND_SOURCE_FIXTURE"] = secrets_blob["wms_fixture"]
         env["FLASK_APP"] = "app"
         log = ISO_ROOT / "flask.log"
         proc = subprocess.Popen(

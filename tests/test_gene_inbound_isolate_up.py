@@ -6,7 +6,7 @@ import os
 import sqlite3
 import subprocess
 import sys
-from pathlib import Path
+from pathlib import Path  # noqa: I001 — keep local imports grouped with stdlib
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "gene_inbound_isolate_up.py"
@@ -42,15 +42,18 @@ def test_isolate_up_seeds_source_and_transfer_without_launch(tmp_path, monkeypat
     assert "password" not in json.dumps(meta).lower()
     assert "token" not in json.dumps(meta).lower() or "mcp_token" not in meta
 
+    fixture = Path(meta["wms_fixture"])
+    assert fixture.is_file()
+    rows = json.loads(fixture.read_text(encoding="utf-8"))
+    assert rows[0]["doc_no"] == meta["purchase_doc"]
     master = Path(meta["db_dir"]) / "master.db"
     conn = sqlite3.connect(str(master))
-    row = conn.execute(
-        "SELECT warehouse_code, item_id, source_kind FROM inbound_source_lines "
-        "WHERE doc_no=? AND line_no=?",
+    # 正式路径：启动时不预置 inbound_source_lines，须管理员登记
+    seeded = conn.execute(
+        "SELECT COUNT(*) FROM inbound_source_lines WHERE doc_no=? AND line_no=?",
         (meta["purchase_doc"], meta["purchase_line"]),
-    ).fetchone()
-    assert row is not None
-    assert row[0] == "dc_synth" and row[2] == "synthetic"
+    ).fetchone()[0]
+    assert seeded == 0
     order = conn.execute(
         "SELECT status FROM store_orders WHERE id=?",
         (meta["transfer_order_id"],),

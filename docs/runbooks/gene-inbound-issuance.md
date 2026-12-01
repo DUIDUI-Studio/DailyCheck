@@ -22,17 +22,25 @@
 | 出库 / 库存调整 / 主数据 / 平台管理 | **否** | — | — | 不得并入本凭据 |
 | 取消 / 变更接受 | **否（MCP）** | — | — | 不在本交付 |
 
-## 采购来源核对（不另建采购流程）
+## 采购来源核对与正式登记（不另建采购流程）
 
-本系统**无自建采购单**。可读取的外部入向单据是 WMS（朴宇）入库单行（`wms_documents_list` / 策略令牌下的 `wms_document_lines`）。
+本系统**无自建采购单**。可读取的外部入向单据是 WMS（朴宇）入库单行（Web `/wms`；MCP `wms_documents_list` / 策略令牌下的 `wms_document_lines`）。
 
-`inbound_source_lines` 是**核对登记表**（master.db），不是采购审批流：
+### 正式登记入口（受控）
 
-- `source_kind=external_mirror`：运营/授权方从外部可读源核对后登记的镜像行
-- `source_kind=synthetic`：隔离合成验收种子
-- `purchase_receive` 缺行 / 仓不符 / 品项不符 → `WriteError`，**不入账**
+| 项 | 口径 |
+|---|---|
+| 入口 | Web `GET/POST /admin/inbound-sources`（`inbound_sources` 蓝图） |
+| 角色 | **仅平台管理员**（`@require_platform_admin`，沿既有 admin 入口） |
+| 核实 | 默认 `DAILYCHECK_INBOUND_SOURCE_VERIFY=wms` 服务端重读外部行；隔离用 `synthetic` + `DAILYCHECK_INBOUND_SOURCE_FIXTURE` |
+| 审计 | `admin_audit.log`：`inbound_source.register …`；表内 `created_by`/`updated_by`/`created_at`/`updated_at` |
+| 冲突 | 同键同载荷 → 幂等；同键不同载荷 → 拒写；勾选更正并填原因 → 更新并审计 |
+| Gene | **不**获登记权；只调 `purchase_receive` |
 
-登记字段：`doc_no`, `line_no`, `warehouse_code`, `item_id`, `source_kind`, 可选 `expected_qty`。
+流程：外部原单可读核对 → 管理员登记 `external_mirror` → Gene `purchase_receive` → 库存流水/`created_by` 回查。
+
+`inbound_source_lines` 字段：`doc_no`,`line_no`,`warehouse_code`,`item_id`,`source_kind`,`expected_qty`（基位上限）,`source_qty`/`source_unit`/`source_ref`,`note`,审计列。  
+`purchase_receive`：缺行/仓不符/品项不符/`expected_qty` 超量 → 拒写不入账。换算：`quantity×factor` 得基位有效量后再与 `expected_qty` 比较。
 
 ## Web 绑定
 

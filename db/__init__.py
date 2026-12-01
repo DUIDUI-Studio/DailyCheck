@@ -720,9 +720,15 @@ CREATE TABLE IF NOT EXISTS inbound_source_lines (
     warehouse_code  TEXT NOT NULL,
     item_id         INTEGER NOT NULL,
     source_kind     TEXT NOT NULL,           -- external_mirror | synthetic
-    expected_qty    REAL,                   -- NULL = 不设数量上限
+    expected_qty    REAL,                   -- 基位最大可收量；NULL = 不设上限
+    source_qty      REAL,                   -- 外部原单数量（审计）
+    source_unit     TEXT,                   -- 外部原单单位（审计）
+    source_ref      TEXT,                   -- 外部原单回查标识（如 WMS doc）
     note            TEXT,
+    created_by      INTEGER,                -- 核对登记人 users.id
     created_at      TEXT NOT NULL,
+    updated_by      INTEGER,
+    updated_at      TEXT,
     PRIMARY KEY (doc_no, line_no)
 );
 CREATE INDEX IF NOT EXISTS idx_inbound_source_lines_wh
@@ -1401,6 +1407,26 @@ def init_master_db() -> None:
                     "CREATE INDEX IF NOT EXISTS idx_agent_tokens_prefix "
                     "ON agent_tokens(token_prefix)"
                 )
+
+                # Gene 采购来源登记：存量 inbound_source_lines 补审计/原单列。
+                isl_cols = {
+                    r[1] for r in conn.execute(
+                        "PRAGMA table_info(inbound_source_lines)"
+                    ).fetchall()
+                }
+                if isl_cols:
+                    for col, decl in (
+                        ("source_qty", "REAL"),
+                        ("source_unit", "TEXT"),
+                        ("source_ref", "TEXT"),
+                        ("created_by", "INTEGER"),
+                        ("updated_by", "INTEGER"),
+                        ("updated_at", "TEXT"),
+                    ):
+                        if col not in isl_cols:
+                            conn.execute(
+                                f"ALTER TABLE inbound_source_lines ADD COLUMN {col} {decl}"
+                            )
 
                 # 2026-10-25 反馈二审制：feedback_tickets 补分析 / 草稿列。
                 # 全部可空且无默认值 —— 存量单子自然处于「没分析过」，
