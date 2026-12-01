@@ -658,6 +658,18 @@ def test_price_guard_includes_alias_only_store_bindings(life_env):
             "actor_id": 6, "canonical_id": cid,
             "unit_cost": 11, "selling_price": 30, "warehouse_codes": [DC, STORE],
         })
+    # 凭据覆盖别名门店且显式列入后，改价应成功（门店仅确认影响面）。
+    set_current_auth(_ctx([DC, STORE, STORE2]))
+    updated = item_lifecycle_update_impl({
+        "actor_id": 6, "canonical_id": cid,
+        "unit_cost": 11, "selling_price": 30, "warehouse_codes": [DC, STORE, STORE2],
+    })
+    assert float(updated["canonical"]["selling_price"]) == 30
+    items = sop.list_available_dc_items(
+        life_env["master"], DC, store_warehouse_code=STORE2,
+    )
+    hit = next(i for i in items if int(i["canonical_id"]) == cid)
+    assert float(hit["unit_price"]) == 30
 
 
 def test_rejects_smuggled_admin_field_with_valid_price(life_env):
