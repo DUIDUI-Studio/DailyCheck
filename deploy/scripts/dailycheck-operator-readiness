@@ -1,0 +1,16 @@
+#!/opt/homebrew/bin/python3.12 -I
+"""Query readiness for this operator directory's exact approved target."""
+from pathlib import Path
+import sys
+
+if sys.argv[1:] != ["readiness"]:
+    raise SystemExit("operator readiness accepts only the readiness command")
+
+entry = Path(__file__).resolve(strict=True).parent
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(entry / "authority"))
+from scripts.prod_agent.dispatch_readiness_adapter import OPERATION, present
+from scripts.prod_agent.relay_worker import Worker
+
+worker = Worker(entry / "profile.json", None)
+raise SystemExit(present(worker.ssh(OPERATION), expected=worker.expected))

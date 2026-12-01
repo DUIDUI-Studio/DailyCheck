@@ -1328,7 +1328,7 @@ Bearer 值，只校验传输字符和消息边界，支持 GitHub App 旧版和�
 VPS 入口仅收固定命令、签名阶段动作和
 有界单 ref incremental bundle。SSH host key、传输 key 和动作签名分别校验。
 在正式 `start` 之前，已批准的本机入口以固定 argv `readiness`（无可变参数）发起探测，
-经 Worker 映射为签名 SSH op `dispatch_readiness`：只用受保护本地 seed 的精确 B/H
+由维护者选择本轮批准的 Mac 入口，Lucy 的固定路径跟随该入口。查询再经 Worker 映射为签名 SSH op `dispatch_readiness`：只用受保护本地 seed 的精确 B/H
 判定停订迁移是否适用（B 有迁移即适用；需核 H 时先校验配置 tree；缺本地 H 或损坏
 对象立即 `unavailable`/`objects_unavailable`），不发起匿名 Git 取对象，以适配 Lucy
 ~8s 调用上界。适用时瞬时获取并立即释放与切流相同的
