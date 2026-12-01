@@ -3880,6 +3880,9 @@ flowchart LR
 `tests/test_dailycheck_app_service.py`、`tests/test_rd_center_{add_pending,carl_replay,dev_seed,carl_browser_verify}.py`
 分别覆盖汇总空白成本、`dailycheck-app.service` venv ExecStart，以及合成验收脚本入口；
 `.gitignore` 由受信任选择器 `process:` 规则零选中，不依赖删文件过门。
+`tests/mcp_server/test_data/test_warehouse.py::test_inventory_turnover_blank_unit_cost_yields_null_cogs`
+覆盖待采购价空串 `unit_cost` 时 `item_consumption` 周转字段 `cogs_value`/`turnover_value` 为 null
+（与 `calculation-logic.md` 及 PR #81 MCP 影响声明一致）。
 
 
 `test_external_warehouse_paths.py` 以真实 SQLite 验证相对注册的替换候选、预览及

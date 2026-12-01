@@ -718,6 +718,24 @@ def test_warehouse_turnover_skips_items_with_zero_unit_cost():
     assert result["items_with_turnover"] == 1
 
 
+def test_inventory_turnover_blank_unit_cost_yields_null_cogs():
+    """Pending purchase price stores blank TEXT; cogs_value/turnover_value stay null."""
+    conn = _setup_turnover_env(qty=50, unit_cost=10.0)
+    conn.execute("UPDATE items SET unit_cost = '' WHERE id = 1")
+    now = datetime.datetime(2026, 7, 22, 12, 0, 0)
+    _add_anchor(conn, 1, 1, "2026-07-02 12:00:00", 100)
+    _add_anchor(conn, 1, 2, "2026-07-12 12:00:00", 50)
+    conn.execute(
+        "INSERT INTO outbound_requests "
+        "(item_id, requested_quantity, reason, created_at, rolled_back) "
+        "VALUES (1, 30, 'sale', '2026-07-15 12:00:00', 0)"
+    )
+    result = warehouse.get_inventory_turnover(conn, item_id=1, days=30, _now=now)
+    assert result is not None
+    assert result["cogs_value"] is None
+    assert result["turnover_value"] is None
+
+
 def test_warehouse_turnover_no_anchors_anywhere_returns_none():
     """If no item has anchors, turnover is None with data_quality='none'."""
     conn = _setup_turnover_env()

@@ -19,6 +19,7 @@
 | 原始表 | `items` + `categories` LEFT JOIN（按 `category_id` 取品类名） |
 | 计算逻辑 | 无计算，直接 SELECT 返回；LEFT JOIN 防止 category 缺失时丢行 |
 | 输出字段 | `id, sku, name, category_id, category_name, current_stock, safety_stock, unit, unit_cost, gram_per_unit, updated_at` |
+| 备注 | `unit_cost` 一般为数值；门店配方发布在待采购价场景可写空字符串，调用方须按文本空值处理 |
 
 ### items_detail
 | 项目 | 说明 |
@@ -132,7 +133,7 @@
 | `window_days` | int | 窗口天数（7/14/30，由 `turnover_days` 决定） |
 | `avg_inventory` | float \| null | 窗口内加权平均库存。窗口内盘点锚点 <2 → null |
 | `current_inventory` | float | 当前 `items.quantity`（窗口结束时刻） |
-| `cogs_value` | float | 窗口内消耗 × 当前 `unit_cost`（COGS 近似，schema 不存每次成本） |
+| `cogs_value` | float \| null | 窗口内消耗 × 当前 `unit_cost`（COGS 近似，schema 不存每次成本）；`unit_cost` 为空字符串（待采购价）时为 null |
 | `turnover_value` | float \| null | `cogs_value / avg_inventory`，avg 为 null 时也是 null |
 | `anchors_in_window` | int | 窗口内有效盘点锚点数（排除 `rolled_back=1` 的批次） |
 | `anchors_total` | int | 该 item 全部时间的有效锚点数（用于上下文） |
@@ -233,7 +234,7 @@ avg_inventory = Σ(qty_i × gap_i) / Σ(gap_i)   # gap_i = 锚点 i 到下一锚
 
 # 财务库存周转率（item_consumption opt-in，COGS 近似）
 turnover_value = cogs_value / avg_inventory
-cogs_value = Σ(出库qty + 生产领料qty) × 当前 unit_cost   # 窗口内、rolled_back=0
+cogs_value = Σ(出库qty + 生产领料qty) × 当前 unit_cost   # 窗口内、rolled_back=0；unit_cost 空串 → null
 
 # 仓库级财务周转率（warehouse_consumption 必出）
 warehouse_turnover_value = Σ(各品 cogs_value) / Σ(各品 avg_inventory × unit_cost)

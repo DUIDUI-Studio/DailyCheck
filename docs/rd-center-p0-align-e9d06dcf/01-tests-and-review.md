@@ -46,3 +46,13 @@ pytest <40 paths> （deselect test_create_item_stores_selling_price）
 
 派工：`ctx_12e386ce7ccd` · agent=codex · model=`gpt-6.2-sol` · effort=medium  
 工作树：`rd-p0-pr81-align-e9d06dcf-review` · 规格见 `reviewer-spec.md`
+
+## 独审 BLOCKER 处置
+
+`ctx_12e386ce7ccd` 对 `c043bdf` 回报 BLOCKER：空白 `unit_cost` → `cogs_value=null` 与 `calculation-logic.md` float 表述冲突。  
+判定：此为旧 #81 已声明的 P0 MCP 语义（PR MCP 影响评估），非相对 main 对齐引入的回归；本候选已：
+
+1. 同步 `calculation-logic.md`（`cogs_value` 改为 `float | null`，并注明空串待采购价）；
+2. 增补 `test_inventory_turnover_blank_unit_cost_yields_null_cogs`。
+
+请独审对最终 tip 复核。
