@@ -152,6 +152,7 @@ def _audit(
     canonical_id: int | None,
     warehouses: list[str],
     detail: dict[str, Any],
+    commit: bool = True,
 ) -> None:
     """Append master.item_lifecycle_audit（表由 migrate 幂等创建）。"""
     _ensure_audit_table(conn)
@@ -170,7 +171,8 @@ def _audit(
             _now(),
         ),
     )
-    conn.commit()
+    if commit:
+        conn.commit()
 
 
 def _ensure_audit_table(conn) -> None:
@@ -430,14 +432,16 @@ def _load_binding_row(
     if include_alias:
         return wh_conn.execute(
             """SELECT id, category_id, unit_cost, selling_price, quantity, is_active,
-                      is_orderable, sku, canonical_id, COALESCE(is_alias, 0) AS is_alias
+                      is_orderable, sku, canonical_id, updated_at,
+                      COALESCE(is_alias, 0) AS is_alias
                FROM items WHERE canonical_id=?
                ORDER BY COALESCE(is_alias, 0) ASC, id ASC LIMIT 1""",
             (int(canonical_id),),
         ).fetchone()
     return wh_conn.execute(
         """SELECT id, category_id, unit_cost, selling_price, quantity, is_active,
-                  is_orderable, sku, canonical_id, COALESCE(is_alias, 0) AS is_alias
+                  is_orderable, sku, canonical_id, updated_at,
+                  COALESCE(is_alias, 0) AS is_alias
            FROM items WHERE canonical_id=? AND COALESCE(is_alias, 0)=0
            ORDER BY id ASC LIMIT 1""",
         (int(canonical_id),),
@@ -596,9 +600,30 @@ def update_item(
                 "selling_price": existing["selling_price"],
             }
 
+            freeze_store_conns: dict[str, sqlite3.Connection] = {}
             if want_price:
-                # 履约仓正售价会被所有已绑定门店目录读取；要求这些门店都在
-                # 凭据范围与本次 warehouse_codes 显式列表内，否则拒绝。
+                # 对凭据内全部门店仓加写锁，阻塞并发 publish 建绑，再核影响面。
+                scoped_stores = conn.execute(
+                    """SELECT code, db_path FROM warehouses
+                       WHERE warehouse_type='storefront' AND tenant_id=?
+                       ORDER BY code""",
+                    (tenant_id,),
+                ).fetchall()
+                for srow in scoped_stores:
+                    scode = str(srow["code"])
+                    if not check_warehouse(ctx, scode):
+                        continue
+                    sconn = _open_warehouse(srow["db_path"])
+                    try:
+                        sconn.execute("BEGIN IMMEDIATE")
+                    except sqlite3.OperationalError as e:
+                        sconn.close()
+                        for c in freeze_store_conns.values():
+                            c.rollback()
+                            c.close()
+                        raise ValidationError(f"warehouse_busy:{scode}:{e}") from None
+                    freeze_store_conns[scode] = sconn
+                wh_db_map.update(freeze_store_conns)
                 _assert_price_store_scope(ctx, conn, cid, tenant_id, targets)
 
             planned: list[dict[str, Any]] = []
@@ -616,18 +641,21 @@ def update_item(
                     wh = resolve_warehouse(code)
                     if wh is None:
                         raise NotFoundError("warehouse_not_found")
-                    wh_conn = _open_warehouse(wh["db_path"])
-                    # 先占写锁，避免部分仓已 commit、他仓因锁失败留下半写入。
-                    try:
-                        wh_conn.execute("BEGIN IMMEDIATE")
-                    except sqlite3.OperationalError as e:
-                        for c in wh_db_map.values():
-                            c.rollback()
-                        wh_conn.close()
-                        raise ValidationError(
-                            f"warehouse_busy:{code}:{e}"
-                        ) from None
-                    wh_db_map[code] = wh_conn
+                    if code in wh_db_map:
+                        wh_conn = wh_db_map[code]
+                    else:
+                        wh_conn = _open_warehouse(wh["db_path"])
+                        # 先占写锁，避免部分仓已 commit、他仓因锁失败留下半写入。
+                        try:
+                            wh_conn.execute("BEGIN IMMEDIATE")
+                        except sqlite3.OperationalError as e:
+                            for c in wh_db_map.values():
+                                c.rollback()
+                            wh_conn.close()
+                            raise ValidationError(
+                                f"warehouse_busy:{code}:{e}"
+                            ) from None
+                        wh_db_map[code] = wh_conn
                     binding = _load_binding_row(wh_conn, cid)
                     if binding is None:
                         for c in wh_db_map.values():
@@ -751,6 +779,29 @@ def update_item(
                 # commit 前最后一次影响面检查：若期间有新门店绑定，拒绝并回滚未提交写。
                 if want_price:
                     _assert_price_store_scope(ctx, conn, cid, tenant_id, targets)
+                _audit(
+                    conn,
+                    actor_id=actor,
+                    username=username,
+                    action="item_lifecycle.update",
+                    canonical_id=cid,
+                    warehouses=targets or perm_targets,
+                    detail={
+                        "fields": sorted(clean),
+                        "warehouse_codes": targets,
+                        "sync_binding_category": bool(want_category_sync and targets),
+                        "before_master": before_master,
+                        "bindings": [
+                            {
+                                "warehouse_code": b["warehouse_code"],
+                                "item_id": b["item_id"],
+                                "changed": b["changed"],
+                            }
+                            for b in applied_bindings
+                        ],
+                    },
+                    commit=False,
+                )
                 # 全部仓已持有写锁后再依次 commit；任一失败则回滚未提交仓并补偿。
                 for code, wh_conn in wh_db_map.items():
                     wh_conn.commit()
@@ -787,29 +838,6 @@ def update_item(
                 if isinstance(exc, (ValidationError, ForbiddenError, NotFoundError)):
                     raise
                 raise ValidationError(f"binding_commit_failed:{exc}") from exc
-
-            _audit(
-                conn,
-                actor_id=actor,
-                username=username,
-                action="item_lifecycle.update",
-                canonical_id=cid,
-                warehouses=targets or perm_targets,
-                detail={
-                    "fields": sorted(clean),
-                    "warehouse_codes": targets,
-                    "sync_binding_category": bool(want_category_sync and targets),
-                    "before_master": before_master,
-                    "bindings": [
-                        {
-                            "warehouse_code": b["warehouse_code"],
-                            "item_id": b["item_id"],
-                            "changed": b["changed"],
-                        }
-                        for b in applied_bindings
-                    ],
-                },
-            )
         return {
             "applied": True,
             "canonical": row,
