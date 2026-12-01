@@ -465,7 +465,8 @@ def cart_add_batch() -> str:
 
     added = 0
     skipped = 0
-    rejected: list[str] = []
+    multiple_rejected: list[str] = []
+    unit_rejected: list[str] = []
     routing_errors: list[str] = []
     for cid_raw, qty_raw, unit_raw in zip(selected_list, qty_list, unit_list, strict=False):
         qty = parse_qty(qty_raw)
@@ -484,11 +485,11 @@ def cart_add_batch() -> str:
             routing_errors.append(str(e))
             continue
         except sop.CartUnitError as e:
-            rejected.append(str(e))
+            unit_rejected.append(str(e))
             continue
         except sop.OrderMultipleError as e:
             # 起订倍数不符：不再静默吞掉，逐项告诉门店要改成什么数量。
-            rejected.append(
+            multiple_rejected.append(
                 f"{e.name} 需为 {sop.fmt_multiple(e.multiple)} 的整数倍"
                 f"（填了 {parse_qty(e.quantity)}，建议 {sop.fmt_multiple(sop.next_valid_quantity(e.quantity, e.multiple))}）"
             )
@@ -499,11 +500,13 @@ def cart_add_batch() -> str:
         added += 1
     if added:
         flash(f"已加入购物车 {added} 项")
-    if rejected:
-        flash("以下品项未加入：" + "；".join(rejected))
+    if multiple_rejected:
+        flash("以下品项未加入（数量不符合起订倍数）：" + "；".join(multiple_rejected))
+    if unit_rejected:
+        flash("以下品项未加入（单位不符）：" + "；".join(unit_rejected))
     if routing_errors:
         flash("；".join(routing_errors))
-    if not added and not rejected and not routing_errors:
+    if not added and not multiple_rejected and not unit_rejected and not routing_errors:
         flash("没有可加入购物车的品项（请先在卡片弹窗中填写数量）")
     return redirect(url_for("store_ordering.cart_view"))
 

@@ -182,6 +182,7 @@ def test_cart_rejects_aux_unit_name(store_env):
     )
     assert resp.status_code == 200
     body = resp.data.decode()
+    assert "单位不符" in body
     assert "门店订货仅支持基础单位" in body
     assert "1 盒 = 12 件" in body or "1 盒 = 12.0 件" in body
 
