@@ -134,6 +134,72 @@ def test_unmapped_blueprint_without_tests_hard_fails(tmp_path):
     assert "blueprints/core.py" in selection["unmapped_paths"]
 
 
+def test_gitignore_is_process_docs_only(tmp_path):
+    repo = _init_repo(tmp_path)
+    (repo / ".gitignore").write_text("*.pyc\n")
+    _git(repo, "add", ".")
+    base = _commit(repo, "ignore-base")
+    (repo / ".gitignore").write_text("*.pyc\n.private/\n")
+    head = _commit(repo, "ignore")
+    selection = sat.select(repo, base, head)
+    assert selection["status"] == "ok"
+    assert selection["suite_mode"] == "docs_only"
+    assert selection["selected_paths"] == []
+    assert any(r.startswith("process:.gitignore") for r in selection["reasons"])
+    assert sat.pytest_argv(selection) is None
+
+
+def test_deploy_systemd_without_tests_hard_fails(tmp_path):
+    repo = _init_repo(tmp_path)
+    (repo / "deploy" / "systemd").mkdir(parents=True)
+    (repo / "deploy" / "systemd" / "dailycheck-app.service").write_text("[Service]\nExecStart=/bin/true\n")
+    _git(repo, "add", ".")
+    base = _commit(repo, "unit-base")
+    (repo / "deploy" / "systemd" / "dailycheck-app.service").write_text(
+        "[Service]\nExecStart=/opt/dailycheck/.venv/bin/python -m flask\n"
+    )
+    head = _commit(repo, "unit")
+    selection = sat.select(repo, base, head)
+    assert selection["status"] == "unmapped"
+    assert "deploy/systemd/dailycheck-app.service" in selection["unmapped_paths"]
+
+
+def test_deploy_systemd_maps_stem_contract_test(tmp_path):
+    repo = _init_repo(tmp_path)
+    (repo / "deploy" / "systemd").mkdir(parents=True)
+    (repo / "deploy" / "systemd" / "dailycheck-app.service").write_text("[Service]\nExecStart=/bin/true\n")
+    (repo / "tests" / "test_dailycheck_app_service.py").write_text("def test_ok():\n    assert True\n")
+    _git(repo, "add", ".")
+    base = _commit(repo, "unit-base")
+    (repo / "deploy" / "systemd" / "dailycheck-app.service").write_text(
+        "[Service]\nExecStart=/opt/dailycheck/.venv/bin/python -m flask\n"
+    )
+    head = _commit(repo, "unit")
+    selection = sat.select(repo, base, head)
+    assert selection["status"] == "ok"
+    assert selection["suite_mode"] == "affected"
+    assert "tests/test_dailycheck_app_service.py" in selection["selected_paths"]
+
+
+def test_mjs_acceptance_script_requires_stem_tests(tmp_path):
+    repo = _init_repo(tmp_path)
+    (repo / "scripts").mkdir(exist_ok=True)
+    (repo / "scripts" / "rd_center_carl_browser_verify.mjs").write_text("console.log(1)\n")
+    _git(repo, "add", ".")
+    base = _commit(repo, "mjs-base")
+    (repo / "scripts" / "rd_center_carl_browser_verify.mjs").write_text("console.log(2)\n")
+    head = _commit(repo, "mjs")
+    missing = sat.select(repo, base, head)
+    assert missing["status"] == "unmapped"
+    assert "scripts/rd_center_carl_browser_verify.mjs" in missing["unmapped_paths"]
+    (repo / "tests" / "test_rd_center_carl_browser_verify.py").write_text("def test_ok():\n    assert True\n")
+    head2 = _commit(repo, "mjs-test")
+    mapped = sat.select(repo, base, head2)
+    assert mapped["status"] == "ok"
+    assert mapped["suite_mode"] == "affected"
+    assert "tests/test_rd_center_carl_browser_verify.py" in mapped["selected_paths"]
+
+
 def test_three_dot_ignores_unrelated_main_files(tmp_path):
     repo = _init_repo(tmp_path)
     base = _git(repo, "rev-parse", "HEAD")
