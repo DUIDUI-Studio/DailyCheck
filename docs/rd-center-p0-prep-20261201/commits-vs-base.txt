@@ -1,3 +1,4 @@
+adf081dfbf74d7196be21d3908d381a0521a3802 docs(rd): fill P0 package H/B references after packaging commit
 69ea84b25f5a3da5cb3a904d254a1e8a3b8ad8e0 docs(rd): package P0 candidate onto baseline 0c39f0f for Peter handoff
 e25afc57c212d1200084027c3b6198cbe3f2e51a fix(rd): HTML store readback and pending approve samples for Carl T002
 1825e5b1822f1c938fb70bfaf6d02cda173acbdd chore: ignore warehouse migration lockfiles in the RD worktree
