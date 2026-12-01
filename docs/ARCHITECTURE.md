@@ -2405,6 +2405,17 @@ flowchart TB
 
 **约定**：`xxx.py`（蓝图，含 Flask 视图）和 `xxx_pure.py`（纯函数/类，便于测试和复用）成对出现。改业务规则时**优先改 pure**，再让蓝图调它。
 
+**研发中心配方**：配方列表与版本历史允许研发仓登录成员查看结构，金额走
+`report.cost.view`。`recipe.rd.edit` 可在授予的研发仓保存草稿、记录用料及出成、
+提交审批，预览有同租户仓库绑定的门店，并在版本历史页用可点击表单回读获授门店的
+写入版本（默认 HTML；`format=json` 保留机读契约；`business_adoption` 仍标未验证）。
+`recipe.rd.approve` 可批准当前已提交的草稿，服务端拒绝该版本的编辑者，包括拥有全部
+权限的平台管理员。发布、重试和撤回保留平台权限。新发布要求有独立批准凭据的冻结版本。
+已批准版本含批准时的 BOM、采购价、供货价、换算、提交的可用出成、编辑者与批准者及其时间。
+卡片、总览、CSV 和成本 API 用同一追踪计算；成本 API 在 `view=page` 时渲染可读冻结页
+（采购 / 门店供货 / 冻结时点标注），默认仍返回 JSON。BOM CSV 与 API 均可指定冻结版本。
+平台管理员可从编辑页的历史价格试算入口访问旧试算口径。
+
 Issue #107 的 DC 调货接收沿用现有蓝图与模板：`dc_transfer` 提供本仓发送/收货列表，
 `store_ordering` 按单据目标仓决定收货视角及收货动作；不新增库存写入口。
 普通门店订货沿用原 storefront/admin 守卫；严格目标仓检查只作用于调货，不收紧平台管理员既有代收能力。
@@ -2495,6 +2506,16 @@ flowchart LR
   单行收货和调货的整批收货快捷入口共用既有幂等协议，来源解析仍按冻结的订单行。
 - `outbound.py` 复用 `store_ordering_pure` 的发货动作常量，并在 DC 视角只读
   `master.db.store_orders` 给订单发货流水补订单链接。
+- `recipe_cost` 用 `recipe_cost_pure.traced_recipe_cost` 计算双价及已知小计，
+  用 `publish_recipe_pure` 维护研发仓来源、版本和目标范围。保存使用来源库写锁与
+  含来源仓的内容令牌防陈旧覆盖。提交与批准以同一锁复核草稿结构和版本令牌，
+  编辑使提交失效。批准在 master 固化取价及两位操作者凭据。发布先在 master 固化目标，
+  门店再在同一事务更新配方、BOM 及门店审计凭据。回读核对门店配方及 BOM 摘要，
+  并标注门店品项缺价及无法归因的零价。失败重试和撤回复用同一事件及门店范围。
+  已有门店品项继续使用 `keep` 语义。门店新建品项仅采纳明确配置的主数据价格，
+  未配置的价在 SQLite 既有 NOT NULL 列中以空字符串表示待补价。汇总估值跳过待补价项，
+  MCP 单品周转在采购价待补时保留数量并输出空金额。未登记的同名门店配方保留为冲突。
+  库内应用回读与业务采用、同版 SOP、过敏原和培训签收需要各自取证。
 - `wecom_notify_pure` 是**唯一对外通道**：只读 `config` + 标准库 `urllib`，不碰 DB、不碰 Flask 上下文；蓝图把订单字典传进去，它负责渲染 + POST。任何新事件接入都走 `WEBHOOK_EVENT_MAP`（§3.9），不要在蓝图里自己拼 HTTP 请求。
 
 ---
@@ -2799,7 +2820,7 @@ flowchart TB
 
 ### 8.7 权限点（RBAC）精细化管理（2026-10-13 起）
 
-**模型**：角色 = **权限点集合**。30 个权限点目录（order 6 / stock 6 / item 10 / report 3 / admin 5）定义于 `permissions_manifest.py::PERMISSION_CATALOG`；7 个内置角色包（`ROLE_PACKAGES`）——阶梯包 `staff(10) ⊆ manager(18) ⊆ admin(19)`，旁支包 `viewer(3)` / `finance(4)` / `order_ops(4)` / `item_ops(4)`（`rank=NULL`，不参与阶梯）。`order_ops` 仅含订单写点；`item_ops` 仅含 `item.lifecycle.create|update|publish|orderable`，用于 Gene 品项上线/发布/可订/下架，不附带价格、库存调整或 `admin.canonical.manage`。缺货停订/恢复仍走既有 `routing_*`。发货纯函数 `assert_ship_permission` 在历史 staff/manager/admin 阶梯之外，也接受显式 `order.ship` 授权。**单一事实来源** `permissions_manifest.py` 被守卫 / 管理 UI / 测试四方共用（守卫用 `@require_permission`，测试用 `tests/test_route_permission_matrix.py` 校验覆盖与不变式）。
+**模型**：角色 = **权限点集合**。32 个权限点目录（order 6 / stock 6 / item 10 / report 3 / recipe 2 / admin 5）定义于 `permissions_manifest.py::PERMISSION_CATALOG`；9 个内置角色包（`ROLE_PACKAGES`）——阶梯包 `staff(10) ⊆ manager(18) ⊆ admin(19)`，旁支包 `viewer(3)` / `finance(4)` / `order_ops(4)` / `item_ops(4)` / `rd_research(1)` / `rd_approver(1)`（`rank=NULL`，不参与阶梯）。`order_ops` 仅含订单写点；`item_ops` 仅含 `item.lifecycle.create|update|publish|orderable`，用于 Gene 品项上线/发布/可订/下架，不附带价格、库存调整或 `admin.canonical.manage`。缺货停订/恢复仍走既有 `routing_*`。`rd_research` / `rd_approver` 分别承载研发草稿编辑与独立批准冻结。发货纯函数 `assert_ship_permission` 在历史 staff/manager/admin 阶梯之外，也接受显式 `order.ship` 授权。**单一事实来源** `permissions_manifest.py` 被守卫 / 管理 UI / 测试四方共用（守卫用 `@require_permission`，测试用 `tests/test_route_permission_matrix.py` 校验覆盖与不变式）。
 
 **解析（`permissions.py::current_permissions()`）**：每请求一次 JOIN 查 master.db（`warehouse_users → roles → role_permissions`），结果缓存到 `g.perm_set`——**禁进程级缓存**（gunicorn 多 worker 会各自漂移）；**fail-closed**：任何异常 → 空集 → 403 + 日志；`is_admin=1` 返回全目录哨兵（超管直通）。未知角色 code（JOIN 空集）→ 403。
 
@@ -2823,7 +2844,7 @@ SQL 工具无 Flask 上下文依赖，供后续列表、报表与 MCP 统一复�
 
 **兼容层**：`require_role` 阶梯与权限点**并存**——本期未迁移的路由（canonical 管理、import_items、stocktake CSV、forecast 非 index、procurement、store_ordering DC list/ship、reports 营业额写）保持 `require_role`/`require_platform_admin`，语义零变化。回归：`tests/test_route_permission_matrix.py`（49 用例）+ `tests/test_master_db_migrate.py`（RBAC 7 用例）。设计见 `docs/2026-10-12-permission-spec.md` / `-architecture.md` / `-implementation-plan.md`。
 
-**管理 UI（阶段 1）**：`users.list_users` 向 `templates/users.html` 注入 `role_options`（`[{code,label}]`，**来源 `permissions_manifest`，顺序 = `BUILTIN_ROLE_CODES`**（staff→manager→admin→viewer→finance→order_ops→item_ops），`label` 取自 `ROLE_META`）；模板的角色选项与标签**一律渲染 `role_options`**——模板不得硬编码角色名单/中文名。**绑定校验与展示同源**：`blueprints/users.py::VALID_ROLES = set(BUILTIN_ROLE_CODES)`（7 包）——管理员可把用户绑定到旁支角色含 `item_ops`；未知角色 code 由 `_parse_binding` 在绑定层先拒（与运行时 JOIN 空集 fail-closed 呼应）。角色标签样式见 `static/role-tags.css`（语义：实心=可写 / 描边=只读；`viewer` 虚线、`finance` teal 描边、平台管理员琥珀）。阶段 2 的 `/admin/permissions` 权限矩阵视图见 Spec §7。
+**管理 UI（阶段 1）**：`users.list_users` 向 `templates/users.html` 注入 `role_options`（`[{code,label}]`，**来源 `permissions_manifest`，顺序 = `BUILTIN_ROLE_CODES`**（staff→manager→admin→viewer→finance→order_ops→item_ops→rd_research→rd_approver），`label` 取自 `ROLE_META`）；模板的角色选项与标签**一律渲染 `role_options`**——模板不得硬编码角色名单/中文名。**绑定校验与展示同源**：`blueprints/users.py::VALID_ROLES = set(BUILTIN_ROLE_CODES)`（9 包）——管理员可把用户绑定到旁支角色含 `item_ops` / `rd_research` / `rd_approver`；未知角色 code 由 `_parse_binding` 在绑定层先拒（与运行时 JOIN 空集 fail-closed 呼应）。角色标签样式见 `static/role-tags.css`（语义：实心=可写 / 描边=只读；`viewer` 虚线、`finance` teal 描边、平台管理员琥珀）。阶段 2 的 `/admin/permissions` 权限矩阵视图见 Spec §7。
 
 **品项生命周期 MCP（Issue #69）**：专属 path `/api/v1/item-lifecycle*`（8 工具），服务层 `mcp_server/service/item_lifecycle.py` 复用 `canonical_pure` / `store_ordering_pure` / `item_routing_pure`，但**不**签发全局 `/api/v1/canonical*` 写（普通 `canonical_fanout` 未按目标仓逐项鉴权）。写须显式仓白名单 + `bound_actor_id` 非管理员；下架只改门店 `items.is_orderable`，禁止改 `is_active`。订货目录在有门店上下文时要求门店绑定且门店可订，与加购/提交一致。签发见 `docs/runbooks/gene-item-lifecycle-issuance.md`；审计表 `item_lifecycle_audit`。
 
@@ -3852,6 +3873,19 @@ flowchart LR
 
 ## 12. 测试架构
 
+研发中心 P0 用独立临时 SQLite 执行 `python -m scripts.rd_center_carl_replay`，
+由 Flask 测试客户端回放双价与冻结、两级读权限、陈旧写入、三门店部分失败、重试与撤回。
+并发批准和发布中断恢复由 `tests/test_rd_center_remediation_pure.py` 覆盖。
+选测映射契约（W2-261201-E14F5439 → 本单 W2-261201-5BF95C8A 复用到 main `#77` 基线）：
+`tests/test_core_blank_unit_cost.py`、`tests/test_dailycheck_app_service.py`、
+`tests/test_rd_center_{add_pending,carl_replay,dev_seed,carl_browser_verify}.py`
+分别覆盖汇总空白成本、`dailycheck-app.service` venv ExecStart，以及合成验收脚本入口；
+`.gitignore` 由受信任选择器 `process:` 规则零选中，不依赖删文件过门。
+合入 `#69` 后 RBAC 播种断言为 permissions=32 / builtin roles=9 / role_permissions=64
+（`item_ops` 与 `rd_*` 并存）；`POST /items` 本地新建已收敛拒绝，售价回归改走编辑/
+主数据路径及配方成本路由用例。
+
+
 `test_external_warehouse_paths.py` 以真实 SQLite 验证相对注册的替换候选、预览及
 持久方案快照均取配置价 7（代码根诱饵价 99 保持不变）。独立子进程覆盖默认
 `code/db`、嵌套 `code/db/custom-data`、不同名子目录与外部根的 create/clone/
@@ -4438,7 +4472,7 @@ with app.test_client() as c, c.session_transaction() as s:
 | PWA push / background sync 缺失 | 中 | pre-existing | 商业化差异化卖点 |
 | 企微推送无重发队列 / 无失败告警 | 低 | 已知限制（2026-10-16 登记，§3.9） | 对外通道失败只留 WARNING（`wecom_notify_dropped` + errcode），不阻塞下单、不回滚、不补发；机器人被移出群 / key 轮换后需人工更新 `/etc/dailycheck/app.env` 才恢复。通知 SLA 属商业化项，另立项 |
 | Orca 模型 fallback 依赖 Coordinator 调用路由工具 | 中 | 已登记（2026-10-26，§3.15） | 直接调用 `worker-start` 会绕过项目 fallback；Coordinator 必须在失败结算后显式运行 `classify`，且 `fallback_allowed=true` 才用 `next` 生成的同 Task 重试命令 |
-| 出品配方的多态行 `bom_item_id[]` / `bom_ic_recipe_id[]` 与 `bom_row_id[]` **不按位对齐** | **高** | pre-existing（Issue #47 复核时发现，**本次未修**，已另立 issue） | 模板每行只渲染「当前类型」的那一个 select（`bom_item_id` 或 `bom_ic_recipe_id`），浏览器提交时两个数组各自按类型计数、与 `bom_row_id[]` 长度不等；后端按 `item_ids[i]` / `ic_ids[i]` 取值 → **混合来源**的出品配方保存时，部分行的原料/用量被静默跳过，甚至写错行（行序为 [ic_recipe, item, item] 时，第 2 行可能被写成第 3 行的原料）。与 §13.13 同属「平行数组按位配对」家族，但根因在**模板渲染 ≠ 表单契约**，与 Issue #47 的两条缺陷不同源 → 按 workflow.md D2 另立 issue，不在本 PR 修。**修法**：每行同时渲染另一类型的 hidden 占位（`value=""`），或后端改为按行解析。存量风险：混合来源的出品配方保存后行数/用量可能与预期不符，**改配方前先核对行数** |
+| 出品配方多态行的表单索引 | **已修复** | 保存按行类型消耗浏览器提交的字段，并兼容对齐数组。草稿保存和逐行删除统一以存活 BOM 行重算出品量。旧资料需复核原料完整性。 |
 | `sw.js` 导航分支的离线回落缓存不过鉴权 | 中 | pre-existing | `caches.match(req)` 会把安装时用会话凭据抓的 SSR HTML 按 URL 命中返回（缓存在同 profile 的离线/共享设备场景可读到他人页面）。与 §11「SW 缓存边界」的收窄范围无关（那条只覆盖非导航 GET），待另开 issue |
 | DC 发货入口与路由权限不一致（管理员无绑定→无入口） | 中 | **已修复（2026-11-02）** | `can_ship` 原为显式角色判断（`role in staff/manager/admin`），不含 `is_admin`；而 `@require_role("staff")` 对平台管理员直通 → 蓝天大厦 `wh_005` 无任何 `warehouse_users` 绑定时，管理员从该仓视角看不到发货表单。已改为 `is_admin or role in (...)`（§10.3.4），并给 `admin` 补 wh_005 绑定。**同类待查**：模板里其他按 `g.role` 控制动作按钮的位置（如门店侧 `can_deliver`）尚未逐个对齐 |
 

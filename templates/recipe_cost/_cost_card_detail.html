@@ -1,0 +1,40 @@
+{% macro money(value) -%}
+  {{ '—' if value is none else '¥' ~ (value | fmt_money) }}
+{%- endmacro %}
+{% macro pct(value) -%}
+  {{ '—' if value is none else ('%.1f%%' | format(value * 100)) }}
+{%- endmacro %}
+      <div class="recipe-card__section">
+        <div class="rc-section-title">配方明细</div>
+        <div class="recipe-card__bom">
+          <div class="rc-bom-row rc-bom-head">
+            <span>原料</span><span class="rc-num">用量</span>
+            {% if view_cost %}<span class="rc-num">采购</span><span class="rc-num">供货</span>{% endif %}
+          </div>
+          {% for line in r.lines %}
+          <div class="rc-bom-row">
+            <span class="rc-bom-name">{{ line.name }}</span>
+            <span class="rc-num">{{ line.qty | fmt_qty }} {{ line.unit }}</span>
+            {% if view_cost %}
+            <span class="rc-num">{{ money(line.cost_purchase) }}</span>
+            <span class="rc-num">{{ money(line.cost_selling) }}</span>
+            {% endif %}
+          </div>
+          {% endfor %}
+        </div>
+      </div>
+      {% if view_cost %}
+      <p class="muted">{% if r.version is not none %}V{{ r.version }}{% else %}无保存版本{% endif %}
+        · {{ '冻结取价' if r.cost_mode == 'frozen' else '实时取价' }} {{ r.price_at }}
+        · {{ '完整' if r.completeness == 'complete' else '有缺项' }}
+        {% if r.missing %}（{{ r.missing | join(', ') }}）{% endif %}</p>
+      <div class="recipe-card__summary">
+        <div class="rc-sum">采购成本 {{ money(r.cost_purchase) }}{% if r.cost_purchase is none %} / 已知 {{ money(r.known_subtotal_purchase) }}{% endif %}</div>
+        <div class="rc-sum">供货成本 {{ money(r.cost_selling) }}{% if r.cost_selling is none %} / 已知 {{ money(r.known_subtotal_supply) }}{% endif %}</div>
+        <div class="rc-sum">可用出成 {{ r.usable_yield_g | fmt_qty if r.usable_yield_g is not none else '—' }} g</div>
+        <div class="rc-sum">采购 {{ money(r.unit_cost_per_kg_purchase) }}/kg · 供货 {{ money(r.unit_cost_per_kg_supply) }}/kg</div>
+        <div class="rc-sum">采购毛利率 {{ pct(r.margin_purchase) }}</div>
+        <div class="rc-sum">供货毛利率 {{ pct(r.margin_selling) }}</div>
+        <div class="rc-sum">供货利润 {{ money(r.profit) }}</div>
+      </div>
+      {% endif %}

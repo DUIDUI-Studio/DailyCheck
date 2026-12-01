@@ -1,11 +1,13 @@
 """Tests for the recipe publish web routes (POST /publish + GET /versions)."""
 from datetime import datetime
 
+from tests.rd_recipe_helpers import approve_recipe, post_recipe_edit
+
 
 def _setup_rd_with_warehouse(tmp_path, monkeypatch):
     """Build master.db + rd_001.db + wh_001.db, all registered."""
-    import db as db_module
     import config as config_module
+    import db as db_module
     from db import init_master_db, init_warehouse_db, migrate_warehouse_db_columns
     master = tmp_path / "master.db"
     rd_db = tmp_path / "rd_001.db"
@@ -127,7 +129,7 @@ def test_save_creates_draft_version_in_master_db(tmp_path, monkeypatch):
         "bom_qty": [str(r["qty_per_unit"]) for r in bom_rows],
         "bom_delete": ["0"] * len(bom_rows),
     }
-    r = client.post(f"/recipe-cost/ic-recipes/{ic}/edit", data=form)
+    r = post_recipe_edit(client,f"/recipe-cost/ic-recipes/{ic}/edit", data=form)
     assert r.status_code == 302  # redirect to edit page
 
     # recipe_versions row exists with status=draft.
@@ -148,7 +150,9 @@ def test_publish_route_copies_recipe_and_items_into_storefront(tmp_path, monkeyp
     import sqlite3
     client, master, rd_db, wh_db, ic = _setup_rd_with_warehouse(tmp_path, monkeypatch)
 
+    version_id = approve_recipe(client, "ic_recipe", ic, capture=True)
     r = client.post(f"/recipe-cost/ic-recipes/{ic}/publish", data={
+        "version_id": version_id,
         "warehouse_codes": ["wh_001"],
         "summary": "e2e test publish",
     }, follow_redirects=False)
@@ -166,7 +170,7 @@ def test_publish_route_copies_recipe_and_items_into_storefront(tmp_path, monkeyp
         "SELECT ri.qty_per_unit, i.sku FROM ic_recipe_items ri "
         "JOIN items i ON i.id = ri.item_id"
     ).fetchall()
-    skus = sorted(l["sku"] for l in lines)
+    skus = sorted(line["sku"] for line in lines)
     assert skus == ["SKU-A", "SKU-B"]
 
     # master.db should have recipe_versions (published) + publish_event (success)
@@ -189,34 +193,18 @@ def test_publish_route_copies_recipe_and_items_into_storefront(tmp_path, monkeyp
     wh.close()
 
 
-def test_publish_invalid_warehouse_records_failure(tmp_path, monkeypatch):
-    """POST publish with bogus warehouse → partial + recipe NOT applied."""
+def test_publish_invalid_warehouse_is_rejected(tmp_path, monkeypatch):
     import sqlite3
     client, master, rd_db, wh_db, ic = _setup_rd_with_warehouse(tmp_path, monkeypatch)
+    version_id = approve_recipe(client, "ic_recipe", ic, capture=True)
+    response = client.post(f"/recipe-cost/ic-recipes/{ic}/publish", data={
+        "version_id": version_id, "warehouse_codes": ["nonexistent_warehouse"],
+    })
+    assert response.status_code == 409
+    with sqlite3.connect(master) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM recipe_publish_events").fetchone()[0] == 0
+        assert conn.execute("SELECT status FROM recipe_versions").fetchone()[0] == "approved"
 
-    r = client.post(f"/recipe-cost/ic-recipes/{ic}/publish", data={
-        "warehouse_codes": ["nonexistent_warehouse"],
-        "summary": None,
-    }, follow_redirects=False)
-    # The route redirects with a flash; status 302 is fine.
-    assert r.status_code == 302
-
-    m = sqlite3.connect(master)
-    m.row_factory = sqlite3.Row
-    ev_wh = m.execute(
-        "SELECT status, error_message FROM recipe_publish_event_warehouses "
-        "ORDER BY id DESC LIMIT 1"
-    ).fetchone()
-    assert ev_wh["status"] == "failed"
-    assert "nonexistent_warehouse" in (ev_wh["error_message"] or "") or \
-        "not registered" in (ev_wh["error_message"] or "")
-    # recipe still in 'published' state (not rolled back).
-    v = m.execute(
-        "SELECT status FROM recipe_versions "
-        "WHERE recipe_type='ic_recipe' AND recipe_id=?", (ic,)
-    ).fetchone()
-    assert v["status"] == "published"
-    m.close()
 
 
 def test_publish_emits_recipe_published_notification(tmp_path, monkeypatch):
@@ -224,7 +212,9 @@ def test_publish_emits_recipe_published_notification(tmp_path, monkeypatch):
     import sqlite3
     client, master, rd_db, wh_db, ic = _setup_rd_with_warehouse(tmp_path, monkeypatch)
 
+    version_id = approve_recipe(client, "ic_recipe", ic, capture=True)
     r = client.post(f"/recipe-cost/ic-recipes/{ic}/publish", data={
+        "version_id": version_id,
         "warehouse_codes": ["wh_001"],
         "summary": "notify test",
     }, follow_redirects=False)
@@ -247,8 +237,8 @@ def test_publish_without_warehouse_selected_redirects(tmp_path, monkeypatch):
     crashed with RuntimeError → HTTP 500. Now it catches RuntimeError,
     flashes '请先选择一个仓库', redirects to the warehouse picker.
     """
-    import db as db_module
     import config as config_module
+    import db as db_module
     from db import init_master_db, init_warehouse_db, migrate_warehouse_db_columns
     master = tmp_path / "master.db"
     rd_db = tmp_path / "rd.db"
@@ -299,7 +289,7 @@ def test_publish_draft_lookup_uses_row_factory(tmp_path, monkeypatch):
     client, master, rd_db, wh_db, ic = _setup_rd_with_warehouse(tmp_path, monkeypatch)
 
     # Force the route to look up an existing draft by saving first.
-    c = client.post(f"/recipe-cost/ic-recipes/{ic}/edit", data={
+    c = post_recipe_edit(client,f"/recipe-cost/ic-recipes/{ic}/edit", data={
         "name": "test-ic",
         "output_unit": "g",
         "output_qty": "600",
@@ -309,7 +299,9 @@ def test_publish_draft_lookup_uses_row_factory(tmp_path, monkeypatch):
     assert c.status_code == 302
 
     # Now publish — this hits the draft lookup path.
+    version_id = approve_recipe(client, "ic_recipe", ic, capture=False)
     r = client.post(f"/recipe-cost/ic-recipes/{ic}/publish", data={
+        "version_id": version_id,
         "warehouse_codes": ["wh_001"],
         "summary": "draft lookup test",
     }, follow_redirects=False)

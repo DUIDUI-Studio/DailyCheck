@@ -330,7 +330,7 @@ def get_inventory_turnover(
             "window_days": int,
             "avg_inventory": float | None,    # None if <2 anchors
             "current_inventory": float,
-            "cogs_value": float,             # window consume_qty × unit_cost
+            "cogs_value": float | None,      # pending purchase price → None
             "turnover_value": float | None,  # None if avg_inventory is None
             "anchors_in_window": int,
             "anchors_total": int,            # all-time, for context
@@ -348,7 +348,7 @@ def get_inventory_turnover(
         return None  # caller is expected to validate item exists
 
     current_qty = float(item["quantity"])
-    unit_cost = float(item["unit_cost"])
+    unit_cost = float(item["unit_cost"]) if item["unit_cost"] != "" else None
 
     # Precondition: only compute turnover if last restock > 30 days ago.
     end_ts = _now if _now is not None else datetime.datetime.now()
@@ -366,7 +366,7 @@ def get_inventory_turnover(
                     "window_days": days,
                     "avg_inventory": None,
                     "current_inventory": current_qty,
-                    "cogs_value": 0.0,
+                    "cogs_value": 0.0 if unit_cost is not None else None,
                     "turnover_value": None,
                     "anchors_in_window": 0,
                     "anchors_total": 0,
@@ -395,7 +395,7 @@ def get_inventory_turnover(
             "window_days": days,
             "avg_inventory": None,
             "current_inventory": current_qty,
-            "cogs_value": 0.0,
+            "cogs_value": 0.0 if unit_cost is not None else None,
             "turnover_value": None,
             "anchors_in_window": 0,
             "anchors_total": 0,
@@ -437,7 +437,7 @@ def get_inventory_turnover(
         )
     """, (item_id, cutoff, item_id, cutoff)).fetchone()
     cogs_qty = float(dict(consume_row)["qty"])
-    cogs_value = cogs_qty * unit_cost
+    cogs_value = cogs_qty * unit_cost if unit_cost is not None else None
 
     # 4) Clip anchors to window: if first anchor is after window start, prepend
     # a synthetic boundary anchor using current qty (back-projected). If last
@@ -454,7 +454,7 @@ def get_inventory_turnover(
             "window_days": days,
             "avg_inventory": None,
             "current_inventory": current_qty,
-            "cogs_value": round(cogs_value, 2),
+            "cogs_value": round(cogs_value, 2) if cogs_value is not None else None,
             "turnover_value": None,
             "anchors_in_window": anchors_in_window,
             "anchors_total": anchors_total,
@@ -497,7 +497,7 @@ def get_inventory_turnover(
     else:
         avg_inventory = round(weighted_sum / gap_sum, 2)
 
-    if avg_inventory is None or avg_inventory <= 0:
+    if cogs_value is None or avg_inventory is None or avg_inventory <= 0:
         turnover_value: float | None = None
     else:
         turnover_value = round(cogs_value / avg_inventory, 2)
@@ -511,7 +511,7 @@ def get_inventory_turnover(
         "window_days": days,
         "avg_inventory": avg_inventory,
         "current_inventory": current_qty,
-        "cogs_value": round(cogs_value, 2),
+        "cogs_value": round(cogs_value, 2) if cogs_value is not None else None,
         "turnover_value": turnover_value,
         "anchors_in_window": anchors_in_window,
         "anchors_total": anchors_total,
@@ -554,7 +554,7 @@ def get_warehouse_inventory_turnover(
     for r in item_rows:
         t = get_inventory_turnover(conn, int(r["id"]), days=days, _now=_now)
         # Items with avg_inventory=None contribute nothing.
-        if t["avg_inventory"] is None:
+        if t["avg_inventory"] is None or t["cogs_value"] is None:
             continue
         # Get the item's unit_cost to convert avg_inventory (units → value).
         cost_row = conn.execute(
