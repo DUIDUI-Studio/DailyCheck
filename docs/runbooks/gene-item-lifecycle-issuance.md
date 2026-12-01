@@ -3,7 +3,7 @@
 本页只写可运营步骤与范围形状，**不写真实用户名、仓外号对照以外的业务密钥或明文 token**。
 生产签发与密钥交付留在授权工作记录；公开 PR / 报告使用本去值口径。
 
-与既有 [`gene-order-ops-issuance.md`](gene-order-ops-issuance.md) 并存：订单写走 `order_ops`，品项上架/发布/可订/下架走 `item_ops`。缺货停订/恢复仍用既有 `routing_pause_item` / `routing_restore_item`。
+与既有 [`gene-order-ops-issuance.md`](gene-order-ops-issuance.md) 及 [`gene-inbound-issuance.md`](gene-inbound-issuance.md) 并存：订单写走 `order_ops`；采购到货/调拨收货走 `gene_ops`（#72）；品项上架/发布/可订/下架与受限分类同步/定价走 `item_ops`（#69/#75）。缺货停订/恢复仍用既有 `routing_pause_item` / `routing_restore_item`。同仓只绑一个 builtin 包；入库主体与品项主体按人/仓分绑，不得把 `stock.purchase_receive` 塞进 `item_ops`。
 
 ## 操作矩阵（业务）
 
