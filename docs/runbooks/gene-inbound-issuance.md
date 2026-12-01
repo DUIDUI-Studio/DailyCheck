@@ -3,36 +3,53 @@
 本页只写可运营步骤与范围形状，**不写真实用户名、仓外号对照以外的业务密钥或明文 token**。
 生产签发与密钥交付留在授权工作记录；公开 PR / 报告使用本去值口径。
 
-与订单写入口共用旁支角色 `order_ops`（因同仓只能绑一个 builtin 包）；本页只覆盖入库两类写动作。订单审核/发货/建单见 `gene-order-ops-issuance.md`。
+## 权限边界（相对仅订单角色）
+
+| 包 | 权限点 | Web 通用补货 (`stock.restock`) | MCP 采购到货 | MCP 调拨收货 |
+|---|---|---|---|---|
+| `order_ops`（仅订单） | create/approve/ship/transfer.create | **否** | **否** | **否** |
+| `gene_ops`（获准入库） | 上表四点 + `order.receive` + `stock.purchase_receive` | **否**（刻意不含 `stock.restock`） | **是** | **是** |
+| `staff`/`manager`/`admin` | 既有阶梯包 | 按原包 | 非本单目标 | Web 收货仍受 manager/admin 硬编码约束 |
+
+同仓只能绑一个 builtin 包：获准主体绑 `gene_ops`；既有仅订单主体保持 `order_ops`，**本单不得对其整包扩权**。部署后执行一次 `flask reseed-builtin-roles`。
 
 ## 适用矩阵（业务）
 
 | 动作 | 适用 | 仓要求 | 状态 / 键 | 不适用组合 |
 |---|---|---|---|---|
-| 采购到货入账 `purchase_receive` | 是 | 实际收货仓 ∈ token 白名单；主体持 `stock.restock` | 必填 `doc_no`+`line_no`+`batch_code`；同键幂等 | 无源单行；冲突批次/数量；未绑定操作者；通配全仓写 |
+| 采购到货入账 `purchase_receive` | 是 | 实际收货仓 ∈ token 白名单；主体持 `stock.purchase_receive`；`inbound_source_lines` 命中且仓/品项一致 | 必填 `doc_no`+`line_no`+`batch_code`；同键幂等 | 无登记源行；仓/品项不符；冲突批次/数量；未绑定操作者；通配全仓写；用 `stock.restock` Web 页冒充 |
 | 调拨/订货收货 `store_order_receive` | 是 | 收货仓 = 单头 `store_warehouse_code`；主体持 `order.receive` | 订单 `approved`/`shipped`；按行已发未收上限；`op_no` 幂等 | 用通用 restock 模拟调拨；改状态捷径；Web manager 阶梯冒充 |
 | 出库 / 库存调整 / 主数据 / 平台管理 | **否** | — | — | 不得并入本凭据 |
 | 取消 / 变更接受 | **否（MCP）** | — | — | 不在本交付 |
 
-## Web：旁支角色 `order_ops`（入库扩展）
+## 采购来源核对（不另建采购流程）
 
-1. 部署含本变更的版本后，在目标环境执行一次 `flask reseed-builtin-roles`（只重建内置包，不动自定义角色）。
-2. 将核准主体绑定到其操作仓为 `order_ops`（四店 + 两履约仓形状；公开渠道不写具体 code）。
-3. **收货入口口径**：Web `receive_order_route` 仍硬编码 manager/admin；`order_ops` **不能**从网页收货。收货走 MCP `store_order_receive`（仅认显式 `order.receive`）。
-4. Web 通用补货页若主体在门店仓持有 `stock.restock` 可能可见；**不得**用它模拟仓间调拨。采购到货以 MCP `purchase_receive` 为专属回执入口。
-5. 不要改用 `manager`/`admin` 包来「顺便」给入库权——会附带调整与主数据写点。
+本系统**无自建采购单**。可读取的外部入向单据是 WMS（朴宇）入库单行（`wms_documents_list` / 策略令牌下的 `wms_document_lines`）。
+
+`inbound_source_lines` 是**核对登记表**（master.db），不是采购审批流：
+
+- `source_kind=external_mirror`：运营/授权方从外部可读源核对后登记的镜像行
+- `source_kind=synthetic`：隔离合成验收种子
+- `purchase_receive` 缺行 / 仓不符 / 品项不符 → `WriteError`，**不入账**
+
+登记字段：`doc_no`, `line_no`, `warehouse_code`, `item_id`, `source_kind`, 可选 `expected_qty`。
+
+## Web 绑定
+
+1. 目标环境 `flask reseed-builtin-roles`。
+2. 获准主体在操作仓绑 `gene_ops`（按人、仓；公开渠道不写具体 code）。
+3. 仅订单主体继续绑 `order_ops`，不要改成 `gene_ops` 除非单独批准入库。
+4. Web `receive_order_route` 仍硬编码 manager/admin；`gene_ops` **不能**从网页收货。收货走 MCP。
+5. `gene_ops` **不含** `stock.restock`，Web 通用补货提交仍拒。
 
 ## MCP：入库范围经典 token
-
-可与订单写共用同一经典 token（扩展写路径），或另发仅入库路径的 token：
 
 ```text
 read-paths:  /api/v1/store-orders,/api/v1/store-orders/*,/api/v1/restock,/api/v1/restock/*
 write-paths: /api/v1/store-orders,/api/v1/store-orders/*,/api/v1/restock/receive,/api/v1/restock/receive/*
-warehouses:  <四店 + 两履约仓 code，显式列表，禁止空=全仓>
+warehouses:  <核准仓 code 显式列表，禁止空=全仓>
+bound-actor: <获准非管理员 user id，须在目标仓持 gene_ops>
 ```
-
-签发示例（合成或受控主机；**勿**把明文写入工单正文）：
 
 ```bash
 flask --app app create-agent-token '<descriptive-name>' \
@@ -42,21 +59,21 @@ flask --app app create-agent-token '<descriptive-name>' \
   --bound-actor-id '<non-admin-user-id>'
 ```
 
-约束：
+warehouse schema 需到 v9（`restock_requests.created_by` / `batch_code`）。
 
-- 写服务拒绝 `allowed_warehouses is None` 与策略只读令牌。
-- **必须** `--bound-actor-id`；`actor_id` 须与绑定主体一致（可省略则用绑定主体）。
-- 采购到货：目标仓 `stock.restock`；`doc_no`/`line_no`/`batch_code` 必填；冲突参数不改原记录。
-- 调拨收货：收货仓 `order.receive`；`receive_partial` 上限与 `op_no` 幂等。
-- warehouse schema 需到 v9（`restock_requests.created_by` / `batch_code`）；首次请求会迁移。
+## 同版隔离入口（合成验收）
 
-## Gene 隔离验收（无生产副作用）
+```bash
+# 在 PR 工作树、精确同 H
+python3 scripts/gene_inbound_isolate_up.py
+```
 
-在隔离合成环境：
+公开回执只报：`url`、精确 `head`、`db_dir`、`private_delivery` 路径（**不贴凭据值**）。凭据仅在 private_delivery 文件。
 
-1. `purchase_receive` 入一笔：核对返回的有效量/换算、`batch_code`、`created_by`、restock 行与库存流水 note。
-2. 同键重放 `replayed=true`；改 `batch_code` 应冲突且库存不变。
-3. 合成已发货调拨单：`store_order_receive` 部分收货再收齐；超量与范围外仓拒绝。
-4. 旧只读报表凭据仍只能读、不能写。
+合成样本：
 
-真实单据需另有实际业务指令；生产授权在 Peter 收到完整交付包后另派发布 Worker。
+1. 采购：`purchase_receive` 对已登记 `po:SYN-ISO-1`/`01`；核库存流水与 `batch_code`/`created_by`；同键重放；故意错仓/错品/缺源行应拒。
+2. 调拨：订单 `TR-ISO-1`（已发）；`store_order_receive` 部分收货再收齐；超量与范围外仓拒绝。
+3. 对照：`order_ops` 主体不得 `purchase_receive`；`gene_ops` 不得 Web `/restock/submit`。
+
+真实单据需另有业务指令；生产授权在 Peter 收到完整交付包后另派发布 Worker。

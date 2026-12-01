@@ -345,9 +345,10 @@ REGISTRY = (
             title="Receive Purchase Arrival",
             description=(
                 "Gene purchase arrival posting. Reuses the restock document-write transaction. "
-                "Requires a bound non-admin operator with stock.restock on the target warehouse, "
+                "Requires a bound non-admin operator with stock.purchase_receive on the target "
+                "warehouse, a registered inbound_source_lines row matching warehouse/item, "
                 "paired doc_no/line_no, batch_code, and quantity/factor. Identical replay returns "
-                "replayed=true; conflicting payload fields reject without rewriting stock."
+                "replayed=true; conflicting payload or source mismatch rejects without rewriting stock."
             ),
             inputSchema={
                 "type": "object",
@@ -394,7 +395,7 @@ REGISTRY = (
         domain='inbound', handler=inbound.purchase_receive_impl,
         access=AccessContract(
             'POST', '/api/v1/restock/receive', 'handler',
-            'warehouse must be in token scope; bound actor holds stock.restock',
+            'warehouse must be in token scope; bound actor holds stock.purchase_receive; source line registered',
         ),
         output_shape=DOCUMENT,
         external_subset=False, bot_approved=False,

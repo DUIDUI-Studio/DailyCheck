@@ -75,9 +75,17 @@ def inbound_env(tmp_path, monkeypatch):
         "VALUES (3, ?, 'OtherStore', ?, 'storefront', 1, ?)",
         (OTHER, str(other_path), TS),
     )
-    m.execute("INSERT INTO warehouse_users (user_id, warehouse_id, role) VALUES (6, 1, 'order_ops')")
-    m.execute("INSERT INTO warehouse_users (user_id, warehouse_id, role) VALUES (6, 2, 'order_ops')")
+    m.execute("INSERT INTO warehouse_users (user_id, warehouse_id, role) VALUES (6, 1, 'gene_ops')")
+    m.execute("INSERT INTO warehouse_users (user_id, warehouse_id, role) VALUES (6, 2, 'gene_ops')")
     m.execute("INSERT INTO warehouse_users (user_id, warehouse_id, role) VALUES (2, 2, 'staff')")
+    # order-only subject: same warehouses, must NOT gain purchase/receive via this change
+    m.execute(
+        "INSERT INTO users (id, username, password_hash, is_admin, is_active, tenant_id, created_at) "
+        "VALUES (8, 'order_only', 'x', 0, 1, 1, ?)",
+        (TS,),
+    )
+    m.execute("INSERT INTO warehouse_users (user_id, warehouse_id, role) VALUES (8, 1, 'order_ops')")
+    m.execute("INSERT INTO warehouse_users (user_id, warehouse_id, role) VALUES (8, 2, 'order_ops')")
     m.execute(
         "INSERT INTO canonical_categories (code, name, description, created_at, updated_at) "
         "VALUES ('PACKAGING', '包材', '', ?, ?)",
@@ -121,6 +129,18 @@ def inbound_env(tmp_path, monkeypatch):
            VALUES (11, 1, 101, 4.0, '件', ?, 1, 0, 0, 'pending', ?)""",
         (DC, TS),
     )
+    m.execute(
+        """INSERT INTO inbound_source_lines
+           (doc_no, line_no, warehouse_code, item_id, source_kind, expected_qty, note, created_at)
+           VALUES
+           ('po:SYN-100', '01', ?, 1, 'synthetic', 10, 'seed', ?),
+           ('po:SYN-200', '1', ?, 1, 'synthetic', 1, 'other-wh', ?),
+           ('po:SYN-201', '1', ?, 1, 'synthetic', 1, 'no-perm', ?),
+           ('po:SYN-202', '1', ?, 1, 'synthetic', 1, 'no-path', ?),
+           ('po:SYN-MISS', '1', ?, 1, 'synthetic', 1, 'item-mismatch-base', ?),
+           ('po:SYN-WH', '1', ?, 1, 'synthetic', 1, 'wh-mismatch-base', ?)""",
+        (DC, TS, STORE, TS, DC, TS, DC, TS, DC, TS, STORE, TS),
+    )
     m.commit()
 
     yield {
@@ -151,14 +171,21 @@ def _ctx(warehouses, *, writes=None, reads=None, bound_actor_id=6):
     )
 
 
-def test_order_ops_includes_receive_and_restock_only():
-    perms = ROLE_PACKAGES["order_ops"]
-    assert perms == frozenset({
+def test_order_ops_stays_order_only_and_gene_ops_has_exclusive_receive():
+    order_perms = ROLE_PACKAGES["order_ops"]
+    gene_perms = ROLE_PACKAGES["gene_ops"]
+    assert order_perms == frozenset({
         "order.create", "order.approve", "order.ship", "transfer.create",
-        "order.receive", "stock.restock",
     })
-    assert BUILTIN_PACKAGE_SIZES["order_ops"] == 6
-    assert not (perms & {
+    assert BUILTIN_PACKAGE_SIZES["order_ops"] == 4
+    assert gene_perms == frozenset({
+        "order.create", "order.approve", "order.ship", "transfer.create",
+        "order.receive", "stock.purchase_receive",
+    })
+    assert BUILTIN_PACKAGE_SIZES["gene_ops"] == 6
+    assert "stock.restock" not in order_perms
+    assert "stock.restock" not in gene_perms
+    assert not (gene_perms & {
         "stock.adjust", "stock.outbound", "item.edit", "item.create",
         "admin.user.manage", "admin.canonical.manage",
     })
@@ -166,6 +193,39 @@ def test_order_ops_includes_receive_and_restock_only():
 
 def test_purchase_receive_matrix(inbound_env):
     set_current_auth(_ctx([DC, STORE], bound_actor_id=6))
+
+    with pytest.raises(WriteError):
+        purchase_receive_impl({
+            "warehouse_code": DC,
+            "item_id": 1,
+            "quantity": 1,
+            "doc_no": "po:MISSING",
+            "line_no": "1",
+            "batch_code": "LOT-X",
+            "actor_id": 6,
+        })
+
+    with pytest.raises(WriteError):
+        purchase_receive_impl({
+            "warehouse_code": DC,
+            "item_id": 1,
+            "quantity": 1,
+            "doc_no": "po:SYN-WH",
+            "line_no": "1",
+            "batch_code": "LOT-X",
+            "actor_id": 6,
+        })
+
+    with pytest.raises(WriteError):
+        purchase_receive_impl({
+            "warehouse_code": DC,
+            "item_id": 2,
+            "quantity": 1,
+            "doc_no": "po:SYN-MISS",
+            "line_no": "1",
+            "batch_code": "LOT-X",
+            "actor_id": 6,
+        })
 
     first = purchase_receive_impl({
         "warehouse_code": DC,
@@ -244,6 +304,19 @@ def test_purchase_receive_matrix(inbound_env):
             "line_no": "1",
             "batch_code": "LOT-D",
             "actor_id": 7,
+        })
+
+    # 既有仅订单角色不得随本单获得采购到货写权
+    set_current_auth(_ctx([DC, STORE], bound_actor_id=8))
+    with pytest.raises(ForbiddenError):
+        purchase_receive_impl({
+            "warehouse_code": DC,
+            "item_id": 1,
+            "quantity": 1,
+            "doc_no": "po:SYN-100",
+            "line_no": "01",
+            "batch_code": "LOT-ORDER-ONLY",
+            "actor_id": 8,
         })
 
     set_current_auth(_ctx(

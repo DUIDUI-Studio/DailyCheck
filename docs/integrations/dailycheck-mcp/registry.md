@@ -16,7 +16,7 @@ Read/write classifies business intent; legacy HTTP/stdio reads may run migration
 | `movements_list` | inventory | read | `GET /api/v1/movements` | handler | warehouse_code checked in handler/service | yes | yes |
 | `restock_create` | inbound | write | `POST /api/v1/restock` | handler | warehouse_code checked in handler/service | yes | yes |
 | `restock_list` | inbound | read | `GET /api/v1/restock` | handler | warehouse_code checked in handler/service | yes | yes |
-| `purchase_receive` | inbound | write | `POST /api/v1/restock/receive` | handler | warehouse must be in token scope; bound actor holds stock.restock | no | no |
+| `purchase_receive` | inbound | write | `POST /api/v1/restock/receive` | handler | warehouse must be in token scope; bound actor holds stock.purchase_receive; source line registered | no | no |
 | `item_forecast` | forecast | read | `GET /api/v1/forecast/item/<id>` | handler | warehouse_code checked in handler/service | yes | yes |
 | `procurement_store` | procurement | read | `GET /api/v1/procurement/store` | handler | warehouse_code checked in handler/service | yes | yes |
 | `procurement_hub` | procurement | read | `GET /api/v1/procurement/hub` | handler | filter authorized warehouses before aggregation | yes | yes |

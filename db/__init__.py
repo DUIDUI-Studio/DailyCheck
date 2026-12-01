@@ -711,6 +711,23 @@ CREATE TABLE IF NOT EXISTS approval_policies (
 CREATE INDEX IF NOT EXISTS idx_approval_policies_lookup
     ON approval_policies(tenant_id, scope, warehouse_code);
 
+-- 采购到货来源核对登记（非采购审批流程）。
+-- 行内容是外部可读源（如 WMS 入库单行）或隔离合成源的核对镜像；
+-- purchase_receive 入账前必须命中且仓/品项一致，否则拒写。
+CREATE TABLE IF NOT EXISTS inbound_source_lines (
+    doc_no          TEXT NOT NULL,
+    line_no         TEXT NOT NULL,
+    warehouse_code  TEXT NOT NULL,
+    item_id         INTEGER NOT NULL,
+    source_kind     TEXT NOT NULL,           -- external_mirror | synthetic
+    expected_qty    REAL,                   -- NULL = 不设数量上限
+    note            TEXT,
+    created_at      TEXT NOT NULL,
+    PRIMARY KEY (doc_no, line_no)
+);
+CREATE INDEX IF NOT EXISTS idx_inbound_source_lines_wh
+    ON inbound_source_lines(warehouse_code, doc_no);
+
 -- ---------------------------------------------------------------------------
 -- 用户反馈 / 问题提单（2026-10-17）
 -- 系统级数据 → master.db：反馈描述的是「这套系统用起来哪里不对」，
@@ -1444,10 +1461,10 @@ def init_master_db() -> None:
 
 
 def _seed_permissions_and_roles(conn: sqlite3.Connection) -> None:
-    """幂等播种：权限点目录 + 6 内置角色 + 角色-权限包。
+    """幂等播种：权限点目录 + 8 内置角色 + 角色-权限包。
 
-    - permissions:      INSERT OR IGNORE（来源 PERMISSION_CATALOG，26 点）
-    - roles:            INSERT OR IGNORE（6 内置，is_builtin=1，tenant_id=1）
+    - permissions:      INSERT OR IGNORE（来源 PERMISSION_CATALOG，31 点）
+    - roles:            INSERT OR IGNORE（8 内置，is_builtin=1，tenant_id=1）
     - role_permissions: INSERT OR IGNORE（来源 ROLE_PACKAGES）
     - permission_routes: Phase 3 不播种（Phase B 由路由覆盖测试填充，见 ADR-004）
 

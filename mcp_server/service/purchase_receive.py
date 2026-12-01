@@ -9,6 +9,7 @@ from mcp_server.data.warehouse import create_restock as _create_restock
 from mcp_server.infra.errors import ForbiddenError, ValidationError
 from mcp_server.service import document_writes as documents
 from mcp_server.service.auth import AuthContext, check_warehouse
+from mcp_server.service.purchase_source import require_source_line
 from mcp_server.service.store_order_writes import (
     _require_actor_permission,
     _require_write_scope,
@@ -47,12 +48,21 @@ def receive_purchase(
 
     with master_connection(read_only=True) as master:
         actor, tenant_id = _resolve_write_actor(ctx, master, actor_id)
-        _require_actor_permission(master, actor, tenant_id, [code], "stock.restock")
+        _require_actor_permission(
+            master, actor, tenant_id, [code], "stock.purchase_receive",
+        )
         wh_row = master.execute(
             "SELECT tenant_id FROM warehouses WHERE code=?", (code,),
         ).fetchone()
         if wh_row is None or int(wh_row["tenant_id"]) != tenant_id:
             raise ForbiddenError("forbidden_warehouse")
+        require_source_line(
+            master,
+            doc_no=doc_no,
+            line_no=line_no,
+            warehouse_code=code,
+            item_id=iid,
+        )
 
     payload = documents.validate(
         iid,

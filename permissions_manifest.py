@@ -14,7 +14,7 @@
 from __future__ import annotations
 
 # ---------------------------------------------------------------------------
-# 权限点目录（30 点：order 6 / stock 6 / item 10 / report 3 / admin 5）
+# 权限点目录（31 点：order 6 / stock 7 / item 10 / report 3 / admin 5）
 #   category  : 分组（UI 矩阵分域）
 #   risk      : 'normal' | 'sensitive' | 'critical'（UI 高亮 + 测试断言）
 #   description: 中文可读
@@ -34,6 +34,7 @@ PERMISSION_CATALOG: dict[str, dict[str, str]] = {
     "stock.stocktake.approve": {"category": "stock",  "risk": "critical",  "description": "盘点审批（生成盘亏出库）"},
     "stock.adjust":            {"category": "stock",  "risk": "sensitive", "description": "库存调整单提交 / 回滚 / 删除"},
     "stock.restock":           {"category": "stock",  "risk": "sensitive", "description": "补货申请提交 / 状态跃迁 / 删除"},
+    "stock.purchase_receive":  {"category": "stock",  "risk": "sensitive", "description": "采购到货专属入账（MCP；不含 Web 通用补货）"},
     # item.*
     "item.view":               {"category": "item",   "risk": "normal",    "description": "查看品项信息"},
     "item.edit":               {"category": "item",   "risk": "sensitive", "description": "编辑品项"},
@@ -59,8 +60,8 @@ PERMISSION_CATALOG: dict[str, dict[str, str]] = {
 }
 
 # ---------------------------------------------------------------------------
-# 7 个内置角色包（Spec 附录 A + order_ops / item_ops 旁支）
-#   阶梯包 staff ⊆ manager ⊆ admin；viewer / finance / order_ops / item_ops 为旁支
+# 8 个内置角色包（Spec 附录 A + order_ops / gene_ops / item_ops 旁支）
+#   阶梯包 staff ⊆ manager ⊆ admin；viewer / finance / order_ops / gene_ops / item_ops 为旁支
 # ---------------------------------------------------------------------------
 ROLE_PACKAGES: dict[str, frozenset[str]] = {
     "staff": frozenset({
@@ -89,12 +90,17 @@ ROLE_PACKAGES: dict[str, frozenset[str]] = {
     }),
     "viewer": frozenset({"item.view", "report.view", "report.export"}),
     "finance": frozenset({"item.view", "report.view", "report.export", "report.cost.view"}),
-    # 订单/入库专属旁支：审核发货建单 + 收货与采购到货入账。
-    # 不含库存调整 / 出库 / 主数据 / 平台管理（仍禁止用 manager 包绕道）。
-    # Gene 等同仓只能绑一个 builtin 包，故在此扩展而非另开 inbound_ops。
+    # 订单专属旁支：仅订单读写操作点，不含库存调整 / 通用补货 / 主数据 / 平台管理。
+    # 既有仅订单主体保持此包，不因入库交付被整包扩权。
     "order_ops": frozenset({
         "order.create", "order.approve", "order.ship", "transfer.create",
-        "order.receive", "stock.restock",
+    }),
+    # Gene 等获准入库主体：在订单 4 点之上仅加两类专属收货。
+    # 含 order.receive + stock.purchase_receive；刻意不含 stock.restock，
+    # 避免 Web 通用补货创建/改状态/删除被连带放开。同仓只能绑一个 builtin 包。
+    "gene_ops": frozenset({
+        "order.create", "order.approve", "order.ship", "transfer.create",
+        "order.receive", "stock.purchase_receive",
     }),
     # 品项生命周期旁支：建档/更新白名单字段/发布/可订下架。
     # 不含价格、库存调整、全局 canonical 管理或平台权；缺货停订仍走 routing_*。
@@ -106,9 +112,9 @@ ROLE_PACKAGES: dict[str, frozenset[str]] = {
     }),
 }
 
-# 内置包 code（7 个：阶梯 3 + 旁支 4）
+# 内置包 code（8 个：阶梯 3 + 旁支 5）
 BUILTIN_ROLE_CODES: tuple[str, ...] = (
-    "staff", "manager", "admin", "viewer", "finance", "order_ops", "item_ops",
+    "staff", "manager", "admin", "viewer", "finance", "order_ops", "gene_ops", "item_ops",
 )
 # 阶梯三包（只此三者参与包含关系断言）
 LADDER_ROLE_CODES: tuple[str, ...] = ("staff", "manager", "admin")
@@ -116,7 +122,7 @@ LADDER_ROLE_CODES: tuple[str, ...] = ("staff", "manager", "admin")
 # 权限数契约（播种断言 / 测试核对基准）
 BUILTIN_PACKAGE_SIZES: dict[str, int] = {
     "staff": 10, "manager": 18, "admin": 19, "viewer": 3, "finance": 4,
-    "order_ops": 6, "item_ops": 4,
+    "order_ops": 4, "gene_ops": 6, "item_ops": 4,
 }
 
 # 角色显示名 + rank（rank=None 表示旁支，不参与阶梯）
@@ -127,6 +133,7 @@ ROLE_META: dict[str, tuple[str, int | None]] = {
     "viewer":  ("只读/审计", None),
     "finance": ("财务", None),
     "order_ops": ("订单作业", None),
+    "gene_ops": ("Gene入库作业", None),
     "item_ops": ("品项作业", None),
 }
 

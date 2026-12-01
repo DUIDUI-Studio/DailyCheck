@@ -170,9 +170,11 @@ def test_order_ops_package_has_no_stock_or_canonical_writes():
     perms = ROLE_PACKAGES["order_ops"]
     assert perms == frozenset({
         "order.create", "order.approve", "order.ship", "transfer.create",
-        "order.receive", "stock.restock",
     })
-    assert BUILTIN_PACKAGE_SIZES["order_ops"] == 6
+    assert BUILTIN_PACKAGE_SIZES["order_ops"] == 4
+    assert "order.receive" not in perms
+    assert "stock.restock" not in perms
+    assert "stock.purchase_receive" not in perms
     assert not (perms & {
         "stock.adjust", "stock.outbound", "item.edit",
         "item.create", "admin.user.manage", "admin.canonical.manage",

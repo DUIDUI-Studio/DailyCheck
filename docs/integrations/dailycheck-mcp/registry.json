@@ -489,11 +489,11 @@
         "method": "POST",
         "path": "/api/v1/restock/receive",
         "path_enforcement": "handler",
-        "warehouse_scope": "warehouse must be in token scope; bound actor holds stock.restock"
+        "warehouse_scope": "warehouse must be in token scope; bound actor holds stock.purchase_receive; source line registered"
       },
       "bot_approved": false,
       "compatibility": "preserved-input-description-and-TextContent-JSON",
-      "description": "Gene purchase arrival posting. Reuses the restock document-write transaction. Requires a bound non-admin operator with stock.restock on the target warehouse, paired doc_no/line_no, batch_code, and quantity/factor. Identical replay returns replayed=true; conflicting payload fields reject without rewriting stock.",
+      "description": "Gene purchase arrival posting. Reuses the restock document-write transaction. Requires a bound non-admin operator with stock.purchase_receive on the target warehouse, a registered inbound_source_lines row matching warehouse/item, paired doc_no/line_no, batch_code, and quantity/factor. Identical replay returns replayed=true; conflicting payload or source mismatch rejects without rewriting stock.",
       "domain": "inbound",
       "external_subset": false,
       "handler": "mcp_server.protocol.tools.inbound:purchase_receive_impl",
