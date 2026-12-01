@@ -1,0 +1,55 @@
+{
+  "C1": {
+    "limited_editor_save_history_submit_preview": true,
+    "staff_read": 200,
+    "cost_export_publish_denied_to_editor": 403,
+    "preview_out_of_grant": 403,
+    "cross_rd_version": 404,
+    "self_approve_with_both_grants": 409,
+    "independent_approve": 302,
+    "durable_approval_audit": true,
+    "stale_edit_and_approve": 409,
+    "second_approve": 409,
+    "missing_csrf": 400
+  },
+  "C2": {
+    "batch_purchase": 40,
+    "batch_supply": 56,
+    "yield_kg": 0.8,
+    "purchase_per_kg": 50,
+    "supply_per_kg": 70,
+    "live_purchase_after_change": 80,
+    "missing_purchase": null,
+    "true_zero_supply": 0,
+    "missing_conversion": true,
+    "zero_yield_unit_cost": null,
+    "cards_bom_overview_api_frozen_alignment": true,
+    "serving_base_reference_frozen_purchase": 12,
+    "new_store_purchase": "pending",
+    "new_store_supply": "configured_zero",
+    "preexisting_legacy_store_zeroes": "unknown"
+  },
+  "C3": {
+    "preview": [
+      "A",
+      "B"
+    ],
+    "after_publish": [
+      2,
+      1,
+      1
+    ],
+    "after_retry": [
+      2,
+      2,
+      1
+    ],
+    "after_revoke": [
+      1,
+      1,
+      1
+    ],
+    "store_drift": "changed_locally",
+    "business_adoption": "unverified"
+  }
+}

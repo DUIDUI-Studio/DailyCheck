@@ -1,0 +1,40 @@
+{
+  "base": "http://127.0.0.1:18082",
+  "recipe_id": 1,
+  "actors": {
+    "editor": {
+      "versions_url": "http://127.0.0.1:18082/recipe-cost/ic_recipe/1/versions",
+      "has_store_form": true,
+      "no_cost_numbers": true,
+      "store_versions_path": "http://127.0.0.1:18082/recipe-cost/ic_recipe/1/store-versions?warehouse_codes=mock_a&warehouse_codes=mock_b&warehouse_codes=mock_c",
+      "store_versions_abc": [
+        2,
+        2,
+        1
+      ],
+      "business_adoption_note": true
+    },
+    "cost": {
+      "frozen_page_url": "http://127.0.0.1:18082/recipe-cost/api/cost/ic_recipe/1?version_id=2&view=page",
+      "has_purchase_label": true,
+      "has_supply_label": true,
+      "has_freeze_time": true,
+      "sees_50": false,
+      "sees_70": false,
+      "v2_page": {
+        "sees_60": true,
+        "sees_84": true
+      }
+    },
+    "approver": {
+      "edit_status": 403,
+      "after_approve_url": "http://127.0.0.1:18082/recipe-cost/ic_recipe/1/versions",
+      "after_text_has_status": true
+    }
+  },
+  "notes": [
+    "Store A/B/C=2/2/1 proves config writeback only; business_adoption remains P1.",
+    "Frozen cost HTML labels are minimal readability; further UX polish deferred."
+  ],
+  "ok": true
+}

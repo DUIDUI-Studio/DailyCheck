@@ -1,0 +1,17 @@
+........................................................................ [ 10%]
+........................................................................ [ 21%]
+........................................................................ [ 32%]
+........................sssssssssssss................................... [ 42%]
+........................................................................ [ 53%]
+........................................................................ [ 64%]
+........................................................................ [ 75%]
+........................................................................ [ 85%]
+........................................................................ [ 96%]
+.......................                                                  [100%]
+=============================== warnings summary ===============================
+tests/test_mcp_registry.py::test_documented_health_auth_and_db_status_use_actual_app
+  /Users/ericmr/orca/workspaces/DailyCheck-GitHub/rd-p0-pr81-align-e9d06dcf/tests/test_mcp_registry.py:542: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.
+    from starlette.testclient import TestClient
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+658 passed, 13 skipped, 1 warning in 59.42s
