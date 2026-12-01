@@ -9,6 +9,8 @@
 import sqlite3
 from datetime import datetime
 
+from tests.rd_recipe_helpers import approve_recipe
+
 
 def _ts():
     return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -172,7 +174,9 @@ def test_d2_publish_recipe_with_ic_line_recreates_base_in_target(tmp_path, monke
     rid = rd.execute("SELECT id FROM recipes WHERE name='小杯'").fetchone()[0]
     rd.close()
 
+    version_id = approve_recipe(client, "recipe", rid)
     r = client.post(f"/recipe-cost/recipes/{rid}/publish", data={
+        "version_id": version_id,
         "warehouse_codes": ["wh_001"],
         "summary": "d2 test",
     }, follow_redirects=False)
@@ -223,8 +227,9 @@ def test_d2_publish_reuses_existing_base_by_name(tmp_path, monkeypatch):
     rd = sqlite3.connect(rd_db)
     rid = rd.execute("SELECT id FROM recipes WHERE name='小杯'").fetchone()[0]
     rd.close()
+    version_id = approve_recipe(client, "recipe", rid)
     r = client.post(f"/recipe-cost/recipes/{rid}/publish",
-                    data={"warehouse_codes": ["wh_001"]}, follow_redirects=False)
+                    data={"version_id": version_id, "warehouse_codes": ["wh_001"]}, follow_redirects=False)
     assert r.status_code == 302
 
     wh = sqlite3.connect(wh_db)

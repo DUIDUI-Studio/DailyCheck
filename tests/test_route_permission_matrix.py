@@ -247,7 +247,7 @@ def test_admin_perms_gate_staff(rbac_env):
 
 
 # ---------------------------------------------------------------------------
-# Test B2 — 绑定校验接纳 5 个内置角色包（缺口 A：含旁支 viewer / finance）
+# Test B2 — 绑定校验接纳 7 个内置角色包（缺口 A：含旁支 viewer / finance）
 #   校验层 VALID_ROLES 必须来自 manifest（BUILTIN_ROLE_CODES），而非
 #   仅阶梯三包的 ROLE_RANK —— 否则 viewer/finance 无法被管理员绑定。
 # ---------------------------------------------------------------------------
@@ -277,9 +277,18 @@ def _binding_role_of(wh_path, uid, wh_id):
     return row["role"] if row else None
 
 
-@pytest.mark.parametrize("role,uid", [("viewer", 6), ("finance", 7), ("order_ops", 8)])
+@pytest.mark.parametrize(
+    "role,uid",
+    [
+        ("viewer", 6),
+        ("finance", 7),
+        ("order_ops", 8),
+        ("rd_research", 9),
+        ("rd_approver", 10),
+    ],
+)
 def test_bind_accepts_side_branch_roles(rbac_env, monkeypatch, role, uid):
-    """平台管理员必须能把用户绑定到 viewer / finance / order_ops（旁支角色）。"""
+    """平台管理员必须能把用户绑定到全部旁支角色（含 order_ops 与 RD）。"""
     app, client, wh_path = rbac_env
     import blueprints.audit_pure as audit_pure
     monkeypatch.setattr(
@@ -429,7 +438,9 @@ def test_builtin_package_sizes():
     actual = {code: len(ROLE_PACKAGES[code]) for code in BUILTIN_ROLE_CODES}
     assert actual == BUILTIN_PACKAGE_SIZES
     assert BUILTIN_PACKAGE_SIZES == {
-        "staff": 10, "manager": 18, "admin": 19, "viewer": 3, "finance": 4, "order_ops": 4}
+        "staff": 10, "manager": 18, "admin": 19, "viewer": 3, "finance": 4, "order_ops": 4,
+        "rd_research": 1, "rd_approver": 1,
+    }
 
 
 def test_no_empty_builtin_package():

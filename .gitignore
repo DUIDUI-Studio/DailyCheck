@@ -19,6 +19,7 @@ uploads/
 # git, but the actual db files stay local.
 db/master.db
 db/warehouses/*.db
+db/warehouses/*.migration.lock
 master.db
 wh_*.db
 
@@ -52,6 +53,9 @@ node_modules/
 # Forecast scheduler debug output (run-time counter of fcntl lock failures,
 # regenerated on every forecast tick — never source).
 forecast_lock_failures.txt
+
+# Local-only secrets for synthetic Carl/dev acceptance (never commit)
+.private/
 
 # pytest 临时 basetemp（本地沙箱下 /private/var 不可写时的替代目录，
 # 用 `pytest --basetemp=.pytest_tmp` 生成；绝不入库）

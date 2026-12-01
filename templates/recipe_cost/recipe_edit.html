@@ -7,6 +7,7 @@
 
 <form method="post" class="form-block">
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  {% if recipe %}<input type="hidden" name="edit_token" value="{{ edit_token }}">{% endif %}
   <div class="grid cols-3">
     <label>配方名称 <input name="name" required value="{{ recipe['name'] if recipe else '' }}" /></label>
     <label>输出单位
@@ -25,11 +26,13 @@
 </form>
 
 <hr/>
+<p class="muted">历史试算口径 · 实时输入，缺价按 0 试算。日常成本见成本总览。</p>
 <h3>原料配方</h3>
 <p class="muted">可引用 品项（item）或 冰激凌配方（ic_recipe），用量单位统一为<strong>克</strong>（如：小杯 120g = 冰激凌基料 100g + 果酱 20g）。启用「临时售价」可针对每行覆盖原料销售单价来评估影响。删除原料点行尾的「删除」（立即生效），改用量后点「保存配方」。</p>
 
 <form method="post" id="bom-form">
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  {% if recipe %}<input type="hidden" name="edit_token" value="{{ edit_token }}">{% endif %}
   <input type="hidden" name="name" value="{{ recipe['name'] if recipe else '' }}" />
   <input type="hidden" name="note" value="{{ recipe['note'] or '' if recipe else '' }}" />
   <input type="hidden" name="output_unit" value="{{ recipe['output_unit'] if recipe else '件' }}" />

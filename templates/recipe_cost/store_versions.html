@@ -1,0 +1,28 @@
+{% extends "recipe_cost/base_recipe.html" %}
+{% block title %}门店应用版本 · {{ recipe.name }}{% endblock %}
+{% block recipe_content %}
+<div class="list-head">
+  <h2>门店应用版本 · {{ recipe.name }}</h2>
+  <a class="btn" href="{{ url_for('recipe_cost.recipe_versions_history', recipe_type=recipe_type, recipe_id=recipe.id) }}">← 返回版本历史</a>
+</div>
+
+<p class="muted">下列版本来自各模拟门店库中的写入回读，证明配置已生效。
+业务采用、SOP 与培训签收仍属 P1，本页不能代替签收。</p>
+
+<table>
+  <tr><th>门店</th><th>代码</th><th>应用版本</th><th>写入状态</th></tr>
+  {% for row in stores %}
+  <tr>
+    <td>{{ row.name or row.warehouse_code }}</td>
+    <td>{{ row.warehouse_code }}</td>
+    <td>{% if row.version %}V{{ row.version }}{% else %}—{% endif %}</td>
+    <td>{{ row.status or '—' }}</td>
+  </tr>
+  {% endfor %}
+</table>
+
+<p><strong>读回序列（A/B/C 顺序）</strong>：
+  {% for row in stores %}{{ row.version if row.version is not none else '—' }}{% if not loop.last %} / {% endif %}{% endfor %}
+</p>
+<p class="muted">business_adoption = {{ business_adoption }}</p>
+{% endblock %}
