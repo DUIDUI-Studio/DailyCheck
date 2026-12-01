@@ -750,3 +750,153 @@ def test_price_requires_all_bound_stores_in_explicit_scope(life_env):
         )
         hit = next(i for i in items if int(i["canonical_id"]) == cid)
         assert float(hit["unit_price"]) == 30
+
+
+def test_aux_unit_change_clears_gram_per_unit(life_env):
+    """§1.8.2：辅单位从克改为袋时强制 gram_per_unit=0。"""
+    set_current_auth(_ctx([DC, STORE]))
+    created = item_lifecycle_create_impl({
+        "actor_id": 6,
+        "name": "克重辅单位",
+        "unit": "袋",
+        "category_code": "PACKAGING",
+        "aux_unit": "克",
+        "aux_rate": 100,
+        "gram_per_unit": 100,
+    })
+    cid = int(created["canonical"]["id"])
+    assert float(created["canonical"]["gram_per_unit"] or 0) == 100
+    updated = item_lifecycle_update_impl({
+        "actor_id": 6,
+        "canonical_id": cid,
+        "aux_unit": "袋",
+        "aux_rate": 12,
+    })
+    assert updated["canonical"]["aux_unit"] == "袋"
+    assert float(updated["canonical"]["gram_per_unit"] or 0) == 0
+
+
+def test_restore_binding_preserves_null_updated_at(tmp_path):
+    """补偿必须原样写回 NULL updated_at（兼容旧库可空列），不得填当前时间。"""
+    from mcp_server.service import item_lifecycle as life_svc
+
+    db_path = tmp_path / "restore_null.db"
+    init_warehouse_db(db_path)
+    conn = sqlite3.connect(str(db_path))
+    # 模拟旧库允许 updated_at NULL：重建同结构但去掉 NOT NULL。
+    cols = conn.execute("PRAGMA table_info(items)").fetchall()
+    col_defs = []
+    for cid, name, ctype, notnull, dflt, pk in cols:
+        piece = f"{name} {ctype or 'TEXT'}"
+        if pk:
+            piece += " PRIMARY KEY"
+        elif name != "updated_at" and notnull:
+            piece += " NOT NULL"
+        if dflt is not None:
+            piece += f" DEFAULT {dflt}"
+        col_defs.append(piece)
+    conn.execute("ALTER TABLE items RENAME TO items_old")
+    conn.execute(f"CREATE TABLE items ({', '.join(col_defs)})")
+    old_cols = [c[1] for c in cols]
+    conn.execute(
+        f"INSERT INTO items ({', '.join(old_cols)}) "
+        f"SELECT {', '.join(old_cols)} FROM items_old"
+    )
+    conn.execute("DROP TABLE items_old")
+    cat_id = conn.execute(
+        "SELECT id FROM categories WHERE name='包材'"
+    ).fetchone()[0]
+    conn.execute(
+        """INSERT INTO items
+           (sku, name, category_id, quantity, safety_stock, unit,
+            selling_price, unit_cost, updated_at)
+           VALUES ('R1', '补偿', ?, 0, 0, '件', 99, 88, ?)""",
+        (cat_id, "2026-12-01 12:00:00"),
+    )
+    item_id = conn.execute("SELECT id FROM items WHERE sku='R1'").fetchone()[0]
+    conn.commit()
+    conn.close()
+
+    life_svc._restore_binding(
+        str(db_path),
+        item_id,
+        {
+            "category_id": cat_id,
+            "unit_cost": 5,
+            "selling_price": 9,
+            "updated_at": None,
+        },
+    )
+    check = sqlite3.connect(str(db_path))
+    row = check.execute(
+        "SELECT unit_cost, selling_price, updated_at FROM items WHERE id=?",
+        (item_id,),
+    ).fetchone()
+    check.close()
+    assert float(row[0]) == 5
+    assert float(row[1]) == 9
+    assert row[2] is None
+
+
+def test_price_freeze_holds_until_master_commit(life_env, monkeypatch):
+    """门店冻结锁须保持到主库 commit 之后，阻断窗口内并发 publish。"""
+    import mcp_server.service.item_lifecycle as life_svc
+
+    set_current_auth(_ctx([DC, STORE, STORE2]))
+    cid = int(item_lifecycle_create_impl({
+        "actor_id": 6, "name": "冻结窗口", "unit": "箱", "category_code": "PACKAGING",
+    })["canonical"]["id"])
+    item_lifecycle_set_source_impl({
+        "actor_id": 6, "canonical_id": cid, "source_warehouse_code": DC,
+    })
+    item_lifecycle_update_impl({
+        "actor_id": 6, "canonical_id": cid,
+        "unit_cost": 10, "selling_price": 20, "warehouse_codes": [DC],
+    })
+    item_lifecycle_publish_impl({
+        "actor_id": 6, "canonical_id": cid, "store_warehouse_codes": [STORE],
+    })
+
+    observed = {"locked": False}
+
+    class _ConnProxy:
+        def __init__(self, real):
+            object.__setattr__(self, "_real", real)
+
+        def commit(self):
+            # 主库提交瞬间，未绑定的 STORE2 仍应被租户级冻结锁挡住。
+            probe = sqlite3.connect(
+                str(life_env["paths"][STORE2]), timeout=0.05,
+            )
+            try:
+                probe.execute("BEGIN IMMEDIATE")
+                probe.rollback()
+                observed["locked"] = False
+            except sqlite3.OperationalError:
+                observed["locked"] = True
+            finally:
+                probe.close()
+            return self._real.commit()
+
+        def __getattr__(self, name):
+            return getattr(self._real, name)
+
+    def _wrapping_master_connection():
+        from contextlib import contextmanager
+        from mcp_server.data.unit_of_work import master_connection as real_mc
+
+        @contextmanager
+        def _cm():
+            with real_mc() as conn:
+                yield _ConnProxy(conn)
+
+        return _cm()
+
+    monkeypatch.setattr(life_svc, "master_connection", _wrapping_master_connection)
+    updated = item_lifecycle_update_impl({
+        "actor_id": 6, "canonical_id": cid,
+        "unit_cost": 11, "selling_price": 30,
+        "warehouse_codes": [DC, STORE],
+    })
+    assert float(updated["canonical"]["selling_price"]) == 30
+    assert observed["locked"] is True

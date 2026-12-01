@@ -493,6 +493,11 @@ def _update_master_fields(master_conn, canonical_id: int, fields: dict[str, Any]
     for pf in _PRICE_FIELDS:
         if pf in payload:
             payload[pf] = _normalize_price(pf, payload[pf])
+    # §1.8.2：aux_unit!='克' 时强制 gram_per_unit=0（与 update_canonical_item 一致）。
+    if payload.get("aux_unit") is not None and payload.get("aux_unit") != "克":
+        payload["gram_per_unit"] = 0.0
+    elif "aux_rate" in payload and payload.get("aux_unit") != "克":
+        payload["gram_per_unit"] = 0.0
     payload["updated_at"] = _now()
     set_clause = ", ".join(f"{k}=?" for k in payload)
     cur = master_conn.execute(
@@ -505,7 +510,7 @@ def _update_master_fields(master_conn, canonical_id: int, fields: dict[str, Any]
 
 
 def _restore_binding(db_path: str, item_id: int, before: dict[str, Any]) -> None:
-    """Restore binding via a fresh connection, including original updated_at."""
+    """Restore binding via a fresh connection, including original updated_at (may be NULL)."""
     last_exc: Exception | None = None
     for _ in range(8):
         conn = _open_warehouse(db_path)
@@ -519,11 +524,7 @@ def _restore_binding(db_path: str, item_id: int, before: dict[str, Any]) -> None
                     before["category_id"],
                     before["unit_cost"],
                     before["selling_price"],
-                    (
-                        before["updated_at"]
-                        if before.get("updated_at") is not None
-                        else _now()
-                    ),
+                    before.get("updated_at"),
                     item_id,
                 ),
             )
@@ -811,11 +812,20 @@ def update_item(
                     },
                     commit=False,
                 )
-                # 全部仓已持有写锁后再依次 commit；任一失败则回滚未提交仓并补偿。
-                for code, wh_conn in wh_db_map.items():
-                    wh_conn.commit()
+                # 先提交有实际写入的仓，门店冻结锁仍持有到主库 commit 之后，
+                # 避免「仓 commit → 主库 commit」窗口内并发 publish 建出范围外绑定。
+                write_codes = {p["warehouse_code"] for p in planned}
+                for code in write_codes:
+                    wh_db_map[code].commit()
                     committed_codes.append(code)
                 conn.commit()
+                for scode, sconn in freeze_store_conns.items():
+                    if scode in write_codes:
+                        continue
+                    try:
+                        sconn.rollback()
+                    except Exception:  # noqa: BLE001
+                        pass
             except Exception as exc:
                 for c in wh_db_map.values():
                     try:
