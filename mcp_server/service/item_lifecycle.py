@@ -519,7 +519,11 @@ def _restore_binding(db_path: str, item_id: int, before: dict[str, Any]) -> None
                     before["category_id"],
                     before["unit_cost"],
                     before["selling_price"],
-                    before.get("updated_at") or _now(),
+                    (
+                        before["updated_at"]
+                        if before.get("updated_at") is not None
+                        else _now()
+                    ),
                     item_id,
                 ),
             )
@@ -602,7 +606,7 @@ def update_item(
 
             freeze_store_conns: dict[str, sqlite3.Connection] = {}
             if want_price:
-                # 对凭据内全部门店仓加写锁，阻塞并发 publish 建绑，再核影响面。
+                # 冻结本租户全部门店仓，阻止并发 publish 在检查后建出范围外绑定。
                 scoped_stores = conn.execute(
                     """SELECT code, db_path FROM warehouses
                        WHERE warehouse_type='storefront' AND tenant_id=?
@@ -611,8 +615,6 @@ def update_item(
                 ).fetchall()
                 for srow in scoped_stores:
                     scode = str(srow["code"])
-                    if not check_warehouse(ctx, scode):
-                        continue
                     sconn = _open_warehouse(srow["db_path"])
                     try:
                         sconn.execute("BEGIN IMMEDIATE")
@@ -656,18 +658,25 @@ def update_item(
                                 f"warehouse_busy:{code}:{e}"
                             ) from None
                         wh_db_map[code] = wh_conn
-                    binding = _load_binding_row(wh_conn, cid)
+                    binding = _load_binding_row(
+                        wh_conn, cid, include_alias=True,
+                    )
                     if binding is None:
                         for c in wh_db_map.values():
                             c.rollback()
                         raise ValidationError(
                             f"binding_not_found:{code}"
                         )
-                    # updated_at may be absent on very old rows.
-                    try:
-                        prior_updated = binding["updated_at"]
-                    except (KeyError, IndexError):
-                        prior_updated = None
+                    is_alias = int(binding["is_alias"] or 0) == 1
+                    is_store = wh_row["warehouse_type"] == "storefront"
+                    # 门店在改价场景只需确认影响面；仅别名绑定也可。
+                    if is_store and want_price and not want_category_sync:
+                        continue
+                    if want_category_sync and is_alias:
+                        for c in wh_db_map.values():
+                            c.rollback()
+                        raise ValidationError(f"primary_binding_required:{code}")
+                    prior_updated = binding["updated_at"]
                     plan: dict[str, Any] = {
                         "warehouse_code": code,
                         "db_path": wh["db_path"],
@@ -695,14 +704,14 @@ def update_item(
                             category_code=str(cat_code),
                             category_name=code_to_name.get(str(cat_code)),
                         )
-                    # 订货价取履约仓正售价：价格只写非门店绑定；warehouse_codes 中的
-                    # 门店仅用于影响面确认，避免无意义的多门店价格提交半写入。
-                    if wh_row["warehouse_type"] != "storefront":
+                    # 订货价取履约仓正售价：价格只写非门店绑定。
+                    if not is_store:
                         if "unit_cost" in clean:
                             plan["unit_cost"] = clean["unit_cost"]
                         if "selling_price" in clean:
                             plan["selling_price"] = clean["selling_price"]
-                    planned.append(plan)
+                    if "category_id" in plan or "unit_cost" in plan or "selling_price" in plan:
+                        planned.append(plan)
 
             # 写入前再核一次价格影响面，压缩检查与写入之间的发布竞态窗口。
             if want_price:
