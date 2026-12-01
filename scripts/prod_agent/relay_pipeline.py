@@ -791,7 +791,7 @@ def live_route(server, role):
     else:
         require(role == "standby" or active == color, "wrong live route")
     expected = server.expected
-    sha = expected["head"] if candidate else expected["base"]
+    sha = expected["head"] if candidate else server.runtime_base
     if candidate:
         repo, release = policy.location("repo"), policy.location("release_root") / sha
     else:

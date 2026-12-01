@@ -167,6 +167,10 @@ Prod 专用（dev 不涉及）。`scripts/blue_green/` 6 脚本：`up.sh`（起�
 
 `up.sh` 在 DB/服务操作前，于 `DC_NATIVE_REPO`（未设置则 `APP_DIR`）将 HEAD 与输入解析为唯一完整 commit identity 后比较；无法解析、非 commit 或身份不符均拒绝，不依赖 `core.abbrev`。
 
+**纯文档与在服基线**：纯 Markdown 变更经过适用的 GitHub 保护合入，无需启动蓝绿部署。
+应用发布仍以 GitHub 主分支为候选的 Git 基线，以受保护的已部署记录及在服进程为运行和回退基线。
+两者只允许存在可验证的纯文档历史，及已按确切提交和全部路径登记的 CI 控制改动。发布器仍核实实际进程和回退目录中的在服版本。
+
 **多仓履约发布节奏（T1→T2→T3，2026-10-29，spec §6/D14）**：
 - **T1 兼容发布**：新代码（含 MCP / bot / 订单板 / 报表）全量上线，`config.MULTI_WAREHOUSE_FULFILLMENT`
   **保持关闭** → 目录/提交/发货与存量逐字节恒等（单仓路径）；master v4/v5/v6 与每仓 schema v6 迁移在
@@ -1343,6 +1347,8 @@ target，并按状态 fail-closed 精确字段集：`ready`/`not_applicable` 仅
 
 VPS 与既有生产流程共用 `.attempt.lock` 和 `.state.lock`。持久 guard 在接收时落盘。
 即使 SSH 已退出或 staging 进程丢失，未完成的 attempt 仍挡住旧 release 路径。
+合并前连接中断且已确认回切时，保留原尝试和已关联回执。只有受保护配置引用批准记录、
+原尝试完成全部阶段和观察、未生成合并意图且候选、基线和 CI 完全一致，才允许接收下一代重试。
 候选对象先经固定匿名 HTTPS 通道核验，或在已批准代理不可达时从同一 attempt
 的 bundle 核验。未配置匿名代理时显式使用 bundle。发送端显式打包 H 相对 B 的对象，
 包内 delta 不依赖 B 的对象，接收端仍校验解包对象集与候选图完全一致。验证后才进入受保护的
