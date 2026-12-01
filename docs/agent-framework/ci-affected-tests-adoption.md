@@ -8,7 +8,7 @@
 | 钉 | 含义 | 合并前 main（`26ae90f…`）值 |
 | --- | --- | --- |
 | Workflow blob | `H:.github/workflows/ci.yml` 的 Git blob | 以采用前 main 树为准 |
-| Producer manifest blob | `CI_PRODUCER_MANIFEST_BLOB` / `ProducerPolicy.producer_manifest_blob_sha` | `391ade328b7ed3ac5805b7ad90ac7dacd276af5e` |
+| Producer manifest blob | `CI_PRODUCER_MANIFEST_BLOB` / `ProducerPolicy.producer_manifest_blob_sha` | 合并前 main 以当时 workflow 字面为准；W2-261201-E14F5439 治理候选拟将字面钉到 `eb7c84a46ae8c0614c893d4251318541979cefe7`（含 process/deploy/mjs 映射），**未批准前生产仍用旧钉** |
 
 采用后，两项均取自新 main 提交树；以该提交的
 `git rev-parse <H>:.github/workflows/ci.yml` 与 workflow 内字面
