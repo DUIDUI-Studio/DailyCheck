@@ -3925,13 +3925,21 @@ flowchart LR
 研发中心 P0 用独立临时 SQLite 执行 `python -m scripts.rd_center_carl_replay`，
 由 Flask 测试客户端回放双价与冻结、两级读权限、陈旧写入、三门店部分失败、重试与撤回。
 并发批准和发布中断恢复由 `tests/test_rd_center_remediation_pure.py` 覆盖。
-研发中心 P1 由 `tests/test_rd_p1_pure.py` / `tests/test_rd_p1_route.py` 覆盖逐店采用、
+研发中心 P1 由 `tests/test_rd_p1_pure.py` / `tests/test_rd_p1_route_probe.py` 覆盖逐店采用、
 错版/缺签待确认、试制 50 元/kg、抽检改版后历史回查、按店隔离/越范围、V3 生效与
-Gene 交接字段与无头浏览器证据脚本；独立合成 DB 不触碰共享挂载。
+Gene 交接字段；`test_rd_p1_route_probe.py` 子进程调用 `scripts/rd_p1_route_probe.py`
+（复用既有 HTTP 回读断言）。独立合成 DB 不触碰共享挂载。
 选测映射契约（W2-261201-E14F5439）：`tests/test_core_blank_unit_cost.py`、
 `tests/test_dailycheck_app_service.py`、`tests/test_rd_center_{add_pending,carl_replay,dev_seed,carl_browser_verify}.py`
 分别覆盖汇总空白成本、`dailycheck-app.service` venv ExecStart，以及合成验收脚本入口；
 `.gitignore` 由受信任选择器 `process:` 规则零选中，不依赖删文件过门。
+P1 脚本 stem 映射（W2-261202-8D9A769F，不改全局选测器）：
+`tests/test_arch_touched_sections.py`、`tests/test_rd_p1_carl_browser_verify.py`、
+`tests/test_rd_p1_route_probe.py`、`tests/test_rd_p1_synth_seed.py`、
+`tests/test_rd_p1_synth_serve.py` 分别覆盖 `scripts/arch_touched_sections.py`、
+`rd_p1_carl_browser_verify.mjs`、`rd_p1_route_probe.py`、`rd_p1_synth_seed.py`、
+`rd_p1_synth_serve.sh`；正式 CI 46808312401 首败保留为未修复案例证据
+（`select-affected / invalid_data`，五路径 unmapped）。
 `tests/mcp_server/test_data/test_warehouse.py` 中
 `test_inventory_turnover_blank_unit_cost_yields_null_cogs` 与
 `test_list_and_get_item_preserve_blank_unit_cost` 覆盖待采购价空串 `unit_cost`：
