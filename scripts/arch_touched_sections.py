@@ -23,9 +23,7 @@ import argparse
 import re
 import subprocess
 import sys
-from collections import defaultdict
 from pathlib import Path
-
 
 # ---------------------------------------------------------------------------
 # Subsystem → doc sections mapping.
@@ -70,6 +68,8 @@ SUBSYSTEM_TO_SECTIONS: list[tuple[str, list[str]]] = [
      ["5. 应用层模块图", "6. 蓝图依赖关系"]),
     (r"^blueprints/publish_recipe.*\.py$",
      ["5. 应用层模块图", "6. 蓝图依赖关系"]),
+    (r"^blueprints/rd_p1.*\.py$",
+     ["5. 应用层模块图", "6. 蓝图依赖关系", "4. 数据架构"]),
     (r"^blueprints/(stocktake|restock|outbound|production|adjustment|consumption|reports)\.py$",
      ["5. 应用层模块图", "6. 蓝图依赖关系"]),
     (r"^blueprints/(users|import_items|agent_tokens)\.py$",
@@ -96,8 +96,12 @@ SUBSYSTEM_TO_SECTIONS: list[tuple[str, list[str]]] = [
      ["3. 部署拓扑", "12. 测试架构", "15. 文档索引"]),
     (r"^deploy/",
      ["3. 部署拓扑"]),
+    (r"^scripts/rd_p1_",
+     ["5. 应用层模块图", "12. 测试架构", "15. 文档索引"]),
     (r"^scripts/",
      ["3. 部署拓扑", "12. 测试架构", "15. 文档索引"]),
+    (r"^tests/test_rd_p1_",
+     ["12. 测试架构", "5. 应用层模块图"]),
 
     # The doc itself
     (r"^docs/ARCHITECTURE\.md$",

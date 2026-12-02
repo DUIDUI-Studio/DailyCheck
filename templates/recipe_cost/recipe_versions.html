@@ -60,6 +60,21 @@
         <button type="submit" class="btn">预览发布</button>
       </form>
       {% endif %}
+      {% if v.status in ('approved', 'published', 'superseded') %}
+      <div>
+        <a href="{{ url_for('recipe_cost.recipe_sop_bind', recipe_type=recipe_type, recipe_id=recipe.id, version_id=v.id) }}">SOP/食安</a>
+        ·
+        <a href="{{ url_for('recipe_cost.recipe_store_adoptions', recipe_type=recipe_type, recipe_id=recipe.id, version_id=v.id) }}">门店采用</a>
+        ·
+        <a href="{{ url_for('recipe_cost.recipe_trial_batches', recipe_type=recipe_type, recipe_id=recipe.id, version_id=v.id) }}">试制</a>
+        ·
+        <a href="{{ url_for('recipe_cost.recipe_inspections', recipe_type=recipe_type, recipe_id=recipe.id, version_id=v.id) }}">抽检改版</a>
+        ·
+        <a href="{{ url_for('recipe_cost.recipe_history_packet', recipe_type=recipe_type, recipe_id=recipe.id, version_id=v.id) }}">历史包</a>
+        ·
+        <a href="{{ url_for('recipe_cost.recipe_gene_handoff', recipe_type=recipe_type, recipe_id=recipe.id, version_id=v.id) }}">Gene 交接</a>
+      </div>
+      {% endif %}
     </td>
     {% endif %}
   </tr>
@@ -68,13 +83,13 @@
 {% endif %}
 
 {% if can_edit and available_warehouses %}
-<h3>门店应用版本</h3>
-<p class="muted">从获授模拟门店库回读写入版本。仅证明配置生效；业务采用 / SOP / 培训签收仍待 P1。</p>
+<h3>门店应用版本（P0 写入回读）</h3>
+<p class="muted">从获授模拟门店库回读写入版本。业务采用请走「门店采用」链接。</p>
 <form method="get" action="{{ url_for('recipe_cost.recipe_store_versions', recipe_type=recipe_type, recipe_id=recipe.id) }}">
   {% for w in available_warehouses %}
   <label><input type="checkbox" name="warehouse_codes" value="{{ w.code }}" checked> {{ w.name }}</label>
   {% endfor %}
-  <button class="btn" type="submit">回读门店版本</button>
+  <button class="btn" type="submit">回读门店写入版本</button>
 </form>
 {% endif %}
 

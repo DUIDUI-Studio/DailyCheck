@@ -1,0 +1,101 @@
+{
+  "base": "http://127.0.0.1:5122",
+  "paths": {
+    "adoptions_v2": "/recipe-cost/ic_recipe/1/versions/2/adoptions",
+    "adoptions_v3": "/recipe-cost/ic_recipe/1/versions/4/adoptions",
+    "gap_adoptions": "/recipe-cost/ic_recipe/2/versions/3/adoptions",
+    "trials_v2": "/recipe-cost/ic_recipe/1/versions/2/trials",
+    "history_v2": "/recipe-cost/ic_recipe/1/versions/2/history-packet",
+    "inspections_v2": "/recipe-cost/ic_recipe/1/versions/2/inspections",
+    "gene_handoff_v3": "/recipe-cost/ic_recipe/1/versions/4/gene-handoff",
+    "gene_handoff_v2": "/recipe-cost/ic_recipe/1/versions/2/gene-handoff",
+    "walk_trials": "/recipe-cost/ic_recipe/3/versions/5/trials",
+    "walk_sop": "/recipe-cost/ic_recipe/3/versions/5/sop",
+    "walk_adoptions": "/recipe-cost/ic_recipe/3/versions/5/adoptions",
+    "walk_inspections": "/recipe-cost/ic_recipe/3/versions/5/inspections",
+    "walk_edit": "/recipe-cost/ic-recipes/3/edit",
+    "walk_history": "/recipe-cost/ic_recipe/3/versions"
+  },
+  "checks": {
+    "editor_adoptions": {
+      "adopted": true,
+      "pending_ack": true,
+      "not_in_scope": true,
+      "aggregate_not_fully": true
+    },
+    "gap_pending_confirm": {
+      "pending_confirm": true,
+      "has_reason": true
+    },
+    "trial_50": {
+      "has_50": true
+    },
+    "history_v2": {
+      "sop": true,
+      "superseded": true,
+      "trials": true
+    },
+    "editor_inspections": {
+      "sees_a_finding": true,
+      "shows_business_v3": true,
+      "avoids_raw_id_as_version_label": true
+    },
+    "gene_handoff_v3": {
+      "has_primary_item_id": true,
+      "has_business_v3": true,
+      "has_effective": true,
+      "no_cost_or_bom": true,
+      "not_shelf_claim": true
+    },
+    "gene_handoff_v2": {
+      "has_retired": true,
+      "status_superseded": true
+    },
+    "store_a_inspections": {
+      "sees_own": true,
+      "shows_v3": true
+    },
+    "store_b_not_adopted": {
+      "pending_ack": true,
+      "labeled_fully_adopted_aggregate": false
+    },
+    "store_b_inspections_isolated": {
+      "no_a_finding": true,
+      "no_out_of_scope_false_positive": true
+    },
+    "store_c_out_of_scope": {
+      "status_forbidden": true,
+      "has_out_of_scope": true,
+      "no_a_finding": true
+    },
+    "walk_trial_submit": {
+      "has_batch": true,
+      "has_50": true,
+      "has_blind": true
+    },
+    "walk_sop_bind": {
+      "has_sop": true,
+      "unsigned": true
+    },
+    "walk_food_safety": {
+      "signed": true,
+      "status": "http://127.0.0.1:5122/recipe-cost/ic_recipe/3/versions/5/sop"
+    },
+    "walk_store_ack": {
+      "adopted": true
+    },
+    "walk_inspection_file": {
+      "sees_finding": true
+    },
+    "walk_wrong_chain": {
+      "rejected": true,
+      "status": 409,
+      "still_open": false
+    },
+    "walk_history_after_retire_gate": {
+      "v2_history_readable": true
+    }
+  },
+  "ok": true,
+  "notes": []
+}

@@ -23,6 +23,9 @@ db/warehouses/*.migration.lock
 master.db
 wh_*.db
 
+# Isolated RD P1 synth runtime (credentials + SQLite; never commit)
+synth_p1_db/
+
 # Superpowers brainstorming sessions (mockups, scratch)
 .superpowers/
 

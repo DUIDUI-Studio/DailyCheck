@@ -1,0 +1,52 @@
+{% extends "recipe_cost/base_recipe.html" %}
+{% block title %}SOP / 过敏原 / 食安 · V{{ version.version }}{% endblock %}
+{% block recipe_content %}
+<div class="list-head">
+  <h2>SOP / 过敏原 / 食安 · V{{ version.version }}</h2>
+  <a class="btn" href="{{ url_for('recipe_cost.recipe_versions_history', recipe_type=recipe_type, recipe_id=recipe_id) }}">← 版本历史</a>
+</div>
+
+<p class="muted">获批冻结配方需绑定<strong>同版</strong> SOP、过敏原，并由非编辑者完成独立食安签核后，门店才可能变成「已采用」。</p>
+
+{% if binding %}
+<table>
+  <tr><th>SOP</th><td>{{ binding.sop_code }} · V{{ binding.sop_version }}</td></tr>
+  <tr><th>过敏原</th><td>{{ binding.allergens | join('、') }}</td></tr>
+  <tr><th>摘要</th><td>{{ binding.content_summary or '—' }}</td></tr>
+  <tr><th>食安签核</th>
+    <td>{% if binding.food_safety_signed_by %}#{{ binding.food_safety_signed_by }} · {{ binding.food_safety_signed_at }}{% else %}未签核{% endif %}</td>
+  </tr>
+</table>
+{% endif %}
+
+{% if pending_reasons %}
+<p><strong>待确认理由</strong></p>
+<ul>{% for r in pending_reasons %}<li>{{ r }}</li>{% endfor %}</ul>
+{% endif %}
+
+{% if can_edit %}
+<form method="post">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <label>SOP 编号 <input name="sop_code" value="{{ binding.sop_code if binding else 'SOP-SYN' }}" required></label>
+  <label>SOP 版本（须与配方版本号一致） <input name="sop_version" type="number" min="1" value="{{ binding.sop_version if binding else version.version }}" required></label>
+  <label>过敏原（逗号分隔，可填「无」） <input name="allergens" value="{{ binding.allergens | join(',') if binding else '牛奶' }}" required></label>
+  <label>摘要 <input name="content_summary" value="{{ binding.content_summary if binding else '' }}"></label>
+  <button class="btn" type="submit">保存 SOP / 过敏原绑定</button>
+</form>
+{% elif not binding %}
+<p class="muted">当前账号无配方编辑权；请由研发编辑者先绑定 SOP。</p>
+{% endif %}
+
+{% if can_food_safety and binding and not binding.food_safety_signed_by %}
+<form method="post" action="{{ url_for('recipe_cost.recipe_food_safety_sign', recipe_type=recipe_type, recipe_id=recipe_id, version_id=version.id) }}">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <button class="btn" type="submit">独立食安签核</button>
+</form>
+{% endif %}
+
+<p>
+  <a href="{{ url_for('recipe_cost.recipe_store_adoptions', recipe_type=recipe_type, recipe_id=recipe_id, version_id=version.id) }}">门店采用 / 签收</a>
+  ·
+  <a href="{{ url_for('recipe_cost.recipe_trial_batches', recipe_type=recipe_type, recipe_id=recipe_id, version_id=version.id) }}">试制批次</a>
+</p>
+{% endblock %}

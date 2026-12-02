@@ -108,6 +108,10 @@ flowchart TB
 
 ### 3.1 Dev 环境
 
+研发中心 **P1 合成验收**另走工作树内独立入口 `scripts/rd_p1_synth_serve.sh`
+（默认 `127.0.0.1:5108` + `synth_p1_db/`），**不**切换或写入共享 wdg-systemd 挂载；
+交付说明见 [`docs/rd-center-p1-synth-20261201/00-carl-click-pack.md`](rd-center-p1-synth-20261201/00-carl-click-pack.md)。
+
 ```mermaid
 flowchart LR
     Host["macOS host<br/>(~/Documents/GitHub/DailyCheck)"]
@@ -2067,6 +2071,10 @@ erDiagram
     CANONICAL_ITEMS ||--o{ STORE_ORDER_CART_ITEMS : "by canonical_id"
     CANONICAL_ITEMS ||--o{ STORE_ORDER_ITEMS : "by canonical_id"
     RECIPE_VERSIONS ||--o{ RECIPE_PUBLISH_EVENTS : "rd → storefront"
+    RECIPE_VERSIONS ||--o| RECIPE_SOP_BINDINGS : "P1 SOP/allergen/food-safety"
+    RECIPE_VERSIONS ||--o{ STORE_RECIPE_ADOPTIONS : "P1 per-store ack"
+    RECIPE_VERSIONS ||--o{ RECIPE_TRIAL_BATCHES : "P1 trial ledger"
+    RECIPE_VERSIONS ||--o{ STORE_INSPECTION_FEEDBACK : "P1 inspection→revise"
     ITEM_PUBLISH_EVENTS ||--o{ ITEM_PUBLISH_EVENT_ITEMS : "rd → storefront"
     AGENT_TOKENS ||--o{ ACCESS_LOG : "MCP access"
     ROLES ||--o{ WAREHOUSE_USERS : "role code"
@@ -2416,6 +2424,30 @@ flowchart TB
 （采购 / 门店供货 / 冻结时点标注），默认仍返回 JSON。BOM CSV 与 API 均可指定冻结版本。
 平台管理员可从编辑页的历史价格试算入口访问旧试算口径。
 
+**研发中心 P1（合成验收，2026-12-01；C1/C2 补齐 2026-12-02）**：`rd_p1_pure` 在 master 上维护同版 SOP/过敏原绑定、
+独立食安签核、逐店采用配置与培训签收、试制批次、门店抽检改版。写入成功（P0
+`store-versions`）与业务采用分离：`adopted` / `pending_ack` / `pending_confirm` /
+`not_in_scope`；禁止把待签收判为已采用。错版 SOP 或缺食安签核产出明确待确认理由。
+试制可按采购批成本 / 实际可用出成 kg 复算冻结单位成本（合成正例 40/0.8→50 元/kg）。
+抽检仅已采用门店可触发。改版关联（`link_inspection_to_revision`）强制
+`origin_version_id` 与抽检行一致，且后继版与原版同一
+`(recipe_type, recipe_id, source_warehouse_code)` 且业务版号更大、已独立批准；
+**旧版停用**（`retire_version_after_successor_effective`）须等后继版在**该抽检门店**
+满足独立批准→已发布→`business_adoption=adopted` 后才 `superseded`，此前旧版历史包仍可读。
+串错配方链或后继未生效时拒绝停用。抽检表单占位符使用中性提示，避免与合成样例发现正文撞车导致门店隔离误判。
+抽检列表、历史包签收/抽检行按账号门店授权过滤；无作用范围返回明确「越范围」，
+不披露他店详情。界面展示业务版号（如 V3），避免把内部 `recipe_versions.id` 误读成版号。
+研发仓会话对抽检/改版/停用与采用配置/读回均校验当前来源研发仓；采用可配置目标限当前租户门店（非任意码），403 不限于门店角色。
+合成样例将获准目标店上的 V3 发布闭环（`published_at` + V2 `retired.at`）写入，并另留「合成待办样例P1」供提交式验收；
+`/gene-handoff` 只读主品项 ID / 业务版号 / 目标店 / 生效与停用时间，发布文案不暗示
+Gene 订货目录已上架。门店采用页店端入口「SOP / 食安 · 当前版本只读材料」指向
+同版本 `history-packet`（可读 SOP/食安/签收），不指向需 `recipe.rd.edit` 的
+SOP 写入表单；`/sop` 页对 `recipe.rd.edit` 或 `recipe.rd.approve` 开放（POST 绑定仍限编辑；
+独立批准人仅能点食安签核）。研发编辑入口仍经版本页或采用页「SOP / 食安 · 研发编辑」。门店签收、
+抽检与范围内历史包允许 storefront 会话；其余 `recipe_cost` 仍限研发仓。独立合成入口见
+`scripts/rd_p1_synth_serve.sh`（默认 `127.0.0.1:5108` + 工作树内 `synth_p1_db/`，
+**不**挂共享 wdg-systemd）。
+
 Issue #107 的 DC 调货接收沿用现有蓝图与模板：`dc_transfer` 提供本仓发送/收货列表，
 `store_ordering` 按单据目标仓决定收货视角及收货动作；不新增库存写入口。
 普通门店订货沿用原 storefront/admin 守卫；严格目标仓检查只作用于调货，不收紧平台管理员既有代收能力。
@@ -2472,6 +2504,7 @@ flowchart LR
     RecipeCost --> RecipeCostPure[recipe_cost_pure.py]:::pure
     RecipeCost --> RecipeImportPure[recipe_import_pure.py]:::pure
     RecipeCost --> PublishRecipePure[publish_recipe_pure.py]:::pure
+    RecipeCost --> RdP1Pure[rd_p1_pure.py]:::pure
     RecipeCost -->|audit()| Auth
     Forecast[forecast.py]:::bp --> Shared
     Forecast --> ForecastPure[forecast_pure.py]:::pure
@@ -2516,6 +2549,13 @@ flowchart LR
   未配置的价在 SQLite 既有 NOT NULL 列中以空字符串表示待补价。汇总估值跳过待补价项，
   MCP 单品周转在采购价待补时保留数量并输出空金额。未登记的同名门店配方保留为冲突。
   库内应用回读与业务采用、同版 SOP、过敏原和培训签收需要各自取证。
+- `rd_p1_pure` 承接 P1 采用/SOP/食安/试制/抽检 pure 逻辑与 master 表
+  `recipe_sop_bindings` / `store_recipe_adoptions` / `recipe_trial_batches` /
+  `store_inspection_feedback`；列表/历史包按店隔离与 `gene_handoff_fields` /
+  `inspection_scope_status`；抽检改版锁同源仓/同配方链，旧版停用门控
+  `successor_ready_at_store`（独立批准→发布→抽检店 adopted）；`recipe_cost`
+  暴露 HTML/JSON 路由（含 `/gene-handoff`、采用配置限当前 RD 源仓与租户门店），
+  合成 seed 在 `scripts/rd_p1_synth_seed.py`。
 - `wecom_notify_pure` 是**唯一对外通道**：只读 `config` + 标准库 `urllib`，不碰 DB、不碰 Flask 上下文；蓝图把订单字典传进去，它负责渲染 + POST。任何新事件接入都走 `WEBHOOK_EVENT_MAP`（§3.9），不要在蓝图里自己拼 HTTP 请求。
 
 ---
@@ -3885,10 +3925,24 @@ flowchart LR
 研发中心 P0 用独立临时 SQLite 执行 `python -m scripts.rd_center_carl_replay`，
 由 Flask 测试客户端回放双价与冻结、两级读权限、陈旧写入、三门店部分失败、重试与撤回。
 并发批准和发布中断恢复由 `tests/test_rd_center_remediation_pure.py` 覆盖。
+研发中心 P1 由 `tests/test_rd_p1_pure.py` / `tests/test_rd_p1_route_probe.py` 覆盖逐店采用、
+错版/缺签待确认、试制 50 元/kg、抽检改版后历史回查、按店隔离/越范围、V3 生效与
+Gene 交接字段；`test_rd_p1_route_probe.py` 子进程调用 `scripts/rd_p1_route_probe.py`
+（复用既有 HTTP 回读断言）。独立合成 DB 不触碰共享挂载。
 选测映射契约（W2-261201-E14F5439）：`tests/test_core_blank_unit_cost.py`、
 `tests/test_dailycheck_app_service.py`、`tests/test_rd_center_{add_pending,carl_replay,dev_seed,carl_browser_verify}.py`
 分别覆盖汇总空白成本、`dailycheck-app.service` venv ExecStart，以及合成验收脚本入口；
 `.gitignore` 由受信任选择器 `process:` 规则零选中，不依赖删文件过门。
+P1 脚本 stem 映射（W2-261202-8D9A769F，不改全局选测器）：
+`tests/test_arch_touched_sections.py`、`tests/test_rd_p1_carl_browser_verify.py`、
+`tests/test_rd_p1_route_probe.py`、`tests/test_rd_p1_synth_seed.py`、
+`tests/test_rd_p1_synth_serve.py` 分别覆盖 `scripts/arch_touched_sections.py`、
+`rd_p1_carl_browser_verify.mjs`、`rd_p1_route_probe.py`、`rd_p1_synth_seed.py`、
+`rd_p1_synth_serve.sh`；正式 CI 46808312401 首败保留为未修复案例证据
+（`select-affected / invalid_data`，五路径 unmapped）。
+`scripts/arch_touched_sections.py` 导入洁净（W2-261202-6E0285FA）：移除未使用
+`collections.defaultdict` 并收紧导入块后空行，消除正式 CI lint-gate 的 I001/F401；
+脚本行为不变。
 `tests/mcp_server/test_data/test_warehouse.py` 中
 `test_inventory_turnover_blank_unit_cost_yields_null_cogs` 与
 `test_list_and_get_item_preserve_blank_unit_cost` 覆盖待采购价空串 `unit_cost`：
@@ -4469,6 +4523,7 @@ with app.test_client() as c, c.session_transaction() as s:
 
 | 风险 | 严重度 | 状态 | 处理 |
 |------|--------|------|------|
+| 门店写入回读被误判为业务采用 | 中 | **P1 已隔离（2026-12-01 合成）** | `store-versions` 仅证明配置写入；采用/SOP/培训签收走 `rd_p1_pure` + 门店采用页，`pending_ack` 不得标 `adopted` |
 | 14 条已知失败（全量含 MCP，Issue #103 起） | 中 | 清单未扩张；MCP 采购降级、默认 DB 环境依赖及测试库隔离已修复，CI/verify/reports 恢复完整收集 | 商业化前必须归零 |
 | 订货目录把 DC 库存误作门店库存 | 中 | **已修复（Issue #67，2026-10-27；#69 收敛）** | `list_available_dc_items()` 按 `canonical_id` 汇总本店全部绑定行 `SUM(items.quantity)`；重复绑定不再只取首行；有门店上下文时未绑定 / 门店不可订直接不进目录，卡片/弹窗/`data-stock` 均不回退 DC 库存 |
 | 时区不一致 | **高** | pre-existing（`render_ops` 一处已修，2026-10-18） | 多租户改造前必修。已修的一处：`render_ops._render_kpis` 的「今日」判据曾用 `time.strftime`（进程本地时区）→ 在 UTC 环境（CI / dev 容器）与 `_cst_day()`（显式 +8h）错位，UTC 16:00–24:00 窗口内「今日部署 / 今日合并 PR」恒显 0；改为 `datetime.now(CST)` 与三处 +8 同源（§13.3）。**其余站点仍是 pre-existing**：全仓 `datetime.now()` / SQL `datetime('now')` 混用未收敛 |
@@ -4527,6 +4582,9 @@ with app.test_client() as c, c.session_transaction() as s:
 
 - [`docs/2026-10-10-commercialization-gap-assessment.md`](2026-10-10-commercialization-gap-assessment.md) — 商业化差距评估
 - [`docs/2026-10-10-commercialization-p0-dev-test-plan.md`](2026-10-10-commercialization-p0-dev-test-plan.md) — P0 收敛开发/测试计划
+- [`docs/rd-center-remediation-20261130/`](rd-center-remediation-20261130/) — 研发中心 P0 合成设计与证据
+- [`docs/rd-center-p1-synth-20261201/00-carl-click-pack.md`](rd-center-p1-synth-20261201/00-carl-click-pack.md) — 研发中心 P1 独立合成 Carl 点击包
+- [`docs/rd-center-p1-main-f44ee354/`](rd-center-p1-main-f44ee354/) — P1 现行主线移植交付（W2-261202-F44EE354）
 - [`docs/runbook-dr.md`](runbook-dr.md) — 灾难恢复手册（备份/还原/整机重建）
 
 ### 集成

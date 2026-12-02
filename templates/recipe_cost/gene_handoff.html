@@ -1,0 +1,35 @@
+{% extends "recipe_cost/base_recipe.html" %}
+{% block title %}Gene 交接 · V{{ handoff.business_version }}{% endblock %}
+{% block recipe_content %}
+<div class="list-head">
+  <h2>Gene 交接（最小可核对字段）· {{ handoff.business_version_label }}</h2>
+  <a class="btn" href="{{ url_for('recipe_cost.recipe_versions_history', recipe_type=recipe_type, recipe_id=recipe_id) }}">← 版本历史</a>
+</div>
+
+<p class="muted">{{ handoff.note }}</p>
+
+<table>
+  <tr><th>主品项 ID</th><td>{{ handoff.primary_item_id }}</td></tr>
+  <tr><th>品项名称</th><td>{{ handoff.item_name or '—' }}</td></tr>
+  <tr><th>配方类型</th><td>{{ handoff.recipe_type }}</td></tr>
+  <tr><th>业务版号</th><td>{{ handoff.business_version_label }}</td></tr>
+  <tr><th>内部版本行 id</th><td>{{ handoff.recipe_version_internal_id }}（非业务版号）</td></tr>
+  <tr><th>状态</th><td>{{ handoff.status }}</td></tr>
+  <tr><th>实际生效时间</th><td>{{ handoff.published_at or '—' }}</td></tr>
+  <tr><th>停用时间</th><td>{{ handoff.retired_at or '—' }}</td></tr>
+</table>
+
+<h3>目标店</h3>
+<table>
+  <tr><th>门店</th><th>范围内</th><th>生效时间</th><th>停用时间</th><th>采用状态</th></tr>
+  {% for row in handoff.stores %}
+  <tr>
+    <td>{{ row.warehouse_code }}</td>
+    <td>{{ '是' if row.in_scope else '否' }}</td>
+    <td>{{ row.effective_at or '—' }}</td>
+    <td>{{ row.retired_at or '—' }}</td>
+    <td>{{ row.business_adoption }}</td>
+  </tr>
+  {% endfor %}
+</table>
+{% endblock %}
