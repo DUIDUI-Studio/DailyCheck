@@ -127,6 +127,24 @@ def _verify_routing_environment(environment, key, web):
                 ([] if value is None else [prefix + value]), "runtime routing proof input mismatch")
 
 
+def _mcp_order_changes_enabled(server, release_sha=None):
+    approved = server.profile.get("mcp_order_changes_releases", [])
+    require(isinstance(approved, list), "invalid protected MCP order change releases")
+    if not approved:
+        return False
+    head = server.expected["head"]
+    known_releases = {head, server.runtime_base}
+    require(all(hex_id(sha, 40) and sha in known_releases for sha in approved)
+            and len(set(approved)) == len(approved), "invalid protected MCP order change releases")
+    return (head if release_sha is None else release_sha) in approved
+
+
+def _verify_mcp_order_changes(environment, enabled):
+    values = [entry for entry in environment if entry.startswith(b"DAILYCHECK_ORDER_CHANGES=")]
+    require(values == ([b"DAILYCHECK_ORDER_CHANGES=true"] if enabled else []),
+            "runtime MCP order change input mismatch")
+
+
 def _verify_routing_witness(master, key):
     nonce = secrets.token_hex(32)
     challenge = hmac.digest(key, b"request:" + nonce.encode() + b":", "sha256").hex()
@@ -298,6 +316,7 @@ class RelayPipeline(ProtectedPipeline):
         require(re.fullmatch(r"/[a-zA-Z0-9_./-]+", str(db)) and ".." not in db.parts,
                 "invalid protected database launch path")
         proof = promoted and self._candidate_routing_proof() is not None
+        mcp_order_changes = _mcp_order_changes_enabled(self.server)
         for unit, content in super()._candidate_units(candidate, promoted=promoted):
             # The legacy up/promote shell calls inspect both Environment and
             # ExecStart. Render these two fixed policy values literally in both
@@ -308,6 +327,11 @@ class RelayPipeline(ProtectedPipeline):
                 require(content.count(reference) == 1 and f"Environment={key}={value}\n" in content,
                         "unexpected protected unit declaration")
                 content = content.replace(reference, f"{key}={value}", 1)
+            if unit == UNITS["green"][1] and mcp_order_changes:
+                launcher = " /usr/bin/setpriv "
+                require(content.count(launcher) == 1 and "DAILYCHECK_ORDER_CHANGES=" not in content,
+                        "unexpected protected MCP unit declaration")
+                content = content.replace(launcher, " DAILYCHECK_ORDER_CHANGES=true" + launcher, 1)
             yield unit, _routing_unit(content, unit, self.policy.python.resolve()) if proof else content
 
     def _candidate_role_settings(self, settings, role, *, promoted):
@@ -424,6 +448,7 @@ class RelayPipeline(ProtectedPipeline):
         source = self.path("source_db")
         expected = {path.relative_to(source): path.stat()
                     for path in (source / "master.db", *sorted((source / "warehouses").glob("*.db")))}
+        mcp_order_changes = _mcp_order_changes_enabled(self.server)
         for unit in UNITS["green"]:
             pid = int(subprocess.check_output(
                 ["/usr/bin/systemctl", "show", unit, "-p", "MainPID", "--value"], env=SYSTEM_ENV))
@@ -438,6 +463,8 @@ class RelayPipeline(ProtectedPipeline):
             require([value for value in options if value.startswith(b"DAILYCHECK_DB_DIR=")] ==
                     [os.fsencode("DAILYCHECK_DB_DIR=" + str(db))]
                     and b"DRY_RUN=true" in options, "preview uses an unexpected database or mode")
+            if unit == UNITS["green"][1]:
+                _verify_mcp_order_changes(options, mcp_order_changes)
             root = proc / "root"
             for path in scopes:
                 view = root / path.relative_to("/")
@@ -826,6 +853,7 @@ def live_route(server, role):
     audit_id = _audit_inode(audit, policy.value["app_uid"], web_gid) if audit else None
     web_inputs = {key: app_env[key] for key in ("DAILYCHECK_ORDER_CHANGES", SHIPMENT_EXPORT_PROFILE_KEY)
                   if key in app_env}
+    mcp_order_changes = _mcp_order_changes_enabled(server, sha)
 
     def verify_data():
         require(database_identity(source_db, external) == db_identity, "approved DB identity changed")
@@ -843,9 +871,9 @@ def live_route(server, role):
                             and os.statvfs(mounted).f_flag & os.ST_RDONLY,
                             "runtime Web shipment profile mount differs")
             else:
-                require(not any(field.startswith(os.fsencode(key + "="))
-                                for key in web_inputs for field in environment),
-                        "Web shipment or order-change input reached MCP")
+                _verify_mcp_order_changes(environment, mcp_order_changes)
+                require(not any(field.startswith(os.fsencode(SHIPMENT_EXPORT_PROFILE_KEY + "="))
+                                for field in environment), "Web shipment input reached MCP")
             if audit is not None and row["unit"] == web_unit:
                 options["DAILYCHECK_ADMIN_AUDIT_LOG"] = str(audit)
                 uid = policy.value["app_uid"]
