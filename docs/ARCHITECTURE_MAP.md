@@ -444,7 +444,7 @@
 | `procurement` | 2 |
 | `production_consumption` | 1 |
 | `routing` | 3 |
-| `store_order` | 7 |
+| `store_order` | 10 |
 | `wms` | 4 |
 
 ## 5. 未装配 / 未登记（死代码与漏网）
