@@ -175,7 +175,12 @@ class Worker:
                 and row.get("live") is True and row["observed"]["sha"] == self.expected["head"]
                 and row["observed"]["route"] == "green" and hex_id(row["observed"]["identity"], 64)
                 and row["fixture"] is (self.fixture is not None)
-                and row["observation_seconds"] >= (1 if self.fixture else MINIMUM)
+                and row["observation_seconds"] >= (
+                    1 if self.fixture else int(row.get("observation_minimum", MINIMUM))
+                )
+                and int(row.get("observation_minimum", MINIMUM)) <= (
+                    1 if self.fixture else MINIMUM
+                )
                 and row["samples"] >= 2
                 and row["source_method"] in {"incremental_bundle", "anonymous_https"}
                 and [s["stage"] for s in row["journal"]] == [*STAGES, "observe"]

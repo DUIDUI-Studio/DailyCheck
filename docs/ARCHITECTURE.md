@@ -201,6 +201,7 @@ Prod 专用（dev 不涉及）。`scripts/blue_green/` 6 脚本：`up.sh`（起�
 - **红线机验（2026-10-24 起）**：`scripts/agent_framework/check_redlines.py` 跑在 `agent-framework-reports` job 内，把「改了什么」变成判据 —— 改动路径命中红线（`.github/workflows/*`、`branch-protection.md`、`workflow.md`、`session-bootstrap.md`）、或 `known_failures.txt` 净增行 > 0、或 PR body 自述「需拍板」却无授权声明 → 该 check 红，Prod Agent 合不动。豁免靠 PR body 的 `Owner-Authorization:` 行（自述，留审计痕迹）。**红线 4（弱化 ARCHITECTURE 铁律）刻意不机验**：该文件每次子系统改动都要同步，按路径拦会制造噪音、训练出绕过习惯。由 `tests/test_redline_gate.py`（19 用例）钉住，关键断言经变异验证（还原 `lstrip("./")` 路径归一化 bug → 3 红；授权识别恒真 → 5 红；回退两点 diff → 落后分支用例红；回退 markers → 2 红；去掉否定排除 → 1 红）。同一 job 的 checkout 还需 `fetch-depth: 0` —— 否则取 diff 时 base 不在本地会失败，而 `generate_reports.sh` 那条是 `|| true`，失败被静默吞掉。
 - **改动集合一律用三点 diff**：`git diff base...head`（merge-base..head），不用两点。CI 传的 base 是 base 分支当时的 tip、head 是 PR head，两者通常不是祖先关系 —— 两点 diff 会把 base 分支上别人合入的改动算进本 PR，于是「分支建于上次合并之前」的 PR 会无端命中自己没碰过的红线，作者只能编一行授权去消红。同一个坑在 `ci.yml` 的 ruff 步骤、`generate_reports.sh`、`check_redlines.py` 三处都出现过，改的时候必须一起看（Issue #24）。ruff 那处额外加 `--diff-filter=d` 排除已删文件（否则 `E902`）；红线检查不排除删除——删掉红线文件本身就该拦。
 - **开工规范机验（2026-10-24 起，Issue #26）**：`scripts/agent_framework/check_pr_hygiene.py` 同在 `agent-framework-reports` job 内，把「接手 issue 后怎么开工」从个人记忆变成判据 —— 分支前缀必须属于白名单（`fix/ feat/ chore/ docs/ ci/ test/ refactor/ perf/`）；分支名含 `issue-<N>` 时 body 必须有 `Closes #N` 或 `Part-Of: #N`（同一个号），否则分支不带号时必须有 `No-Issue: <理由>`；落后 base > 30 个提交只打印提示不拦（落后不是错误，冲突才是）。拿不到分支名 → exit 2，不静默放行。**刻意不机验**：是否真复现、有没有人认领、worktree 起点与 upstream、PR 颗粒度是否真的是「一个可独立回滚单元」，理由逐条列在 `workflow.md` §二②′。由 `tests/test_pr_hygiene.py`（32 用例）钉住，三处变异验证（H2 恒通过 / 移除 Part-Of 识别 / H3 恒通过，各自打红后还原）。**规模阈值与依赖白名单经 owner 2026-10-24 明确排除，不做**。
+- **PM 本地同一预检入口（2026-12-02，发布提速）**：`scripts/agent_framework/pr_preflight.py` 在提 PR/改正文后一次跑正文三段格式、Issue/`No-Issue`（`check_pr_hygiene.py`）与适用 MCP 影响（`check_mcp_impact.py`），输出明确错误以免重复提交；不替代托管 `test` / `agent-framework-reports`，不发明生产权限。同一授权范围内开草稿、跑 CI、已授权只读预检可一次推进并一次回报。CI 终态应立即接回原 V2 工单（精确仓/PR/H/B/run/attempt/两项检查），不以固定整点回查为主路径。
 - **报告 01 门禁的判定机制与模板契约（Issue #11，2026-10-24 owner 拍板 A）** —— `check_report_01_present` 判定对象是 `pr_body.split("## 报告 1/4")[1].split("## 报告 2/4")[0]`。`split` 每遇一处匹配就切一刀，因此标题字面在 body 里**只能各出现一次**：注释里再写一次标题 → `[1]` 退化为「两处标题之间的注释残余」，**R 表整段被挤到 `[2]`、彻底逃出检查范围**（漏检）；注释残余若自带红叉则反向恒红、作者改 R 表无法自救 —— 旧模板「一建 PR 就红且改代码无用」与 PR #10 之后「R 表一个字不填也绿」是同一 bug 的两种表现，根因都不是「占位符不好看」。PR #10 把 R 表占位从红叉换成方块，而判定只认红叉 → 未消解状态被放行。owner 拍板 **A**：占位恢复红叉、模板注释不留标题字面、`check_report_01_present` **判定逻辑零改动**。契约由 `tests/test_pr_template_gate.py` 5 用例锁死（模板原样必红 / 占位消解后必绿 / 占位必须是被门禁识别的红叉 / 标题恰好出现一次 / 三段齐全），两条变异（占位改回方块、注释写回标题字面）各自打红对应用例。⚠️ 动 PR 模板或该门禁前先跑这个文件。
 
 ### 3.5 PR Webhook 接收器（2026-10-15 实装）
@@ -1329,8 +1330,11 @@ VPS 与既有生产流程共用 `.attempt.lock` 和 `.state.lock`。持久 guard
 候选对象先经固定匿名 HTTPS 通道核验，或在已批准代理不可达时从同一 attempt
 的 bundle 核验。未配置匿名代理时显式使用 bundle。发送端显式打包 H 相对 B 的对象，
 包内 delta 不依赖 B 的对象，接收端仍校验解包对象集与候选图完全一致。验证后才进入受保护的
-`up → verify → promote → switch → observe`。verify 保留八项检查，生产观察须达到
-600 单调秒。当前 GitHub relay 在启用受保护的 hosted verification 后，Check 1 核对同一 H 的双 CI 全量证据，不重复运行全量。报告保留「集成测试」标题关键词以兼容既有报告契约。Check 2 按变更范围执行，纯开发文档不适用，其他现场检查保留。所有发布入口统一调用 curl 绿组回环登录探针，固定 localhost 会话；移除旧 urllib 客户端及环境变量分支。验证成功以实际 URL 路径为准，登录页 next 查询参数不得误判为目标页。未启用 hosted verification 的 legacy 路径仍按原 Check 1 执行。旧方案的 Check 1 以独立的验证 UID 执行，通过私网和单元挂载屏蔽生产路径。
+`up → verify → promote → switch → observe`。verify 保留八项检查。生产观察下限由
+`scripts/prod_agent/release_risk.py` 按固定 H/B 实际路径差异机判：低风险取消固定
+600 单调秒定时窗，仍做健康/主操作/可回退性核对并写回 `observation_minimum` /
+`observation_risk`；未知与高风险（迁移、库存/价格写入面、权限、切流/发布器等）保持
+≥600 秒。当前 GitHub relay 在启用受保护的 hosted verification 后，Check 1 核对同一 H 的双 CI 全量证据，不重复运行全量。报告保留「集成测试」标题关键词以兼容既有报告契约。Check 2 按变更范围执行，纯开发文档不适用，其他现场检查保留。所有发布入口统一调用 curl 绿组回环登录探针，固定 localhost 会话；移除旧 urllib 客户端及环境变量分支。验证成功以实际 URL 路径为准，登录页 next 查询参数不得误判为目标页。未启用 hosted verification 的 legacy 路径仍按原 Check 1 执行。旧方案的 Check 1 以独立的验证 UID 执行，通过私网和单元挂载屏蔽生产路径。
 它使用由 root 构建的本地 H/B Git 测试视图，保留 Git 常规文件模式。测试进程只能编辑
 自己复制的测试文件。绿 Web 和 MCP 在预演时使用该验证 UID 和独立库副本。Check 6
 读回两个运行进程、真实挂载和副本身份。正式转正时才恢复服务 UID 和原库路径。实例目录保持 literal 只读；OpenSSH 根权限测试走单独的离线精确 ID 门禁，

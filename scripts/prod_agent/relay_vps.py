@@ -41,6 +41,7 @@ from scripts.prod_agent.relay_protocol import (
     target,
     verify,
 )
+from scripts.prod_agent.release_risk import classify_diff
 
 ENTRY = "import runpy,sys;sys.path.insert(0,sys.argv.pop(1));runpy.run_module(sys.argv.pop(1),run_name='__main__')"
 MARKER = ds.NATIVE_GUARD_FILENAME
@@ -59,6 +60,7 @@ class Server:
         self.authority = self.path("authority")
         self.work = self.directory / ("relay-" + self.expected["attempt"])
         self.minimum = MINIMUM
+        self.risk_mode = "high"
         if self.fixture:
             self.minimum = self.profile["fixture_observation_seconds"]
             require(type(self.minimum) is int and 1 <= self.minimum <= 15, "fixture duration")
@@ -270,6 +272,16 @@ class Server:
         return {"provider": "github", "host": "github.com", "repository": REPO,
                 "pr": self.expected["pr"]}
 
+    def observation_risk(self, repo):
+        """Derive observe floor from the exact admitted H/B path diff."""
+        changed = objects.git(
+            repo, "diff", "--no-renames", "--name-only", "-z",
+            self.expected["base"], self.expected["head"],
+        ).split(b"\0")
+        require(changed[-1:] == [b""] and len(changed) >= 2, "empty observation risk change set")
+        paths = [path.decode() for path in changed[:-1]]
+        return classify_diff(paths)
+
     def _select_objects(self, bundle_digest):
         repo = objects.make_store(self.work / "direct.git", self.seed)
         settings = ({"fixture_root": self.fixture, "url": self.profile["fixture_fetch_url"],
@@ -326,7 +338,16 @@ class Server:
             started = time.monotonic()
             since = ds.now_epoch()
             journal.append({"stage": stage, "started_at": since})
-            self._set(journal=journal)
+            if self.fixture:
+                decision_mode, decision_reasons = "fixture", ("fixture observation window",)
+            else:
+                decision = self.observation_risk(repo)
+                self.minimum = decision.minimum_observation_seconds
+                self.risk_mode = decision.mode
+                decision_mode, decision_reasons = decision.mode, decision.reasons
+            self._set(journal=journal, observation_minimum=self.minimum,
+                      observation_risk=decision_mode,
+                      observation_risk_reasons=list(decision_reasons))
             route = self.observe_green()
             samples = 1
             while True:
@@ -342,6 +363,7 @@ class Server:
             journal[-1]["completed_at"] = ds.now_epoch()
             self._set(phase="verified", journal=journal, observed=route,
                       observation_seconds=int(time.monotonic() - started), samples=samples,
+                      observation_minimum=self.minimum, observation_risk=decision_mode,
                       fixture=self.fixture is not None)
         except RoutingSwitchBlocked as exc:
             self._set(failed_stage=stage,
