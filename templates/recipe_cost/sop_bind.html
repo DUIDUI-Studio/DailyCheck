@@ -24,6 +24,7 @@
 <ul>{% for r in pending_reasons %}<li>{{ r }}</li>{% endfor %}</ul>
 {% endif %}
 
+{% if can_edit %}
 <form method="post">
   <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
   <label>SOP 编号 <input name="sop_code" value="{{ binding.sop_code if binding else 'SOP-SYN' }}" required></label>
@@ -32,6 +33,9 @@
   <label>摘要 <input name="content_summary" value="{{ binding.content_summary if binding else '' }}"></label>
   <button class="btn" type="submit">保存 SOP / 过敏原绑定</button>
 </form>
+{% elif not binding %}
+<p class="muted">当前账号无配方编辑权；请由研发编辑者先绑定 SOP。</p>
+{% endif %}
 
 {% if can_food_safety and binding and not binding.food_safety_signed_by %}
 <form method="post" action="{{ url_for('recipe_cost.recipe_food_safety_sign', recipe_type=recipe_type, recipe_id=recipe_id, version_id=version.id) }}">

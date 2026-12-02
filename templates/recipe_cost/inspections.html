@@ -55,7 +55,8 @@
 {% endif %}
 
 {% if can_edit and inspections %}
-<h3>关联改版并停用本版</h3>
+<h3>关联改版（同源仓/同配方链）</h3>
+<p class="muted">后继版须独立批准；仅当后继版已发布且抽检店 <code>business_adoption=adopted</code> 时才会停用本版。串错配方链或未生效将拒绝停用。</p>
 <form method="post">
   <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
   <input type="hidden" name="action" value="revise">
@@ -66,11 +67,29 @@
       {% endfor %}
     </select>
   </label>
-  <label>新版本内部 ID（关联后页面显示业务版号如 V3）
+  <label>新版本内部 ID（须同来源仓与配方，业务版号更大）
     <input name="resulting_version_id" type="number" required placeholder="recipe_versions.id">
   </label>
-  <button class="btn" type="submit">关联新版并停用旧版</button>
+  <button class="btn" type="submit">关联后继版（满足生效条件则同时停用旧版）</button>
 </form>
+{% if inspections | selectattr('resulting_version_id') | list %}
+<h3>确认停用旧版</h3>
+<form method="post">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <input type="hidden" name="action" value="retire">
+  <label>已关联的抽检
+    <select name="feedback_id">
+      {% for row in inspections if row.resulting_version_id %}
+      <option value="{{ row.id }}">
+        #{{ row.id }} · {{ row.warehouse_code }} → {{ row.resulting_business_version or row.resulting_version_id }}
+        {% if row.retire_gate and row.retire_gate.ready %}（可停用）{% else %}（待生效）{% endif %}
+      </option>
+      {% endfor %}
+    </select>
+  </label>
+  <button class="btn" type="submit">确认停用本版</button>
+</form>
+{% endif %}
 {% endif %}
 
 {% if history %}

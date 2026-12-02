@@ -1787,13 +1787,20 @@ def _user_store_codes() -> set[str]:
     "/recipe-cost/<recipe_type>/<int:recipe_id>/versions/<int:version_id>/sop",
     methods=["GET", "POST"],
 )
-@require_permission("recipe.rd.edit")
+@require_login
 def recipe_sop_bind(recipe_type, recipe_id, version_id):
+    """Editors bind SOP; independent approvers may open the same page to sign food safety."""
     from blueprints.rd_p1_pure import bind_sop, get_sop_binding, pending_reasons_for_version
 
+    can_edit = has_permission("recipe.rd.edit")
+    can_approve = has_permission("recipe.rd.approve")
+    if not (can_edit or can_approve):
+        abort(403)
     master = _p1_master()
     version = _source_version(master, recipe_type, recipe_id, version_id)
     if request.method == "POST":
+        if not can_edit:
+            abort(403)
         allergens = [part.strip() for part in request.form.get("allergens", "").split(",") if part.strip()]
         try:
             binding = bind_sop(
@@ -1824,7 +1831,8 @@ def recipe_sop_bind(recipe_type, recipe_id, version_id):
         version=version,
         binding=binding,
         pending_reasons=pending_reasons_for_version(master, version_id),
-        can_food_safety=has_permission("recipe.rd.approve"),
+        can_edit=can_edit,
+        can_food_safety=can_approve,
     )
 
 
@@ -1854,6 +1862,32 @@ def recipe_food_safety_sign(recipe_type, recipe_id, version_id):
     ))
 
 
+def _p1_configurable_storefronts() -> list[dict]:
+    """Storefronts RD may assign as adoption targets for the current source.
+
+    RD editors often lack storefront ``warehouse_users`` rows; still limit to
+    the current tenant's storefronts (not arbitrary codes). Non-RD falls back
+    to granted storefront membership.
+    """
+    master = get_master_db()
+    if g.user["is_admin"]:
+        return _list_storefront_warehouses()
+    warehouse = g.get("warehouse")
+    if (
+        has_permission("recipe.rd.edit")
+        and warehouse is not None
+        and warehouse["warehouse_type"] == "rd"
+    ):
+        rows = master.execute(
+            """SELECT code, name FROM warehouses
+               WHERE warehouse_type='storefront' AND tenant_id=?
+               ORDER BY code""",
+            (g.tenant_id,),
+        )
+        return [dict(row) for row in rows]
+    return _list_storefront_warehouses()
+
+
 @bp.route(
     "/recipe-cost/<recipe_type>/<int:recipe_id>/versions/<int:version_id>/adoptions",
     methods=["GET", "POST"],
@@ -1871,14 +1905,19 @@ def recipe_store_adoptions(recipe_type, recipe_id, version_id):
     if recipe_type not in RECIPE_TYPES:
         abort(404)
     master = _p1_master()
-    version = get_version(master, version_id)
-    if version is None or version["recipe_type"] != recipe_type or version["recipe_id"] != recipe_id:
-        abort(404)
-
-    allowed_stores = _user_store_codes()
     can_configure = has_permission("recipe.rd.edit") and g.get("warehouse") and (
         g.warehouse["warehouse_type"] == "rd"
     )
+    # RD configure/read must be sourced from the current RD warehouse.
+    if can_configure:
+        version = _source_version(master, recipe_type, recipe_id, version_id)
+    else:
+        version = get_version(master, version_id)
+        if version is None or version["recipe_type"] != recipe_type or version["recipe_id"] != recipe_id:
+            abort(404)
+
+    allowed_stores = _user_store_codes()
+    configurable = {w["code"] for w in _p1_configurable_storefronts()} if can_configure else set()
 
     if request.method == "POST":
         action = request.form.get("action")
@@ -1886,7 +1925,10 @@ def recipe_store_adoptions(recipe_type, recipe_id, version_id):
         if action == "configure":
             if not can_configure:
                 abort(403)
-            _source_version(master, recipe_type, recipe_id, version_id)
+            if code not in configurable:
+                abort(403)
+            if version["status"] not in ("approved", "published", "superseded"):
+                return {"error": "仅已批准或已发布版本可配置门店采用"}, 409
             try:
                 configure_store_adoption(
                     master, version_id, code, user_id=g.user["id"],
@@ -1900,7 +1942,7 @@ def recipe_store_adoptions(recipe_type, recipe_id, version_id):
             if code not in allowed_stores:
                 abort(403)
             try:
-                acknowledge_store_adoption(
+                ack_status = acknowledge_store_adoption(
                     master, version_id, code, user_id=g.user["id"],
                     training_completed=request.form.get("training_completed") == "1",
                 )
@@ -1908,7 +1950,10 @@ def recipe_store_adoptions(recipe_type, recipe_id, version_id):
             except ValueError as exc:
                 master.rollback()
                 return {"error": str(exc)}, 409
-            flash(f"{code} 培训签收完成 → 业务采用=adopted")
+            flash(
+                f"{code} 培训签收完成 → 业务采用="
+                f"{ack_status.get('business_adoption')}"
+            )
         else:
             abort(400)
         return redirect(url_for(
@@ -1920,11 +1965,20 @@ def recipe_store_adoptions(recipe_type, recipe_id, version_id):
     codes = request.args.getlist("warehouse_codes")
     if not codes:
         if can_configure:
-            codes = [w["code"] for w in _list_storefront_warehouses()]
+            codes = sorted(configurable)
         else:
             codes = sorted(allowed_stores)
     rows = []
     for code in codes:
+        if can_configure and code not in configurable and not g.user["is_admin"]:
+            rows.append({
+                "warehouse_code": code,
+                "adoption_status": "unauthorized",
+                "business_adoption": "forbidden",
+                "pending_reasons": ["越权：非本源仓可分配目标店"],
+                "version": version["version"],
+            })
+            continue
         if code not in allowed_stores and not g.user["is_admin"] and not can_configure:
             rows.append({
                 "warehouse_code": code,
@@ -1979,7 +2033,8 @@ def recipe_store_adoptions(recipe_type, recipe_id, version_id):
         aggregate=aggregate,
         can_configure=can_configure,
         allowed_stores=sorted(allowed_stores),
-        available_warehouses=_list_storefront_warehouses() if can_configure else [],
+        available_warehouses=_p1_configurable_storefronts() if can_configure else [],
+        source_warehouse_code=version["source_warehouse_code"],
     )
 
 
@@ -2089,7 +2144,8 @@ def recipe_inspections(recipe_type, recipe_id, version_id):
         inspection_scope_status,
         link_inspection_to_revision,
         list_inspections,
-        retire_version,
+        retire_version_after_successor_effective,
+        successor_ready_at_store,
     )
 
     if recipe_type not in RECIPE_TYPES:
@@ -2098,6 +2154,11 @@ def recipe_inspections(recipe_type, recipe_id, version_id):
     version = get_version(master, version_id)
     if version is None or version["recipe_type"] != recipe_type or version["recipe_id"] != recipe_id:
         abort(404)
+    # RD session may only act on versions sourced from the current RD warehouse.
+    _wh = g.get("warehouse")
+    if _wh is not None and _wh["warehouse_type"] == "rd":
+        if version["source_warehouse_code"] != _rd_source():
+            abort(403)
 
     allowed_stores, is_rd = _p1_scope_codes()
 
@@ -2122,14 +2183,53 @@ def recipe_inspections(recipe_type, recipe_id, version_id):
         elif action == "revise":
             if not has_permission("recipe.rd.edit"):
                 abort(403)
+            if _wh is not None and _wh["warehouse_type"] == "rd":
+                if version["source_warehouse_code"] != _rd_source():
+                    abort(403)
             feedback_id = request.form.get("feedback_id", type=int)
             new_version_id = request.form.get("resulting_version_id", type=int)
             try:
-                linked = link_inspection_to_revision(master, feedback_id, new_version_id)
-                retire_version(master, version_id)
-                master.commit()
+                linked = link_inspection_to_revision(
+                    master,
+                    feedback_id,
+                    new_version_id,
+                    origin_version_id=version_id,
+                )
                 label = linked.get("resulting_business_version") or f"id={new_version_id}"
-                flash(f"已关联改版 {label} 并停用旧版；历史 SOP/批准/批次/签收仍可回查")
+                try:
+                    retire_version_after_successor_effective(
+                        master, version_id, feedback_id=feedback_id,
+                    )
+                    master.commit()
+                    flash(
+                        f"已关联改版 {label}，且后继版已在目标店生效，旧版已停用；"
+                        "历史 SOP/批准/批次/签收仍可回查"
+                    )
+                except ValueError as retire_exc:
+                    master.commit()
+                    flash(
+                        f"已关联改版 {label}；旧版暂留："
+                        f"{retire_exc}。待独立批准→发布→门店采用后再点「确认停用旧版」。"
+                    )
+            except ValueError as exc:
+                master.rollback()
+                return {"error": str(exc)}, 409
+        elif action == "retire":
+            if not has_permission("recipe.rd.edit"):
+                abort(403)
+            if _wh is not None and _wh["warehouse_type"] == "rd":
+                if version["source_warehouse_code"] != _rd_source():
+                    abort(403)
+            feedback_id = request.form.get("feedback_id", type=int)
+            try:
+                result = retire_version_after_successor_effective(
+                    master, version_id, feedback_id=feedback_id,
+                )
+                master.commit()
+                gate = result["gate"]
+                flash(
+                    f"旧版已停用（后继 V{gate['business_version']} @ {gate['warehouse_code']} 已生效）"
+                )
             except ValueError as exc:
                 master.rollback()
                 return {"error": str(exc)}, 409
@@ -2171,6 +2271,17 @@ def recipe_inspections(recipe_type, recipe_id, version_id):
     if is_rd and not g.user["is_admin"]:
         filter_codes = set(scope["allowed_warehouse_codes"])
     rows = list_inspections(master, version_id, warehouse_codes=filter_codes)
+    for row in rows:
+        resulting = row.get("resulting_version_id")
+        if resulting:
+            try:
+                row["retire_gate"] = successor_ready_at_store(
+                    master, resulting, row["warehouse_code"],
+                )
+            except ValueError as exc:
+                row["retire_gate"] = {"ready": False, "message": str(exc)}
+        else:
+            row["retire_gate"] = None
     packet = historical_version_packet(
         master, version_id, allowed_warehouse_codes=filter_codes,
     )
@@ -2178,6 +2289,7 @@ def recipe_inspections(recipe_type, recipe_id, version_id):
         return {
             "access": "ok",
             "business_version": scope["business_version"],
+            "source_warehouse_code": version["source_warehouse_code"],
             "inspections": rows,
             "history": {
                 **packet,
@@ -2186,6 +2298,7 @@ def recipe_inspections(recipe_type, recipe_id, version_id):
                     for k in (
                         "id", "version", "status", "created_at", "published_at",
                         "created_by", "business_version_label",
+                        "source_warehouse_code", "recipe_type", "recipe_id",
                     )
                     if k in packet["version"]
                 },

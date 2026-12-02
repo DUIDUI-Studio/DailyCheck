@@ -338,6 +338,7 @@ def seed(db_dir: Path, envelope: Path) -> dict:
             "SELECT id FROM store_inspection_feedback WHERE recipe_version_id=? ORDER BY id DESC LIMIT 1",
             (v2,),
         ).fetchone()[0]
+    # Link on same chain only; old V2 must NOT retire until V3 is effective at mock_a.
     assert editor.post(
         f"/recipe-cost/ic_recipe/{recipe_id}/versions/{v2}/inspections",
         data={
@@ -346,8 +347,12 @@ def seed(db_dir: Path, envelope: Path) -> dict:
             "resulting_version_id": str(v3),
         },
     ).status_code == 302
+    with closing(database(config.MASTER_DB)) as master:
+        assert master.execute(
+            "SELECT status FROM recipe_versions WHERE id=?", (v2,),
+        ).fetchone()[0] != "superseded"
 
-    # Bind SOP/food-safety on V3, then publish to approved target store (mock_a).
+    # Bind SOP/food-safety on V3, publish, configure+ack at inspecting store, then retire.
     assert editor.post(
         f"/recipe-cost/ic_recipe/{recipe_id}/versions/{v3}/sop",
         data={
@@ -376,6 +381,10 @@ def seed(db_dir: Path, envelope: Path) -> dict:
     assert store_a.post(
         f"/recipe-cost/ic_recipe/{recipe_id}/versions/{v3}/adoptions",
         data={"action": "ack", "warehouse_code": "mock_a", "training_completed": "1"},
+    ).status_code == 302
+    assert editor.post(
+        f"/recipe-cost/ic_recipe/{recipe_id}/versions/{v2}/inspections",
+        data={"action": "retire", "feedback_id": str(fb)},
     ).status_code == 302
 
     with closing(database(config.MASTER_DB)) as master:
@@ -417,6 +426,44 @@ def seed(db_dir: Path, envelope: Path) -> dict:
     assert handoff_v3["published_at"]
     assert insp and insp[0]["resulting_business_version"] == "V3"
 
+    # Open walkthrough sample: published, configured for A, unfinished submits for Carl.
+    walk_form = {
+        "name": "合成待办样例P1",
+        "sale_price": "88",
+        "bom_row_id": [""],
+        "bom_item_id": [str(ingredient)],
+        "bom_qty": ["1000"],
+    }
+    assert editor.post("/recipe-cost/ic-recipes/new", data=walk_form).status_code == 302
+    with closing(database(paths["mock_rd"])) as conn:
+        walk_recipe_id = conn.execute(
+            "SELECT id FROM ic_recipes WHERE name=?", ("合成待办样例P1",),
+        ).fetchone()[0]
+    walk_history = f"/recipe-cost/ic_recipe/{walk_recipe_id}/versions"
+    walk_edit = f"/recipe-cost/ic-recipes/{walk_recipe_id}/edit"
+    walk_v = latest("recipe_versions")["id"]
+    assert editor.post(
+        f"{walk_history}/{walk_v}/submit",
+        data={
+            "draft_token": field(editor.get(walk_history), "draft_token"),
+            "usable_yield_g": "800",
+        },
+    ).status_code == 302
+    assert approve(walk_v, history_url=walk_history).status_code == 302
+    assert platform.post(
+        f"/recipe-cost/ic-recipes/{walk_recipe_id}/publish",
+        data={
+            "version_id": str(walk_v),
+            "warehouse_codes": ["mock_a"],
+            "summary": "待办样例写入 mock_a",
+        },
+    ).status_code == 302
+    assert editor.post(
+        f"/recipe-cost/ic_recipe/{walk_recipe_id}/versions/{walk_v}/adoptions",
+        data={"action": "configure", "warehouse_code": "mock_a"},
+    ).status_code == 302
+    # Intentionally leave: no SOP/food-safety, no trial, no store ack, no inspection.
+
     port = int(os.environ.get("RD_P1_SYNTH_PORT", "5108"))
     meta = {
         "url": f"http://127.0.0.1:{port}",
@@ -426,7 +473,11 @@ def seed(db_dir: Path, envelope: Path) -> dict:
         "recipe": "合成基料P1验收样例",
         "recipe_id": recipe_id,
         "gap_recipe_id": gap_recipe_id,
-        "version_ids": {"v1": v1, "v2": v2, "v3": v3, "gap": gap_v},
+        "walkthrough_recipe_id": walk_recipe_id,
+        "walkthrough_version_id": walk_v,
+        "version_ids": {
+            "v1": v1, "v2": v2, "v3": v3, "gap": gap_v, "walk": walk_v,
+        },
         "business_versions": {"v2": 2, "v3": 3},
         "effective_times": {
             "v3_published_at": v3_row["published_at"],
@@ -443,6 +494,7 @@ def seed(db_dir: Path, envelope: Path) -> dict:
             "v2_history_readable_after_v3": True,
             "v3_published": True,
             "inspection_resulting_business_version": "V3",
+            "walkthrough_pending": True,
         },
         "usernames": {
             "editor": "carl_rd_editor",
@@ -470,6 +522,16 @@ def seed(db_dir: Path, envelope: Path) -> dict:
             "inspections_v2": f"/recipe-cost/ic_recipe/{recipe_id}/versions/{v2}/inspections",
             "gene_handoff_v3": f"/recipe-cost/ic_recipe/{recipe_id}/versions/{v3}/gene-handoff",
             "gene_handoff_v2": f"/recipe-cost/ic_recipe/{recipe_id}/versions/{v2}/gene-handoff",
+            "walk_trials": f"/recipe-cost/ic_recipe/{walk_recipe_id}/versions/{walk_v}/trials",
+            "walk_sop": f"/recipe-cost/ic_recipe/{walk_recipe_id}/versions/{walk_v}/sop",
+            "walk_adoptions": (
+                f"/recipe-cost/ic_recipe/{walk_recipe_id}/versions/{walk_v}/adoptions"
+            ),
+            "walk_inspections": (
+                f"/recipe-cost/ic_recipe/{walk_recipe_id}/versions/{walk_v}/inspections"
+            ),
+            "walk_edit": walk_edit,
+            "walk_history": walk_history,
         },
         "seeded_at": datetime.now(timezone.utc).isoformat(),
         "note": "Isolated synth ONLY. Not shared wdg-systemd mount. No prod deploy.",

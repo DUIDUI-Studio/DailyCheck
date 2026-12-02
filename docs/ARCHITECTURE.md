@@ -2424,19 +2424,26 @@ flowchart TB
 （采购 / 门店供货 / 冻结时点标注），默认仍返回 JSON。BOM CSV 与 API 均可指定冻结版本。
 平台管理员可从编辑页的历史价格试算入口访问旧试算口径。
 
-**研发中心 P1（合成验收，2026-12-01）**：`rd_p1_pure` 在 master 上维护同版 SOP/过敏原绑定、
+**研发中心 P1（合成验收，2026-12-01；C1/C2 补齐 2026-12-02）**：`rd_p1_pure` 在 master 上维护同版 SOP/过敏原绑定、
 独立食安签核、逐店采用配置与培训签收、试制批次、门店抽检改版。写入成功（P0
 `store-versions`）与业务采用分离：`adopted` / `pending_ack` / `pending_confirm` /
 `not_in_scope`；禁止把待签收判为已采用。错版 SOP 或缺食安签核产出明确待确认理由。
 试制可按采购批成本 / 实际可用出成 kg 复算冻结单位成本（合成正例 40/0.8→50 元/kg）。
-抽检仅已采用门店可触发；改版关联新版本并停用旧版后，仍可回查旧版 SOP/批准/试制/签收。抽检表单占位符使用中性提示，避免与合成样例发现正文撞车导致门店隔离误判。
+抽检仅已采用门店可触发。改版关联（`link_inspection_to_revision`）强制
+`origin_version_id` 与抽检行一致，且后继版与原版同一
+`(recipe_type, recipe_id, source_warehouse_code)` 且业务版号更大、已独立批准；
+**旧版停用**（`retire_version_after_successor_effective`）须等后继版在**该抽检门店**
+满足独立批准→已发布→`business_adoption=adopted` 后才 `superseded`，此前旧版历史包仍可读。
+串错配方链或后继未生效时拒绝停用。抽检表单占位符使用中性提示，避免与合成样例发现正文撞车导致门店隔离误判。
 抽检列表、历史包签收/抽检行按账号门店授权过滤；无作用范围返回明确「越范围」，
 不披露他店详情。界面展示业务版号（如 V3），避免把内部 `recipe_versions.id` 误读成版号。
-合成样例将获准目标店上的 V3 发布闭环（`published_at` + V2 `retired.at`）写入；
+研发仓会话对抽检/改版/停用与采用配置/读回均校验当前来源研发仓；采用可配置目标限当前租户门店（非任意码），403 不限于门店角色。
+合成样例将获准目标店上的 V3 发布闭环（`published_at` + V2 `retired.at`）写入，并另留「合成待办样例P1」供提交式验收；
 `/gene-handoff` 只读主品项 ID / 业务版号 / 目标店 / 生效与停用时间，发布文案不暗示
 Gene 订货目录已上架。门店采用页店端入口「SOP / 食安 · 当前版本只读材料」指向
 同版本 `history-packet`（可读 SOP/食安/签收），不指向需 `recipe.rd.edit` 的
-`/sop` 写入页；研发编辑入口仍经版本页或采用页「SOP / 食安 · 研发编辑」。门店签收、
+SOP 写入表单；`/sop` 页对 `recipe.rd.edit` 或 `recipe.rd.approve` 开放（POST 绑定仍限编辑；
+独立批准人仅能点食安签核）。研发编辑入口仍经版本页或采用页「SOP / 食安 · 研发编辑」。门店签收、
 抽检与范围内历史包允许 storefront 会话；其余 `recipe_cost` 仍限研发仓。独立合成入口见
 `scripts/rd_p1_synth_serve.sh`（默认 `127.0.0.1:5108` + 工作树内 `synth_p1_db/`，
 **不**挂共享 wdg-systemd）。
@@ -2545,8 +2552,10 @@ flowchart LR
 - `rd_p1_pure` 承接 P1 采用/SOP/食安/试制/抽检 pure 逻辑与 master 表
   `recipe_sop_bindings` / `store_recipe_adoptions` / `recipe_trial_batches` /
   `store_inspection_feedback`；列表/历史包按店隔离与 `gene_handoff_fields` /
-  `inspection_scope_status`；`recipe_cost` 暴露 HTML/JSON 路由（含
-  `/gene-handoff`），合成 seed 在 `scripts/rd_p1_synth_seed.py`。
+  `inspection_scope_status`；抽检改版锁同源仓/同配方链，旧版停用门控
+  `successor_ready_at_store`（独立批准→发布→抽检店 adopted）；`recipe_cost`
+  暴露 HTML/JSON 路由（含 `/gene-handoff`、采用配置限当前 RD 源仓与租户门店），
+  合成 seed 在 `scripts/rd_p1_synth_seed.py`。
 - `wecom_notify_pure` 是**唯一对外通道**：只读 `config` + 标准库 `urllib`，不碰 DB、不碰 Flask 上下文；蓝图把订单字典传进去，它负责渲染 + POST。任何新事件接入都走 `WEBHOOK_EVENT_MAP`（§3.9），不要在蓝图里自己拼 HTTP 请求。
 
 ---

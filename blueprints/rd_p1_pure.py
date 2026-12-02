@@ -641,18 +641,99 @@ def inspection_scope_status(
     }
 
 
-def link_inspection_to_revision(conn, feedback_id: int, resulting_version_id: int) -> dict:
+def _version_row(conn, version_id: int) -> dict | None:
+    row = conn.execute(
+        "SELECT * FROM recipe_versions WHERE id=?", (version_id,),
+    ).fetchone()
+    return dict(row) if row else None
+
+
+def assert_same_recipe_chain(origin: dict, resulting: dict) -> None:
+    """Reject cross-source / cross-recipe / non-successor links."""
+    if (
+        origin["recipe_type"],
+        origin["recipe_id"],
+        origin["source_warehouse_code"],
+    ) != (
+        resulting["recipe_type"],
+        resulting["recipe_id"],
+        resulting["source_warehouse_code"],
+    ):
+        raise ValueError(
+            "改版目标必须与抽检原版同一来源仓与配方链"
+            f"（期望 {origin['source_warehouse_code']}/"
+            f"{origin['recipe_type']}#{origin['recipe_id']}）"
+        )
+    if int(resulting["version"]) <= int(origin["version"]):
+        raise ValueError(
+            f"后继业务版号必须大于原版 V{origin['version']}，"
+            f"实际为 V{resulting['version']}"
+        )
+
+
+def successor_ready_at_store(conn, resulting_version_id: int, warehouse_code: str) -> dict:
+    """Independent-approve → publish → store adoption gate for retiring an older version."""
+    from blueprints.publish_recipe_pure import independently_approved
+
+    resulting = _version_row(conn, resulting_version_id)
+    if resulting is None:
+        raise ValueError("后继版本不存在")
+    snapshot = _loads(resulting.get("snapshot_json"), {})
+    approved = independently_approved(snapshot, resulting)
+    published = resulting["status"] == "published" and bool(resulting.get("published_at"))
+    adoption = store_adoption_status(conn, resulting_version_id, warehouse_code)
+    adopted = adoption.get("business_adoption") == "adopted"
+    ready = bool(approved and published and adopted)
+    return {
+        "ready": ready,
+        "independently_approved": approved,
+        "published": published,
+        "business_adoption": adoption.get("business_adoption"),
+        "warehouse_code": warehouse_code,
+        "resulting_version_id": resulting_version_id,
+        "business_version": resulting["version"],
+        "message": None
+        if ready
+        else (
+            "后继版尚未在目标店生效：须独立批准、发布到目标店，"
+            "且该店 business_adoption=adopted 后才能停用旧版"
+        ),
+    }
+
+
+def link_inspection_to_revision(
+    conn,
+    feedback_id: int,
+    resulting_version_id: int,
+    *,
+    origin_version_id: int,
+) -> dict:
+    """Bind an inspection on ``origin_version_id`` to a same-chain successor version.
+
+    Does **not** retire the origin version; call
+    :func:`retire_version_after_successor_effective` after the successor is
+    independently approved, published, and adopted at the inspecting store.
+    """
     feedback = get_inspection(conn, feedback_id)
     if feedback is None:
         raise ValueError("抽检记录不存在")
     if feedback["status"] not in ("open", "triggered_revision"):
         raise ValueError("抽检已关闭")
-    version = conn.execute(
-        "SELECT id, status FROM recipe_versions WHERE id=?",
-        (resulting_version_id,),
-    ).fetchone()
-    if version is None:
+    if int(feedback["recipe_version_id"]) != int(origin_version_id):
+        raise ValueError("抽检记录不属于 URL 指定的原版，拒绝串链")
+    origin = _version_row(conn, origin_version_id)
+    if origin is None:
+        raise ValueError("原版不存在")
+    resulting = _version_row(conn, resulting_version_id)
+    if resulting is None:
         raise ValueError("改版目标版本不存在")
+    assert_same_recipe_chain(origin, resulting)
+    if resulting["status"] not in ("approved", "published"):
+        raise ValueError("后继版须先独立批准（approved/published）才能关联抽检改版")
+    from blueprints.publish_recipe_pure import independently_approved
+
+    if not independently_approved(_loads(resulting.get("snapshot_json"), {}), resulting):
+        raise ValueError("后继版缺少独立批准凭据，不能关联抽检改版")
     conn.execute(
         """UPDATE store_inspection_feedback
            SET status='triggered_revision', resulting_version_id=?
@@ -662,18 +743,21 @@ def link_inspection_to_revision(conn, feedback_id: int, resulting_version_id: in
     return get_inspection(conn, feedback_id)
 
 
-def retire_version(conn, recipe_version_id: int) -> dict:
-    """Mark an older published version superseded / retired for Gene handoff times."""
-    version = conn.execute(
-        "SELECT * FROM recipe_versions WHERE id=?", (recipe_version_id,),
-    ).fetchone()
+def retire_version(
+    conn,
+    recipe_version_id: int,
+    *,
+    reason: str = "superseded_by_inspection_revision",
+) -> dict:
+    """Low-level supersede marker. Prefer :func:`retire_version_after_successor_effective`."""
+    version = _version_row(conn, recipe_version_id)
     if version is None:
         raise ValueError("版本不存在")
     if version["status"] == "draft":
         raise ValueError("草稿不能标记停用")
     now = now_str()
     snapshot = _loads(version["snapshot_json"], {})
-    snapshot["retired"] = {"at": now, "reason": "superseded_by_inspection_revision"}
+    snapshot["retired"] = {"at": now, "reason": reason}
     conn.execute(
         "UPDATE recipe_versions SET status='superseded', snapshot_json=? WHERE id=? "
         "AND status IN ('published', 'approved', 'superseded')",
@@ -683,6 +767,63 @@ def retire_version(conn, recipe_version_id: int) -> dict:
         "SELECT * FROM recipe_versions WHERE id=?", (recipe_version_id,),
     ).fetchone()
     return dict(row)
+
+
+def retire_version_after_successor_effective(
+    conn,
+    origin_version_id: int,
+    *,
+    feedback_id: int | None = None,
+    resulting_version_id: int | None = None,
+) -> dict:
+    """Retire origin only after linked successor is effective at the inspecting store."""
+    origin = _version_row(conn, origin_version_id)
+    if origin is None:
+        raise ValueError("原版不存在")
+    if feedback_id is not None:
+        feedback = get_inspection(conn, feedback_id)
+        if feedback is None:
+            raise ValueError("抽检记录不存在")
+        if int(feedback["recipe_version_id"]) != int(origin_version_id):
+            raise ValueError("抽检记录不属于该原版")
+        resulting_version_id = feedback.get("resulting_version_id") or resulting_version_id
+        warehouse_code = feedback["warehouse_code"]
+    else:
+        if resulting_version_id is None:
+            raise ValueError("须提供抽检记录或后继版本")
+        row = conn.execute(
+            """SELECT * FROM store_inspection_feedback
+               WHERE recipe_version_id=? AND resulting_version_id=?
+               ORDER BY id DESC LIMIT 1""",
+            (origin_version_id, resulting_version_id),
+        ).fetchone()
+        if row is None:
+            raise ValueError("未找到指向此后继版的抽检关联")
+        feedback = _decorate_inspection(conn, dict(row))
+        warehouse_code = feedback["warehouse_code"]
+    if resulting_version_id is None:
+        raise ValueError("抽检尚未关联后继版，不能停用旧版")
+    resulting = _version_row(conn, resulting_version_id)
+    if resulting is None:
+        raise ValueError("后继版本不存在")
+    assert_same_recipe_chain(origin, resulting)
+    gate = successor_ready_at_store(conn, resulting_version_id, warehouse_code)
+    if not gate["ready"]:
+        raise ValueError(gate["message"])
+    retired = retire_version(
+        conn,
+        origin_version_id,
+        reason=(
+            f"superseded_by_inspection_revision:"
+            f"V{resulting['version']}@{warehouse_code}"
+        ),
+    )
+    return {
+        "origin": retired,
+        "gate": gate,
+        "feedback_id": feedback["id"],
+        "resulting_version_id": resulting_version_id,
+    }
 
 
 def gene_handoff_fields(conn, recipe_version_id: int, warehouse_codes: list[str]) -> dict:

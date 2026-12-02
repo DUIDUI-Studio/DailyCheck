@@ -346,7 +346,8 @@ ROUTE_MATRIX: dict[str, str] = {
     "recipe_cost.recipe_publish_event_action": PLATFORM,
     "recipe_cost.recipe_versions_history": LOGIN,
     # P1 RD adoption / trials / inspection (synth + scoped grants)
-    "recipe_cost.recipe_sop_bind": perm("recipe.rd.edit"),
+    # GET: edit OR approve (approver opens same page to food-safety sign); POST bind gated in-view to edit.
+    "recipe_cost.recipe_sop_bind": LOGIN,
     "recipe_cost.recipe_food_safety_sign": perm("recipe.rd.approve"),
     "recipe_cost.recipe_store_adoptions": LOGIN,
     "recipe_cost.recipe_trial_batches": perm("recipe.rd.edit"),

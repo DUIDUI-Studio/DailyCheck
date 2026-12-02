@@ -112,6 +112,25 @@ def test_trial_recomputes_50_per_kg(conn):
     assert cost["basis"]
 
 
+def _approved_snapshot(*, version_id: int, editor_id: int = 1, approver_id: int = 2):
+    return {
+        "head": {"name": "合成基料", "usable_yield_g": 800},
+        "lines": [],
+        "referenced_ic_snapshots": {},
+        "submission": {
+            "by": editor_id, "at": "2026-12-01 01:00:00", "usable_yield_g": 800,
+        },
+        "cost_freeze": {
+            "at": "2026-12-01 01:01:00",
+            "by": approver_id,
+            "editor_id": editor_id,
+            "edited_at": "2026-12-01 01:00:00",
+            "version_id": version_id,
+        },
+        "editor_ids": [editor_id],
+    }
+
+
 def test_inspection_triggers_revision_and_keeps_v2_history(conn):
     vid = 1
     p1.bind_sop(conn, vid, sop_code="SOP-V2", sop_version=2, allergens=["牛奶"])
@@ -126,17 +145,54 @@ def test_inspection_triggers_revision_and_keeps_v2_history(conn):
     fb = p1.file_inspection_feedback(
         conn, vid, warehouse_code="mock_a", finding="偏淡", user_id=11,
     )
-    # Create V3 row.
+    # Create V3 on same chain with independent approval evidence.
     conn.execute(
         """INSERT INTO recipe_versions
            (recipe_type, recipe_id, source_warehouse_code, version, status,
             snapshot_json, created_by, created_at)
-           VALUES ('ic_recipe', 7, 'mock_rd', 3, 'approved', '{}', 1, '2026-12-01 01:00:00')"""
+           VALUES ('ic_recipe', 7, 'mock_rd', 3, 'approved', ?, 1, '2026-12-01 01:00:00')""",
+        (json.dumps(_approved_snapshot(version_id=0)),),
     )
     v3 = conn.execute("SELECT id FROM recipe_versions WHERE version=3").fetchone()["id"]
-    p1.link_inspection_to_revision(conn, fb["id"], v3)
-    retired = p1.retire_version(conn, vid)
-    assert retired["status"] == "superseded"
+    conn.execute(
+        "UPDATE recipe_versions SET snapshot_json=? WHERE id=?",
+        (json.dumps(_approved_snapshot(version_id=v3)), v3),
+    )
+    # Wrong chain / premature retire must fail.
+    conn.execute(
+        """INSERT INTO recipe_versions
+           (recipe_type, recipe_id, source_warehouse_code, version, status,
+            snapshot_json, created_by, created_at)
+           VALUES ('ic_recipe', 99, 'other_rd', 1, 'approved', ?, 1, '2026-12-01 01:00:00')""",
+        (json.dumps(_approved_snapshot(version_id=0)),),
+    )
+    other = conn.execute(
+        "SELECT id FROM recipe_versions WHERE recipe_id=99",
+    ).fetchone()["id"]
+    conn.execute(
+        "UPDATE recipe_versions SET snapshot_json=? WHERE id=?",
+        (json.dumps(_approved_snapshot(version_id=other)), other),
+    )
+    with pytest.raises(ValueError, match="同一来源仓与配方链"):
+        p1.link_inspection_to_revision(
+            conn, fb["id"], other, origin_version_id=vid,
+        )
+    p1.link_inspection_to_revision(
+        conn, fb["id"], v3, origin_version_id=vid,
+    )
+    with pytest.raises(ValueError, match="尚未在目标店生效"):
+        p1.retire_version_after_successor_effective(conn, vid, feedback_id=fb["id"])
+    # Publish + adopt V3 at inspecting store, then retire is allowed.
+    conn.execute(
+        "UPDATE recipe_versions SET status='published', published_at=? WHERE id=?",
+        ("2026-12-01 02:00:00", v3),
+    )
+    p1.bind_sop(conn, v3, sop_code="SOP-V3", sop_version=3, allergens=["牛奶"])
+    p1.sign_food_safety(conn, v3, user_id=2, editor_id=1)
+    p1.configure_store_adoption(conn, v3, "mock_a", user_id=9)
+    p1.acknowledge_store_adoption(conn, v3, "mock_a", user_id=11)
+    retired = p1.retire_version_after_successor_effective(conn, vid, feedback_id=fb["id"])
+    assert retired["origin"]["status"] == "superseded"
     packet = p1.historical_version_packet(conn, vid)
     assert packet["sop"]["sop_code"] == "SOP-V2"
     assert packet["approval"]["by"] == 2

@@ -158,6 +158,133 @@ try {
     no_a_finding: !text.includes("口感偏淡"),
   };
 
+  // Walkthrough sample: unfinished → submit → visible results.
+  if (paths.walk_trials && paths.walk_sop && paths.walk_adoptions && paths.walk_inspections) {
+    await logout(page);
+    await login(page, env.usernames.editor, passwords.carl_rd_editor, "合成研发仓");
+    await page.goto(`${base}${paths.walk_trials}`, { waitUntil: "domcontentloaded" });
+    await page.fill('input[name="batch_code"]', "TB-WALK-001");
+    await page.fill('input[name="purchase_batch_cost"]', "40");
+    await page.fill('input[name="actual_yield_kg"]', "0.8");
+    await page.fill('input[name="blind_score"]', "4.6");
+    await Promise.all([
+      page.waitForNavigation({ waitUntil: "domcontentloaded" }).catch(() => null),
+      page.click('button[type="submit"]'),
+    ]);
+    text = await page.locator("body").innerText();
+    evidence.checks.walk_trial_submit = {
+      has_batch: text.includes("TB-WALK-001"),
+      has_50: text.includes("50"),
+      has_blind: text.includes("4.6"),
+    };
+
+    await page.goto(`${base}${paths.walk_sop}`, { waitUntil: "domcontentloaded" });
+    await page.fill('input[name="sop_code"]', "SOP-WALK");
+    await page.fill('input[name="allergens"]', "牛奶");
+    await page.fill('input[name="content_summary"]', "待办样例同版 SOP");
+    await Promise.all([
+      page.waitForNavigation({ waitUntil: "domcontentloaded" }).catch(() => null),
+      page.click('button[type="submit"]'),
+    ]);
+    text = await page.locator("body").innerText();
+    evidence.checks.walk_sop_bind = {
+      has_sop: text.includes("SOP-WALK"),
+      unsigned: /未签核/.test(text),
+    };
+
+    await logout(page);
+    await login(page, env.usernames.approver, passwords.carl_rd_approver, "合成研发仓");
+    await page.goto(`${base}${paths.walk_sop}`, { waitUntil: "domcontentloaded" });
+    const signBtn = page.getByRole("button", { name: /独立食安签核/ });
+    if (await signBtn.count()) {
+      await Promise.all([
+        page.waitForNavigation({ waitUntil: "domcontentloaded" }).catch(() => null),
+        signBtn.click(),
+      ]);
+    }
+    text = await page.locator("body").innerText();
+    evidence.checks.walk_food_safety = {
+      signed: /未签核/.test(text) === false && /食安签核|已签|签核完成|#\d+/.test(text),
+      status: (await page.url()),
+    };
+
+    await logout(page);
+    await login(page, env.usernames.store_a, passwords.carl_store_a, "模拟门店 A");
+    await page.goto(`${base}${paths.walk_adoptions}?warehouse_codes=mock_a`, {
+      waitUntil: "domcontentloaded",
+    });
+    const ackFormBtn = page.locator('form:has(input[name="action"][value="ack"]) button[type="submit"]').first();
+    if (await ackFormBtn.count()) {
+      await Promise.all([
+        page.waitForNavigation({ waitUntil: "domcontentloaded" }).catch(() => null),
+        ackFormBtn.click(),
+      ]);
+    }
+    text = await page.locator("body").innerText();
+    // Match business_adoption cell value, not the help text mentioning `adopted`.
+    evidence.checks.walk_store_ack = {
+      adopted: /业务采用[\s\S]{0,80}\badopted\b/.test(text) ||
+        /\bmock_a\b[\s\S]{0,120}\badopted\b/.test(text),
+    };
+
+    await page.goto(`${base}${paths.walk_inspections}`, { waitUntil: "domcontentloaded" });
+    const findingInput = page.locator('input[name="finding"]');
+    if (await findingInput.count()) {
+      await findingInput.fill("待办样例抽检发现-质地偏稠");
+      await Promise.all([
+        page.waitForNavigation({ waitUntil: "domcontentloaded" }).catch(() => null),
+        page.click('button:has-text("提交抽检")'),
+      ]);
+    }
+    text = await page.locator("body").innerText();
+    evidence.checks.walk_inspection_file = {
+      sees_finding: text.includes("质地偏稠"),
+    };
+
+    await logout(page);
+    await login(page, env.usernames.editor, passwords.carl_rd_editor, "合成研发仓");
+    await page.goto(`${base}${paths.walk_inspections}`, { waitUntil: "domcontentloaded" });
+    // Cross-recipe chain must fail (base sample V3 internal id).
+    const foreignId = String((env.version_ids && env.version_ids.v3) || "4");
+    await page.fill('input[name="resulting_version_id"]', foreignId);
+    const [reviseResp] = await Promise.all([
+      page.waitForResponse((r) => r.url().includes("/inspections") && r.request().method() === "POST").catch(() => null),
+      page.click('button:has-text("关联后继版")'),
+    ]);
+    let reviseBody = "";
+    try {
+      reviseBody = reviseResp ? await reviseResp.text() : "";
+    } catch (_) {
+      reviseBody = "";
+    }
+    text = await page.locator("body").innerText().catch(() => "");
+    const combined = `${reviseBody}\n${text}`;
+    evidence.checks.walk_wrong_chain = {
+      rejected:
+        /同一来源仓与配方链|配方链/.test(combined) ||
+        (reviseResp && reviseResp.status() >= 400),
+      status: reviseResp ? reviseResp.status() : null,
+      still_open: combined.includes("质地偏稠") || text.includes("质地偏稠"),
+    };
+
+    await page.goto(`${base}${paths.history_v2}`, { waitUntil: "domcontentloaded" });
+    text = await page.locator("body").innerText();
+    evidence.checks.walk_history_after_retire_gate = {
+      v2_history_readable: text.includes("SOP") && text.includes("superseded"),
+    };
+  }
+
+  const walkOk = !paths.walk_trials || Boolean(
+    evidence.checks.walk_trial_submit?.has_batch &&
+      evidence.checks.walk_trial_submit?.has_50 &&
+      evidence.checks.walk_sop_bind?.has_sop &&
+      evidence.checks.walk_food_safety?.signed &&
+      evidence.checks.walk_store_ack?.adopted &&
+      evidence.checks.walk_inspection_file?.sees_finding &&
+      evidence.checks.walk_wrong_chain?.rejected &&
+      evidence.checks.walk_history_after_retire_gate?.v2_history_readable,
+  );
+
   evidence.ok = Boolean(
     evidence.checks.editor_adoptions.adopted &&
       evidence.checks.editor_adoptions.pending_ack &&
@@ -175,7 +302,8 @@ try {
       !evidence.checks.store_b_not_adopted.labeled_fully_adopted_aggregate &&
       evidence.checks.store_b_inspections_isolated.no_a_finding &&
       evidence.checks.store_c_out_of_scope.has_out_of_scope &&
-      evidence.checks.store_c_out_of_scope.no_a_finding,
+      evidence.checks.store_c_out_of_scope.no_a_finding &&
+      walkOk,
   );
 } catch (err) {
   evidence.notes.push(String(err && err.stack ? err.stack : err));
