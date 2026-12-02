@@ -1,0 +1,94 @@
+{% extends "recipe_cost/base_recipe.html" %}
+{% block title %}抽检与改版 · V{{ version.version }}{% endblock %}
+{% block recipe_content %}
+<div class="list-head">
+  <h2>门店抽检 / 改版 · V{{ version.version }}</h2>
+  <a class="btn" href="{{ url_for('recipe_cost.recipe_versions_history', recipe_type=recipe_type, recipe_id=recipe_id) }}">← 版本历史</a>
+</div>
+
+<p class="muted">仅<strong>已采用</strong>门店可触发抽检改版。Gene 订货上架状态不在此写入；交接仅品项/版本/门店/生效停用时间。</p>
+
+{% if scope and scope.access == 'out_of_scope' %}
+<div class="flash flash-error" role="alert">
+  <strong>越范围</strong>：{{ scope.message }}
+</div>
+{% else %}
+
+{% if inspections %}
+<table>
+  <tr><th>ID</th><th>门店</th><th>发现</th><th>状态</th><th>改版（业务版号）</th><th>时间</th></tr>
+  {% for row in inspections %}
+  <tr>
+    <td>#{{ row.id }}</td>
+    <td>{{ row.warehouse_code }}</td>
+    <td>{{ row.finding }}</td>
+    <td>{{ row.status }}</td>
+    <td>
+      {% if row.resulting_business_version %}
+        {{ row.resulting_business_version }}
+        <span class="muted">（内部 id={{ row.resulting_version_internal_id }}）</span>
+      {% else %}
+        —
+      {% endif %}
+    </td>
+    <td>{{ row.created_at }}</td>
+  </tr>
+  {% endfor %}
+</table>
+{% else %}
+<p class="muted">当前授权范围内无抽检记录。</p>
+{% endif %}
+
+{% if allowed_stores %}
+<h3>登记抽检</h3>
+<form method="post">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <input type="hidden" name="action" value="file">
+  <select name="warehouse_code">
+    {% for code in allowed_stores %}
+    <option value="{{ code }}">{{ code }}</option>
+    {% endfor %}
+  </select>
+  <label>发现 <input name="finding" required placeholder="口感偏淡，建议改版"></label>
+  <button class="btn" type="submit">提交抽检</button>
+</form>
+{% endif %}
+
+{% if can_edit and inspections %}
+<h3>关联改版并停用本版</h3>
+<form method="post">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <input type="hidden" name="action" value="revise">
+  <label>抽检 ID
+    <select name="feedback_id">
+      {% for row in inspections %}
+      <option value="{{ row.id }}">#{{ row.id }} · {{ row.warehouse_code }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <label>新版本内部 ID（关联后页面显示业务版号如 V3）
+    <input name="resulting_version_id" type="number" required placeholder="recipe_versions.id">
+  </label>
+  <button class="btn" type="submit">关联新版并停用旧版</button>
+</form>
+{% endif %}
+
+{% if history %}
+<h3>历史回查包（本版 · 已按店隔离）</h3>
+<p>
+  <a href="{{ url_for('recipe_cost.recipe_history_packet', recipe_type=recipe_type, recipe_id=recipe_id, version_id=version.id) }}">打开历史包</a>
+  · SOP={{ '有' if history.sop else '无' }}
+  · 试制={{ history.trials | length }}
+  · 签收={{ history.adoptions | length }}
+  · 批准={{ '有' if history.approval else '无' }}
+  · 抽检={{ history.inspections | length }}
+</p>
+{% if can_edit %}
+<p>
+  <a href="{{ url_for('recipe_cost.recipe_gene_handoff', recipe_type=recipe_type, recipe_id=recipe_id, version_id=version.id) }}">Gene 交接字段</a>
+</p>
+{% endif %}
+{% endif %}
+
+{% endif %}
+{% endblock %}

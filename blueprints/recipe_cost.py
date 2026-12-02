@@ -77,6 +77,15 @@ def _stamp() -> str:
     return datetime.now().strftime("%Y%m%d-%H%M%S")
 
 
+# P1 store-facing surfaces (adoption ack / inspection file) must work under a
+# storefront warehouse session; everything else stays RD-only.
+_P1_STOREFRONT_OK = frozenset({
+    "recipe_cost.recipe_store_adoptions",
+    "recipe_cost.recipe_inspections",
+    "recipe_cost.recipe_history_packet",
+})
+
+
 @bp.before_request
 def _require_rd():
     """Recipe-cost module is RD-only; storefronts don't need it (their inventory
@@ -85,6 +94,8 @@ def _require_rd():
 
     from permissions import WAREHOUSE_EXEMPT
     if request.endpoint in WAREHOUSE_EXEMPT or request.endpoint is None:
+        return None
+    if request.endpoint in _P1_STOREFRONT_OK:
         return None
     if g.user is not None and g.user["is_admin"]:
         return None
@@ -1682,11 +1693,17 @@ def _handle_recipe_publish(recipe_type: str, recipe_id: int):
         "event_id": result["event_id"], "status": result["status"], "targets": codes,
     })
     successes = sum(row["status"] == "success" for row in result["per_warehouse"])
+    published = master.execute(
+        "SELECT version FROM recipe_versions WHERE id=?", (version_id,),
+    ).fetchone()
+    biz = f"V{published['version']}" if published else f"id={version_id}"
     if successes:
         try:
             user_ids = [row["id"] for row in master.execute("SELECT id FROM users WHERE is_admin=1")]
             emit_event(
-                master, "recipe_published", summary or f"配方 V{version_id} 写入 {successes} 家门店",
+                master,
+                "recipe_published",
+                summary or f"配方 {biz} 已写入获准门店配方库（不含 Gene 订货上架）",
                 target_url=_history_url(recipe_type, recipe_id), user_ids=user_ids,
             )
             master.commit()
@@ -1694,7 +1711,10 @@ def _handle_recipe_publish(recipe_type: str, recipe_id: int):
             master.rollback()
             audit("recipe_cost.recipe_publish.notify_failed", recipe_type, recipe_id,
                   {"error": str(exc)})
-    flash(f"发布完成：{successes}/{len(result['per_warehouse'])} 家门店写入成功")
+    flash(
+        f"发布完成：{biz} 已写入 {successes}/{len(result['per_warehouse'])} 家获准门店配方库；"
+        "Gene 订货目录上架由 Gene 侧维护，本操作不表示已上架。"
+    )
     return redirect(_history_url(recipe_type, recipe_id))
 
 
@@ -1733,6 +1753,555 @@ def recipe_publish_event_action(recipe_type, recipe_id, event_id, action):
 @require_platform_admin
 def ic_recipe_publish(ic_recipe_id: int):
     return _handle_recipe_publish("ic_recipe", ic_recipe_id)
+
+
+# ---------------------------------------------------------------------------
+# P1: SOP / 过敏原 / 食安 / 逐店采用 / 试制 / 抽检改版
+# ---------------------------------------------------------------------------
+
+def _p1_master():
+    from blueprints.rd_p1_pure import ensure_p1_tables
+
+    master = get_master_db()
+    ensure_p1_tables(master)
+    return master
+
+
+def _user_store_codes() -> set[str]:
+    master = get_master_db()
+    if g.user["is_admin"]:
+        rows = master.execute(
+            "SELECT code FROM warehouses WHERE warehouse_type='storefront'",
+        )
+        return {row[0] for row in rows}
+    rows = master.execute(
+        """SELECT w.code FROM warehouses w
+           JOIN warehouse_users wu ON wu.warehouse_id=w.id
+           WHERE w.warehouse_type='storefront' AND wu.user_id=?""",
+        (g.user["id"],),
+    )
+    return {row[0] for row in rows}
+
+
+@bp.route(
+    "/recipe-cost/<recipe_type>/<int:recipe_id>/versions/<int:version_id>/sop",
+    methods=["GET", "POST"],
+)
+@require_permission("recipe.rd.edit")
+def recipe_sop_bind(recipe_type, recipe_id, version_id):
+    from blueprints.rd_p1_pure import bind_sop, get_sop_binding, pending_reasons_for_version
+
+    master = _p1_master()
+    version = _source_version(master, recipe_type, recipe_id, version_id)
+    if request.method == "POST":
+        allergens = [part.strip() for part in request.form.get("allergens", "").split(",") if part.strip()]
+        try:
+            binding = bind_sop(
+                master,
+                version_id,
+                sop_code=request.form.get("sop_code", ""),
+                sop_version=int(request.form.get("sop_version") or 0),
+                allergens=allergens,
+                content_summary=request.form.get("content_summary"),
+            )
+            master.commit()
+            audit("recipe_cost.sop_bind", recipe_type, recipe_id, {
+                "version_id": version_id, "sop": binding["sop_code"],
+            })
+            flash("已绑定同版 SOP / 过敏原（食安需独立签核）")
+            return redirect(url_for(
+                "recipe_cost.recipe_sop_bind",
+                recipe_type=recipe_type, recipe_id=recipe_id, version_id=version_id,
+            ))
+        except ValueError as exc:
+            master.rollback()
+            return {"error": str(exc)}, 409
+    binding = get_sop_binding(master, version_id)
+    return render_template(
+        "recipe_cost/sop_bind.html",
+        recipe_type=recipe_type,
+        recipe_id=recipe_id,
+        version=version,
+        binding=binding,
+        pending_reasons=pending_reasons_for_version(master, version_id),
+        can_food_safety=has_permission("recipe.rd.approve"),
+    )
+
+
+@bp.route(
+    "/recipe-cost/<recipe_type>/<int:recipe_id>/versions/<int:version_id>/food-safety",
+    methods=["POST"],
+)
+@require_permission("recipe.rd.approve")
+def recipe_food_safety_sign(recipe_type, recipe_id, version_id):
+    from blueprints.rd_p1_pure import sign_food_safety
+
+    master = _p1_master()
+    version = _source_version(master, recipe_type, recipe_id, version_id)
+    try:
+        sign_food_safety(
+            master, version_id, user_id=g.user["id"], editor_id=version["created_by"],
+        )
+        master.commit()
+    except ValueError as exc:
+        master.rollback()
+        return {"error": str(exc)}, 409
+    audit("recipe_cost.food_safety_sign", recipe_type, recipe_id, {"version_id": version_id})
+    flash("食安签核完成")
+    return redirect(url_for(
+        "recipe_cost.recipe_sop_bind",
+        recipe_type=recipe_type, recipe_id=recipe_id, version_id=version_id,
+    ))
+
+
+@bp.route(
+    "/recipe-cost/<recipe_type>/<int:recipe_id>/versions/<int:version_id>/adoptions",
+    methods=["GET", "POST"],
+)
+@require_login
+def recipe_store_adoptions(recipe_type, recipe_id, version_id):
+    """RD configures targets; store users ack their own store only."""
+    from blueprints.publish_recipe_pure import RECIPE_TYPES, get_version
+    from blueprints.rd_p1_pure import (
+        acknowledge_store_adoption,
+        configure_store_adoption,
+        store_adoption_status,
+    )
+
+    if recipe_type not in RECIPE_TYPES:
+        abort(404)
+    master = _p1_master()
+    version = get_version(master, version_id)
+    if version is None or version["recipe_type"] != recipe_type or version["recipe_id"] != recipe_id:
+        abort(404)
+
+    allowed_stores = _user_store_codes()
+    can_configure = has_permission("recipe.rd.edit") and g.get("warehouse") and (
+        g.warehouse["warehouse_type"] == "rd"
+    )
+
+    if request.method == "POST":
+        action = request.form.get("action")
+        code = request.form.get("warehouse_code", "").strip()
+        if action == "configure":
+            if not can_configure:
+                abort(403)
+            _source_version(master, recipe_type, recipe_id, version_id)
+            try:
+                configure_store_adoption(
+                    master, version_id, code, user_id=g.user["id"],
+                )
+                master.commit()
+            except ValueError as exc:
+                master.rollback()
+                return {"error": str(exc)}, 409
+            flash(f"已配置门店采用目标：{code}（待签收，不算已采用）")
+        elif action == "ack":
+            if code not in allowed_stores:
+                abort(403)
+            try:
+                acknowledge_store_adoption(
+                    master, version_id, code, user_id=g.user["id"],
+                    training_completed=request.form.get("training_completed") == "1",
+                )
+                master.commit()
+            except ValueError as exc:
+                master.rollback()
+                return {"error": str(exc)}, 409
+            flash(f"{code} 培训签收完成 → 业务采用=adopted")
+        else:
+            abort(400)
+        return redirect(url_for(
+            "recipe_cost.recipe_store_adoptions",
+            recipe_type=recipe_type, recipe_id=recipe_id, version_id=version_id,
+            warehouse_codes=request.args.getlist("warehouse_codes") or None,
+        ))
+
+    codes = request.args.getlist("warehouse_codes")
+    if not codes:
+        if can_configure:
+            codes = [w["code"] for w in _list_storefront_warehouses()]
+        else:
+            codes = sorted(allowed_stores)
+    rows = []
+    for code in codes:
+        if code not in allowed_stores and not g.user["is_admin"] and not can_configure:
+            rows.append({
+                "warehouse_code": code,
+                "adoption_status": "unauthorized",
+                "business_adoption": "forbidden",
+                "pending_reasons": ["越权：当前账号无权查看该门店"],
+                "version": version["version"],
+            })
+            continue
+        if can_configure or code in allowed_stores or g.user["is_admin"]:
+            rows.append(store_adoption_status(master, version_id, code))
+        else:
+            rows.append({
+                "warehouse_code": code,
+                "adoption_status": "unauthorized",
+                "business_adoption": "forbidden",
+                "pending_reasons": ["越权"],
+                "version": version["version"],
+            })
+    # Never label pending_ack as adopted in aggregate.
+    if any(r.get("business_adoption") == "adopted" for r in rows) and any(
+        r.get("business_adoption") == "pending_ack" for r in rows
+    ):
+        aggregate = "mixed"
+    elif rows and all(r.get("business_adoption") == "adopted" for r in rows):
+        aggregate = "adopted"
+    else:
+        aggregate = "not_fully_adopted"
+
+    wh_db = get_warehouse_db() if g.get("warehouse") else None
+    recipe_name = f"#{recipe_id}"
+    if wh_db is not None and g.warehouse and g.warehouse["warehouse_type"] == "rd":
+        table = "ic_recipes" if recipe_type == "ic_recipe" else "recipes"
+        head = wh_db.execute(f"SELECT name FROM {table} WHERE id=?", (recipe_id,)).fetchone()
+        if head:
+            recipe_name = head[0]
+
+    payload = {
+        "stores": rows,
+        "business_adoption_aggregate": aggregate,
+        "version": dict(version),
+    }
+    if request.args.get("format") == "json":
+        return payload
+    return render_template(
+        "recipe_cost/store_adoptions.html",
+        recipe_type=recipe_type,
+        recipe_id=recipe_id,
+        recipe_name=recipe_name,
+        version=version,
+        stores=rows,
+        aggregate=aggregate,
+        can_configure=can_configure,
+        allowed_stores=sorted(allowed_stores),
+        available_warehouses=_list_storefront_warehouses() if can_configure else [],
+    )
+
+
+@bp.route(
+    "/recipe-cost/<recipe_type>/<int:recipe_id>/versions/<int:version_id>/trials",
+    methods=["GET", "POST"],
+)
+@require_permission("recipe.rd.edit")
+def recipe_trial_batches(recipe_type, recipe_id, version_id):
+    from blueprints.rd_p1_pure import (
+        create_trial_batch,
+        freeze_cost_from_trial,
+        list_trial_batches,
+    )
+
+    master = _p1_master()
+    version = _source_version(master, recipe_type, recipe_id, version_id)
+    if request.method == "POST":
+        ingredients = []
+        names = request.form.getlist("ing_name")
+        qtys = request.form.getlist("ing_qty")
+        units = request.form.getlist("ing_unit")
+        for name, qty, unit in zip(names, qtys, units, strict=False):
+            if not name.strip():
+                continue
+            ingredients.append({"name": name.strip(), "qty": float(qty), "unit": unit.strip()})
+        try:
+            purchase = float(request.form.get("purchase_batch_cost") or 0)
+            batch = create_trial_batch(
+                master,
+                version_id,
+                batch_code=request.form.get("batch_code", ""),
+                ingredients=ingredients,
+                target_yield_kg=float(request.form.get("target_yield_kg") or 0),
+                actual_yield_kg=float(request.form.get("actual_yield_kg") or 0),
+                blind_score=float(request.form["blind_score"]) if request.form.get("blind_score") else None,
+                deviation_note=request.form.get("deviation_note"),
+                disposition=request.form.get("disposition"),
+                change_reason=request.form.get("change_reason"),
+                purchase_batch_cost=purchase,
+                user_id=g.user["id"],
+            )
+            cost = freeze_cost_from_trial(
+                purchase_batch_cost=purchase,
+                actual_yield_kg=batch["actual_yield_kg"],
+            )
+            master.commit()
+            audit("recipe_cost.trial_batch", recipe_type, recipe_id, {
+                "version_id": version_id, "batch_id": batch["id"], "cost": cost,
+            })
+            flash(
+                f"试制批次已登记；复算采购单位成本="
+                f"{cost['unit_cost_per_kg_purchase']} 元/kg"
+                if cost["unit_cost_per_kg_purchase"] is not None
+                else "试制批次已登记（出成无效，未产出单位成本）"
+            )
+        except (ValueError, TypeError) as exc:
+            master.rollback()
+            return {"error": str(exc)}, 409
+        return redirect(url_for(
+            "recipe_cost.recipe_trial_batches",
+            recipe_type=recipe_type, recipe_id=recipe_id, version_id=version_id,
+        ))
+    batches = list_trial_batches(master, version_id)
+    costs = [
+        {
+            **batch,
+            "cost": freeze_cost_from_trial(
+                purchase_batch_cost=float(batch.get("purchase_batch_cost") or 0),
+                actual_yield_kg=batch.get("actual_yield_kg") or 0,
+            ),
+        }
+        for batch in batches
+    ]
+    return render_template(
+        "recipe_cost/trial_batches.html",
+        recipe_type=recipe_type,
+        recipe_id=recipe_id,
+        version=version,
+        batches=costs,
+    )
+
+
+def _p1_scope_codes(*, rd_can_see_all_authorized: bool = True) -> tuple[set[str], bool]:
+    """Return (allowed storefront codes, is_rd_viewer)."""
+    allowed = _user_store_codes()
+    is_rd = bool(
+        has_permission("recipe.rd.edit")
+        or has_permission("recipe.rd.approve")
+        or g.user["is_admin"]
+    )
+    if g.user["is_admin"] and rd_can_see_all_authorized:
+        return allowed, True
+    return allowed, is_rd
+
+
+@bp.route(
+    "/recipe-cost/<recipe_type>/<int:recipe_id>/versions/<int:version_id>/inspections",
+    methods=["GET", "POST"],
+)
+@require_login
+def recipe_inspections(recipe_type, recipe_id, version_id):
+    from blueprints.publish_recipe_pure import RECIPE_TYPES, get_version
+    from blueprints.rd_p1_pure import (
+        file_inspection_feedback,
+        historical_version_packet,
+        inspection_scope_status,
+        link_inspection_to_revision,
+        list_inspections,
+        retire_version,
+    )
+
+    if recipe_type not in RECIPE_TYPES:
+        abort(404)
+    master = _p1_master()
+    version = get_version(master, version_id)
+    if version is None or version["recipe_type"] != recipe_type or version["recipe_id"] != recipe_id:
+        abort(404)
+
+    allowed_stores, is_rd = _p1_scope_codes()
+
+    if request.method == "POST":
+        action = request.form.get("action")
+        if action == "file":
+            code = request.form.get("warehouse_code", "").strip()
+            if code not in allowed_stores and not has_permission("recipe.rd.edit"):
+                abort(403)
+            try:
+                feedback = file_inspection_feedback(
+                    master, version_id,
+                    warehouse_code=code,
+                    finding=request.form.get("finding", ""),
+                    user_id=g.user["id"],
+                )
+                master.commit()
+                flash(f"抽检已登记 #{feedback['id']}")
+            except ValueError as exc:
+                master.rollback()
+                return {"error": str(exc)}, 409
+        elif action == "revise":
+            if not has_permission("recipe.rd.edit"):
+                abort(403)
+            feedback_id = request.form.get("feedback_id", type=int)
+            new_version_id = request.form.get("resulting_version_id", type=int)
+            try:
+                linked = link_inspection_to_revision(master, feedback_id, new_version_id)
+                retire_version(master, version_id)
+                master.commit()
+                label = linked.get("resulting_business_version") or f"id={new_version_id}"
+                flash(f"已关联改版 {label} 并停用旧版；历史 SOP/批准/批次/签收仍可回查")
+            except ValueError as exc:
+                master.rollback()
+                return {"error": str(exc)}, 409
+        else:
+            abort(400)
+        return redirect(url_for(
+            "recipe_cost.recipe_inspections",
+            recipe_type=recipe_type, recipe_id=recipe_id, version_id=version_id,
+        ))
+
+    scope = inspection_scope_status(
+        master, version_id,
+        allowed_warehouse_codes=allowed_stores,
+        is_rd_viewer=is_rd,
+    )
+    if scope["access"] == "out_of_scope":
+        payload = {
+            "access": "out_of_scope",
+            "message": scope["message"],
+            "business_version": scope["business_version"],
+            "inspections": [],
+            "history": None,
+        }
+        if request.args.get("format") == "json":
+            return payload, 403
+        return render_template(
+            "recipe_cost/inspections.html",
+            recipe_type=recipe_type,
+            recipe_id=recipe_id,
+            version=version,
+            inspections=[],
+            history=None,
+            scope=scope,
+            can_edit=False,
+            allowed_stores=[],
+        ), 403
+
+    filter_codes = None if (is_rd and g.user["is_admin"]) else set(scope["allowed_warehouse_codes"])
+    if is_rd and not g.user["is_admin"]:
+        filter_codes = set(scope["allowed_warehouse_codes"])
+    rows = list_inspections(master, version_id, warehouse_codes=filter_codes)
+    packet = historical_version_packet(
+        master, version_id, allowed_warehouse_codes=filter_codes,
+    )
+    if request.args.get("format") == "json":
+        return {
+            "access": "ok",
+            "business_version": scope["business_version"],
+            "inspections": rows,
+            "history": {
+                **packet,
+                "version": {
+                    k: packet["version"][k]
+                    for k in (
+                        "id", "version", "status", "created_at", "published_at",
+                        "created_by", "business_version_label",
+                    )
+                    if k in packet["version"]
+                },
+            },
+        }
+    return render_template(
+        "recipe_cost/inspections.html",
+        recipe_type=recipe_type,
+        recipe_id=recipe_id,
+        version=version,
+        inspections=rows,
+        history=packet,
+        scope=scope,
+        can_edit=has_permission("recipe.rd.edit"),
+        allowed_stores=sorted(scope["allowed_warehouse_codes"]),
+    )
+
+
+@bp.route("/recipe-cost/<recipe_type>/<int:recipe_id>/versions/<int:version_id>/history-packet")
+@require_login
+def recipe_history_packet(recipe_type, recipe_id, version_id):
+    from blueprints.publish_recipe_pure import RECIPE_TYPES, get_version
+    from blueprints.rd_p1_pure import historical_version_packet, inspection_scope_status
+
+    if recipe_type not in RECIPE_TYPES:
+        abort(404)
+    master = _p1_master()
+    version = get_version(master, version_id)
+    if version is None or version["recipe_type"] != recipe_type or version["recipe_id"] != recipe_id:
+        abort(404)
+    allowed_stores, is_rd = _p1_scope_codes()
+    if not (is_rd or allowed_stores):
+        abort(403)
+    scope = inspection_scope_status(
+        master, version_id,
+        allowed_warehouse_codes=allowed_stores,
+        is_rd_viewer=is_rd,
+    )
+    if scope["access"] == "out_of_scope":
+        payload = {
+            "access": "out_of_scope",
+            "message": scope["message"],
+            "business_version": scope["business_version"],
+        }
+        if request.args.get("format") == "json":
+            return payload, 403
+        return render_template(
+            "recipe_cost/history_packet.html",
+            recipe_type=recipe_type,
+            recipe_id=recipe_id,
+            packet=None,
+            scope=scope,
+        ), 403
+    filter_codes = None if (is_rd and g.user["is_admin"]) else set(scope["allowed_warehouse_codes"])
+    if is_rd and not g.user["is_admin"]:
+        filter_codes = set(scope["allowed_warehouse_codes"])
+    packet = historical_version_packet(
+        master, version_id, allowed_warehouse_codes=filter_codes,
+    )
+    if request.args.get("format") == "json":
+        # Strip raw snapshot blob for readability; keep status/ids.
+        slim = {
+            "access": "ok",
+            **packet,
+            "version": {
+                k: packet["version"][k]
+                for k in (
+                    "id", "version", "status", "created_at", "published_at",
+                    "created_by", "business_version_label",
+                )
+                if k in packet["version"]
+            },
+        }
+        return slim
+    return render_template(
+        "recipe_cost/history_packet.html",
+        recipe_type=recipe_type,
+        recipe_id=recipe_id,
+        packet=packet,
+        scope=scope,
+    )
+
+
+@bp.route("/recipe-cost/<recipe_type>/<int:recipe_id>/versions/<int:version_id>/gene-handoff")
+@require_login
+def recipe_gene_handoff(recipe_type, recipe_id, version_id):
+    """Minimal Gene handoff read model: item / business version / store / times."""
+    from blueprints.publish_recipe_pure import RECIPE_TYPES, get_version
+    from blueprints.rd_p1_pure import gene_handoff_fields
+
+    if recipe_type not in RECIPE_TYPES:
+        abort(404)
+    if not (
+        has_permission("recipe.rd.edit")
+        or has_permission("recipe.rd.approve")
+        or g.user["is_admin"]
+    ):
+        abort(403)
+    master = _p1_master()
+    version = get_version(master, version_id)
+    if version is None or version["recipe_type"] != recipe_type or version["recipe_id"] != recipe_id:
+        abort(404)
+    allowed_stores, _is_rd = _p1_scope_codes()
+    codes = request.args.getlist("warehouse_codes") or sorted(allowed_stores)
+    if not g.user["is_admin"]:
+        codes = [c for c in codes if c in allowed_stores]
+    handoff = gene_handoff_fields(master, version_id, codes)
+    if request.args.get("format") == "json":
+        return handoff
+    return render_template(
+        "recipe_cost/gene_handoff.html",
+        recipe_type=recipe_type,
+        recipe_id=recipe_id,
+        version=version,
+        handoff=handoff,
+    )
 
 
 # ---------------------------------------------------------------------------

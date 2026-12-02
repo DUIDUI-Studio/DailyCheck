@@ -906,6 +906,67 @@ MASTER_SCHEMA += DELIVERY_ITEMS_DDL + ";\n" + ITEM_ROUTING_DDL + ";\n"
 MASTER_SCHEMA += FEEDBACK_DELIVERY_RECEIPTS_DDL + ";\n"
 MASTER_SCHEMA += ";\n".join(MCP_POLICY_DDL + ROUTING_DDL) + ";\n"
 
+# P1 RD center: SOP/allergen/food-safety, per-store adoption, trials, inspection.
+RD_P1_DDL = """
+CREATE TABLE IF NOT EXISTS recipe_sop_bindings (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    recipe_version_id INTEGER NOT NULL UNIQUE,
+    sop_code TEXT NOT NULL,
+    sop_version INTEGER NOT NULL,
+    content_summary TEXT,
+    allergens_json TEXT NOT NULL DEFAULT '[]',
+    food_safety_signed_by INTEGER,
+    food_safety_signed_at TEXT,
+    created_at TEXT NOT NULL,
+    FOREIGN KEY (recipe_version_id) REFERENCES recipe_versions(id)
+);
+
+CREATE TABLE IF NOT EXISTS store_recipe_adoptions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    recipe_version_id INTEGER NOT NULL,
+    warehouse_code TEXT NOT NULL,
+    config_status TEXT NOT NULL DEFAULT 'configured',
+    configured_at TEXT NOT NULL,
+    configured_by INTEGER,
+    ack_status TEXT NOT NULL DEFAULT 'pending',
+    ack_by INTEGER,
+    ack_at TEXT,
+    training_completed_at TEXT,
+    pending_reasons_json TEXT NOT NULL DEFAULT '[]',
+    UNIQUE(recipe_version_id, warehouse_code),
+    FOREIGN KEY (recipe_version_id) REFERENCES recipe_versions(id)
+);
+
+CREATE TABLE IF NOT EXISTS recipe_trial_batches (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    recipe_version_id INTEGER NOT NULL,
+    batch_code TEXT NOT NULL,
+    ingredients_json TEXT NOT NULL,
+    target_yield_kg REAL,
+    actual_yield_kg REAL,
+    blind_score REAL,
+    deviation_note TEXT,
+    disposition TEXT,
+    change_reason TEXT,
+    created_by INTEGER,
+    created_at TEXT NOT NULL,
+    FOREIGN KEY (recipe_version_id) REFERENCES recipe_versions(id)
+);
+
+CREATE TABLE IF NOT EXISTS store_inspection_feedback (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    recipe_version_id INTEGER NOT NULL,
+    warehouse_code TEXT NOT NULL,
+    finding TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'open',
+    resulting_version_id INTEGER,
+    created_by INTEGER,
+    created_at TEXT NOT NULL,
+    FOREIGN KEY (recipe_version_id) REFERENCES recipe_versions(id)
+);
+"""
+MASTER_SCHEMA += RD_P1_DDL + ";\n"
+
 # Mirrors the schema that app.py shipped pre-refactor. Audit_log is new.
 WAREHOUSE_SCHEMA = """
 CREATE TABLE IF NOT EXISTS categories (

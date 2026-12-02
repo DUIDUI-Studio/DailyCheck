@@ -1,0 +1,80 @@
+{% extends "recipe_cost/base_recipe.html" %}
+{% block title %}门店采用 · V{{ version.version }}{% endblock %}
+{% block recipe_content %}
+<div class="list-head">
+  <h2>门店采用 / 签收 · {{ recipe_name }} · V{{ version.version }}</h2>
+  <a class="btn" href="{{ url_for('recipe_cost.recipe_versions_history', recipe_type=recipe_type, recipe_id=recipe_id) }}">← 版本历史</a>
+</div>
+
+<p class="muted">写入成功 ≠ 业务采用。仅 <code>adopted</code> 表示培训签收完成；
+<code>pending_ack</code> 禁止判为已采用；对照店为 <code>unauthorized</code>。</p>
+
+<p><strong>聚合业务采用</strong>：{{ aggregate }}</p>
+
+<table>
+  <tr>
+    <th>门店</th><th>配方版本</th><th>采用状态</th><th>业务采用</th>
+    <th>配置时间</th><th>签收/培训时间</th><th>待确认理由</th><th>操作</th>
+  </tr>
+  {% for row in stores %}
+  <tr>
+    <td>{{ row.warehouse_code }}</td>
+    <td>{% if row.version %}V{{ row.version }}{% else %}—{% endif %}</td>
+    <td>{{ row.adoption_status }}</td>
+    <td>{{ row.business_adoption }}</td>
+    <td>{{ row.configured_at or '—' }}</td>
+    <td>{{ row.ack_at or row.training_completed_at or '—' }}</td>
+    <td>
+      {% if row.pending_reasons %}
+      <ul>{% for r in row.pending_reasons %}<li>{{ r }}</li>{% endfor %}</ul>
+      {% else %}—{% endif %}
+    </td>
+    <td>
+      {% if can_configure and row.adoption_status == 'unauthorized' %}
+      <form method="post">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <input type="hidden" name="action" value="configure">
+        <input type="hidden" name="warehouse_code" value="{{ row.warehouse_code }}">
+        <button class="btn" type="submit">配置生效（待签）</button>
+      </form>
+      {% elif row.configured and row.business_adoption == 'pending_ack' and row.warehouse_code in allowed_stores %}
+      <form method="post">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <input type="hidden" name="action" value="ack">
+        <input type="hidden" name="warehouse_code" value="{{ row.warehouse_code }}">
+        <label><input type="checkbox" name="training_completed" value="1" checked> 培训完成</label>
+        <button class="btn" type="submit">门店签收</button>
+      </form>
+      {% else %}
+      —
+      {% endif %}
+    </td>
+  </tr>
+  {% endfor %}
+</table>
+
+{% if can_configure and available_warehouses %}
+<h3>追加配置门店</h3>
+<form method="post">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <input type="hidden" name="action" value="configure">
+  <select name="warehouse_code">
+    {% for w in available_warehouses %}
+    <option value="{{ w.code }}">{{ w.name }} ({{ w.code }})</option>
+    {% endfor %}
+  </select>
+  <button class="btn" type="submit">配置生效（待签）</button>
+</form>
+{% endif %}
+
+<p>
+  {# Store-facing: read current-version SOP / food-safety materials (not the RD write bind page). #}
+  <a href="{{ url_for('recipe_cost.recipe_history_packet', recipe_type=recipe_type, recipe_id=recipe_id, version_id=version.id) }}">SOP / 食安 · 当前版本只读材料</a>
+  {% if can_configure %}
+  ·
+  <a href="{{ url_for('recipe_cost.recipe_sop_bind', recipe_type=recipe_type, recipe_id=recipe_id, version_id=version.id) }}">SOP / 食安 · 研发编辑</a>
+  ·
+  <a href="{{ url_for('recipe_cost.recipe_store_versions', recipe_type=recipe_type, recipe_id=recipe_id) }}?{% for s in stores %}warehouse_codes={{ s.warehouse_code }}&{% endfor %}">写入回读（P0）</a>
+  {% endif %}
+</p>
+{% endblock %}

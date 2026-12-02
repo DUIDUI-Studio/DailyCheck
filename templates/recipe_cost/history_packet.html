@@ -1,0 +1,49 @@
+{% extends "recipe_cost/base_recipe.html" %}
+{% block title %}历史包 · {% if packet %}V{{ packet.version.version }}{% else %}越范围{% endif %}{% endblock %}
+{% block recipe_content %}
+{% if scope and scope.access == 'out_of_scope' %}
+<div class="list-head">
+  <h2>历史回查 · 越范围</h2>
+  <a class="btn" href="{{ url_for('recipe_cost.recipe_versions_history', recipe_type=recipe_type, recipe_id=recipe_id) }}">← 版本历史</a>
+</div>
+<div class="flash flash-error" role="alert">
+  <strong>越范围</strong>：{{ scope.message }}
+</div>
+{% else %}
+<div class="list-head">
+  <h2>历史回查 · V{{ packet.version.version }} · {{ packet.version.status }}</h2>
+  <a class="btn" href="{{ url_for('recipe_cost.recipe_versions_history', recipe_type=recipe_type, recipe_id=recipe_id) }}">← 版本历史</a>
+</div>
+<p class="muted">门店签收与抽检已按当前账号授权范围过滤；他店详情不展示。</p>
+
+<h3>批准 / 冻结</h3>
+<pre>{{ packet.approval }}</pre>
+<pre>{{ packet.submission }}</pre>
+
+<h3>SOP / 过敏原 / 食安</h3>
+<pre>{{ packet.sop }}</pre>
+
+<h3>试制批次</h3>
+<pre>{{ packet.trials }}</pre>
+
+<h3>门店签收（范围内）</h3>
+<pre>{{ packet.adoptions }}</pre>
+
+<h3>抽检（范围内）</h3>
+{% if packet.inspections %}
+<table>
+  <tr><th>ID</th><th>门店</th><th>发现</th><th>改版（业务版号）</th></tr>
+  {% for row in packet.inspections %}
+  <tr>
+    <td>#{{ row.id }}</td>
+    <td>{{ row.warehouse_code }}</td>
+    <td>{{ row.finding }}</td>
+    <td>{{ row.resulting_business_version or '—' }}</td>
+  </tr>
+  {% endfor %}
+</table>
+{% else %}
+<p class="muted">范围内无抽检。</p>
+{% endif %}
+{% endif %}
+{% endblock %}
