@@ -1,15 +1,16 @@
 # Carl P1 独立合成验收包
 
-工单 W2-261201-15866C35 · 业务主单 W2-261201-77FBBBD7 · 对齐 Carl-P1 验收原件 + 四项修正。
+工单 W2-261202-F44EE354（移植自主线）· 源合成单 W2-261201-15866C35 · 对齐 Carl-P1 验收原件 + 四项修正。
+现行主线操作一页见 [`../rd-center-p1-main-f44ee354/04-carl-ops-onepager.md`](../rd-center-p1-main-f44ee354/04-carl-ops-onepager.md)。
 
 ## 独立入口（非共享挂载）
 
 | 项 | 值 |
 | --- | --- |
-| 工作树 | `/Users/ericmr/orca/workspaces/DailyCheck-GitHub/rd-p1-synth-20261201` |
-| URL | `http://127.0.0.1:5108` |
+| 工作树 | `/Users/ericmr/orca/workspaces/DailyCheck-GitHub/rd-p1-main-f44ee354` |
+| URL | `http://127.0.0.1:5122`（本单合成；脚本默认仍可用 `5108`） |
 | DB | 工作树内 `synth_p1_db/`（`DAILYCHECK_DB_DIR`，**不是** wdg-systemd `/opt/dailycheck/db`） |
-| 启动 | `./scripts/rd_p1_synth_serve.sh --reseed`（首次或重置）；日常省略 `--reseed` |
+| 启动 | `RD_P1_SYNTH_PORT=5122 ./scripts/rd_p1_synth_serve.sh --reseed`（首次或重置）；日常省略 `--reseed` |
 | 凭证信封 | `synth_p1_db/credentials.envelope.json`（chmod 600；私密通道交付，勿贴公开聊天） |
 
 > 本轮若执行了 `--reseed`：**信封已更新、角色名不变**（密码不在公开文档写出）。
