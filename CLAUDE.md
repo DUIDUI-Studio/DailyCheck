@@ -134,11 +134,11 @@ docs/
   superpowers/             # 开发计划文档
 ```
 
-## MCP 服务器（51 个工具）
+## MCP 服务器（54 个工具）
 
 权威登记：`mcp_server/protocol/registry.py`；完整生成台账与实调输出契约见
 [`registry.md`](docs/integrations/dailycheck-mcp/registry.md) / `registry.json`。
-`python -m scripts.mcp_contracts --check` 校验51项与实现/生成文档，外部 `tools.json`
+`python -m scripts.mcp_contracts --check` 校验54项与实现/生成文档，外部 `tools.json`
 明确仅19项；Bot批准池仍22项，七项canonical写、品项生命周期写与 Gene 入库写禁止Bot执行。
 
 通过 Model Context Protocol 提供 AI Agent 数据访问能力。支持两种传输模式：
@@ -182,6 +182,9 @@ docs/
 | `store_order_receive` | 按行收货入账（收货仓 order.receive；op_no 幂等） |
 | `store_order_create` | 创建门店订货或总仓调货 |
 | `store_order_change_submit` | 提交订单变更申请（不接受） |
+| `store_order_change_preview` | 只读预览订单变更、金额和运费 |
+| `store_order_change_detail` | 读取变更方案状态与逐行操作 |
+| `store_order_change_withdraw` | 幂等撤回待确认的变更方案 |
 | `item_lifecycle_list` | Gene 品项生命周期：列主数据 |
 | `item_lifecycle_detail` | Gene 品项生命周期：详情与范围内绑定 |
 | `item_lifecycle_create` | Gene 品项生命周期：新建主数据（无价格） |

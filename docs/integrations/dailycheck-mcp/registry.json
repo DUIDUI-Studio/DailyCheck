@@ -3,8 +3,8 @@
     "bot_approved": 22,
     "canonical": 13,
     "external_subset": 19,
-    "runtime": 51,
-    "writes": 24
+    "runtime": 54,
+    "writes": 25
   },
   "generated_from": "mcp_server/protocol/registry.py",
   "notes": [
@@ -3042,11 +3042,11 @@
         "method": "POST",
         "path": "/api/v1/store-orders/<id>/changes",
         "path_enforcement": "handler",
-        "warehouse_scope": "all participants in token scope; Web order.approve for actor"
+        "warehouse_scope": "original and replacement source DCs in token scope; actor holds order.approve on all"
       },
       "bot_approved": false,
       "compatibility": "preserved-input-description-and-TextContent-JSON",
-      "description": "Submit a whole-order change proposal (application only). Does NOT accept or reject the proposal — accept remains a separate Web decision. request_key is idempotent. Token must bind a non-admin operator; actor_id must match and hold order.approve on all joint DCs; token must cover all participating warehouses.",
+      "description": "Submit a whole-order change proposal (application only). Does NOT accept or reject the proposal — accept remains a separate Web decision. request_key is idempotent. Token must bind a non-admin operator; actor_id must match and hold order.approve on original and replacement source DCs; token must cover all those DCs. Supply seen_digest from preview to detect quote or line changes.",
       "domain": "store_order",
       "external_subset": false,
       "handler": "mcp_server.protocol.tools.store_order:store_order_change_submit_impl",
@@ -3068,6 +3068,10 @@
           },
           "request_key": {
             "description": "Idempotency key for this change command",
+            "type": "string"
+          },
+          "seen_digest": {
+            "description": "Digest from preview. Legacy callers may omit it.",
             "type": "string"
           }
         },
@@ -3116,6 +3120,627 @@
         "tests/test_mcp_registry.py::test_registered_tool_real_serialized_shape[store_order_change_submit]"
       ],
       "title": "Submit Store Order Change Proposal"
+    },
+    {
+      "access": {
+        "method": "GET",
+        "path": "/api/v1/store-orders/<id>/changes/preview",
+        "path_enforcement": "handler",
+        "warehouse_scope": "original and replacement source DCs in token scope; actor holds order.approve on all"
+      },
+      "bot_approved": false,
+      "compatibility": "preserved-input-description-and-TextContent-JSON",
+      "description": "Preview a whole-order change without writing. Requires a token-bound non-admin operator with order.approve and token scope covering all original and replacement source DCs. Review before/after lines, goods, shipping and totals. Pass digest to submit as seen_digest.",
+      "domain": "store_order",
+      "external_subset": false,
+      "handler": "mcp_server.protocol.tools.store_order:store_order_change_preview_impl",
+      "inputSchema": {
+        "properties": {
+          "actor_id": {
+            "type": "integer"
+          },
+          "current_warehouse_code": {
+            "type": "string"
+          },
+          "intent": {
+            "properties": {
+              "after_fee": {
+                "type": [
+                  "number",
+                  "string",
+                  "null"
+                ]
+              },
+              "base_change_revision": {
+                "type": "integer"
+              },
+              "fee_note": {
+                "type": "string"
+              },
+              "fee_reference": {
+                "type": "string"
+              },
+              "historical_prices": {
+                "type": "object"
+              },
+              "lines": {
+                "items": {
+                  "properties": {
+                    "operation": {
+                      "enum": [
+                        "cancel",
+                        "reduce",
+                        "replace"
+                      ]
+                    },
+                    "order_item_id": {
+                      "type": "integer"
+                    },
+                    "remove_quantity": {
+                      "type": [
+                        "number",
+                        "string"
+                      ]
+                    },
+                    "replacement_canonical_id": {
+                      "type": "integer"
+                    },
+                    "replacement_quantity": {
+                      "type": [
+                        "number",
+                        "string"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "order_item_id",
+                    "operation"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "reason": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "base_change_revision",
+              "reason",
+              "lines"
+            ],
+            "type": "object"
+          },
+          "order_id": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "order_id",
+          "actor_id",
+          "current_warehouse_code",
+          "intent"
+        ],
+        "type": "object"
+      },
+      "mode": "read",
+      "name": "store_order_change_preview",
+      "output_contract": {
+        "kind": "minimum-json-shape",
+        "schema": {
+          "properties": {
+            "after": {
+              "properties": {
+                "goods_amount": {
+                  "type": "string"
+                },
+                "lines": {
+                  "items": {
+                    "properties": {
+                      "canonical_id": {
+                        "type": "integer"
+                      },
+                      "line_amount": {
+                        "type": "string"
+                      },
+                      "order_item_id": {
+                        "type": [
+                          "integer",
+                          "null"
+                        ]
+                      },
+                      "product": {
+                        "type": "object"
+                      },
+                      "quantity": {
+                        "type": "string"
+                      },
+                      "source_warehouse_code": {
+                        "type": "string"
+                      },
+                      "unit": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "order_item_id",
+                      "canonical_id",
+                      "source_warehouse_code",
+                      "quantity",
+                      "unit",
+                      "line_amount",
+                      "product"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "shipping_fee": {
+                  "type": "string"
+                },
+                "total_amount": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "goods_amount",
+                "shipping_fee",
+                "total_amount",
+                "lines"
+              ],
+              "type": "object"
+            },
+            "base_change_revision": {
+              "type": "integer"
+            },
+            "before": {
+              "properties": {
+                "goods_amount": {
+                  "type": "string"
+                },
+                "lines": {
+                  "items": {
+                    "properties": {
+                      "canonical_id": {
+                        "type": "integer"
+                      },
+                      "line_amount": {
+                        "type": "string"
+                      },
+                      "order_item_id": {
+                        "type": [
+                          "integer",
+                          "null"
+                        ]
+                      },
+                      "product": {
+                        "type": "object"
+                      },
+                      "quantity": {
+                        "type": "string"
+                      },
+                      "source_warehouse_code": {
+                        "type": "string"
+                      },
+                      "unit": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "order_item_id",
+                      "canonical_id",
+                      "source_warehouse_code",
+                      "quantity",
+                      "unit",
+                      "line_amount",
+                      "product"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "shipping_fee": {
+                  "type": "string"
+                },
+                "total_amount": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "goods_amount",
+                "shipping_fee",
+                "total_amount",
+                "lines"
+              ],
+              "type": "object"
+            },
+            "delta": {
+              "type": "string"
+            },
+            "digest": {
+              "type": "string"
+            },
+            "fee_basis": {
+              "type": "string"
+            },
+            "operations": {
+              "items": {
+                "properties": {
+                  "base_line_revision": {
+                    "type": "integer"
+                  },
+                  "baseline_quantity": {
+                    "type": "string"
+                  },
+                  "baseline_shipped": {
+                    "type": "string"
+                  },
+                  "operation": {
+                    "enum": [
+                      "cancel",
+                      "reduce",
+                      "replace"
+                    ]
+                  },
+                  "order_item_id": {
+                    "type": "integer"
+                  },
+                  "remove_quantity": {
+                    "type": "string"
+                  },
+                  "replacement": {
+                    "anyOf": [
+                      {
+                        "properties": {
+                          "canonical_id": {
+                            "type": "integer"
+                          },
+                          "order_multiple": {
+                            "type": "string"
+                          },
+                          "product": {
+                            "type": "object"
+                          },
+                          "quantity": {
+                            "type": "string"
+                          },
+                          "source_warehouse_code": {
+                            "type": "string"
+                          },
+                          "unit": {
+                            "type": "string"
+                          },
+                          "unit_price_snapshot": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "canonical_id",
+                          "source_warehouse_code",
+                          "unit",
+                          "quantity",
+                          "order_multiple",
+                          "unit_price_snapshot",
+                          "product"
+                        ],
+                        "type": "object"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "order_item_id",
+                  "operation",
+                  "base_line_revision",
+                  "baseline_quantity",
+                  "baseline_shipped",
+                  "remove_quantity",
+                  "replacement"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "order_id": {
+              "type": "integer"
+            },
+            "required_warehouses": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "order_id",
+            "base_change_revision",
+            "digest",
+            "required_warehouses",
+            "before",
+            "after",
+            "delta",
+            "fee_basis",
+            "operations"
+          ],
+          "type": "object"
+        }
+      },
+      "tests": [
+        "tests/test_store_order_mcp_change.py::test_proposer_path_and_serialized_shapes"
+      ],
+      "title": "Preview Store Order Change Proposal"
+    },
+    {
+      "access": {
+        "method": "GET",
+        "path": "/api/v1/store-orders/<id>/changes/<proposal_id>",
+        "path_enforcement": "handler",
+        "warehouse_scope": "any participating warehouse or destination grants full proposal visibility"
+      },
+      "bot_approved": false,
+      "compatibility": "preserved-input-description-and-TextContent-JSON",
+      "description": "Read a proposal status, decision and line operations for a visible order.",
+      "domain": "store_order",
+      "external_subset": false,
+      "handler": "mcp_server.protocol.tools.store_order:store_order_change_detail_impl",
+      "inputSchema": {
+        "properties": {
+          "order_id": {
+            "type": "integer"
+          },
+          "proposal_id": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "order_id",
+          "proposal_id"
+        ],
+        "type": "object"
+      },
+      "mode": "read",
+      "name": "store_order_change_detail",
+      "output_contract": {
+        "kind": "minimum-json-shape",
+        "schema": {
+          "properties": {
+            "base_change_revision": {
+              "type": "integer"
+            },
+            "created_at": {
+              "type": "string"
+            },
+            "decided_at": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "decided_by": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "decision_note": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "lines": {
+              "items": {
+                "properties": {
+                  "base_line_revision": {
+                    "type": "integer"
+                  },
+                  "baseline_quantity": {
+                    "type": "string"
+                  },
+                  "baseline_shipped": {
+                    "type": "string"
+                  },
+                  "operation": {
+                    "enum": [
+                      "cancel",
+                      "reduce",
+                      "replace"
+                    ]
+                  },
+                  "order_item_id": {
+                    "type": "integer"
+                  },
+                  "remove_quantity": {
+                    "type": "string"
+                  },
+                  "replacement": {
+                    "anyOf": [
+                      {
+                        "properties": {
+                          "canonical_id": {
+                            "type": "integer"
+                          },
+                          "order_multiple": {
+                            "type": "string"
+                          },
+                          "product": {
+                            "type": "object"
+                          },
+                          "quantity": {
+                            "type": "string"
+                          },
+                          "source_warehouse_code": {
+                            "type": "string"
+                          },
+                          "unit": {
+                            "type": "string"
+                          },
+                          "unit_price_snapshot": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "canonical_id",
+                          "source_warehouse_code",
+                          "unit",
+                          "quantity",
+                          "order_multiple",
+                          "unit_price_snapshot",
+                          "product"
+                        ],
+                        "type": "object"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "order_item_id",
+                  "operation",
+                  "base_line_revision",
+                  "baseline_quantity",
+                  "baseline_shipped",
+                  "remove_quantity",
+                  "replacement"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "order_id": {
+              "type": "integer"
+            },
+            "proposal_id": {
+              "type": "integer"
+            },
+            "proposed_by": {
+              "type": "integer"
+            },
+            "reason": {
+              "type": "string"
+            },
+            "required_warehouses": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "sequence": {
+              "type": "integer"
+            },
+            "stale_reason": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "status": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "order_id",
+            "proposal_id",
+            "sequence",
+            "status",
+            "base_change_revision",
+            "proposed_by",
+            "reason",
+            "created_at",
+            "decided_by",
+            "decided_at",
+            "decision_note",
+            "stale_reason",
+            "required_warehouses",
+            "lines"
+          ],
+          "type": "object"
+        }
+      },
+      "tests": [
+        "tests/test_store_order_mcp_change.py::test_proposer_path_and_serialized_shapes"
+      ],
+      "title": "Get Store Order Change Proposal"
+    },
+    {
+      "access": {
+        "method": "POST",
+        "path": "/api/v1/store-orders/<id>/changes/<proposal_id>/withdraw",
+        "path_enforcement": "handler",
+        "warehouse_scope": "all current and proposal-required source DCs in token scope; proposer or joint approver"
+      },
+      "bot_approved": false,
+      "compatibility": "preserved-input-description-and-TextContent-JSON",
+      "description": "Withdraw a pending proposal as the proposer or an authorized joint approver. Token must bind the active non-admin operator and cover original and required replacement source DCs. request_key is idempotent.",
+      "domain": "store_order",
+      "external_subset": false,
+      "handler": "mcp_server.protocol.tools.store_order:store_order_change_withdraw_impl",
+      "inputSchema": {
+        "properties": {
+          "actor_id": {
+            "type": "integer"
+          },
+          "current_warehouse_code": {
+            "type": "string"
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "order_id": {
+            "type": "integer"
+          },
+          "proposal_id": {
+            "type": "integer"
+          },
+          "request_key": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "order_id",
+          "proposal_id",
+          "actor_id",
+          "current_warehouse_code",
+          "request_key"
+        ],
+        "type": "object"
+      },
+      "mode": "write",
+      "name": "store_order_change_withdraw",
+      "output_contract": {
+        "kind": "minimum-json-shape",
+        "schema": {
+          "properties": {
+            "proposal_id": {
+              "type": "integer"
+            },
+            "request_key": {
+              "type": "string"
+            },
+            "status": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "proposal_id",
+            "status",
+            "request_key"
+          ],
+          "type": "object"
+        }
+      },
+      "tests": [
+        "tests/test_store_order_mcp_change.py::test_proposer_path_and_serialized_shapes"
+      ],
+      "title": "Withdraw Store Order Change Proposal"
     },
     {
       "access": {

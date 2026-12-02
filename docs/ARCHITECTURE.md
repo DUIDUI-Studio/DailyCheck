@@ -980,7 +980,7 @@ ctx-bar 的「反馈」原先是整页跳转，用户在填单途中点它，**�
 | `list_orders` | 订单在 `master.db` 的 `store_orders`，原来没接。返回带 `{BASE}/store-ordering/orders/<id>` 链接——群里只给订单号等于没给 |
 | `get_project_help` | 「你能干什么」由模型自由发挥时格式每次都不一样。改成固定文案（`bot/help_text.py`）原样转发 |
 
-> **口径提醒（Issue #78）**：上表是 **bot 已实现的读取函数**（dispatch 10 项，其中 `get_price` 不在 LLM schema、保持隐藏）。LLM 实际 schema 是 9 项（`bot/tool_schema.py`）；展示层由实时 MCP 注册 46 项 + 五自有 = 51 主行构成（含 Gene 订单写工具展示行；Bot 批准池仍不执行这些写），四个旧名作为子条目挂在父 MCP 行下，**展示不等于执行**。批准边界、九项故障回退与三写限定例外见 [`docs/integrations/dailycheck-bot-runtime-contract.md`](integrations/dailycheck-bot-runtime-contract.md)。
+> **口径提醒（Issue #78）**：上表是 **bot 已实现的读取函数**（dispatch 10 项，其中 `get_price` 不在 LLM schema、保持隐藏）。LLM 实际 schema 是 9 项（`bot/tool_schema.py`）；展示层由实时 MCP 注册 49 项 + 五自有 = 54 主行构成（含 Gene 订单写工具展示行；Bot 批准池仍不执行这些写），四个旧名作为子条目挂在父 MCP 行下，**展示不等于执行**。批准边界、九项故障回退与三写限定例外见 [`docs/integrations/dailycheck-bot-runtime-contract.md`](integrations/dailycheck-bot-runtime-contract.md)。
 
 两个数据侧的坑写在这里，免得下次又踩：
 
@@ -1019,7 +1019,7 @@ ctx-bar 的「反馈」原先是整页跳转，用户在填单途中点它，**�
 
 - 入口 `/admin/bot-agent`（GET）与 `/admin/bot-agent/save`（POST），均 `@require_platform_admin`；保留 Flask-WTF 默认 CSRF；审计复用 `blueprints/audit_pure.append_admin_audit`。
 - 配置落 `master.db.bot_agent_config(key TEXT PRIMARY KEY, value TEXT, updated_at, updated_by)`，键为 `tool.<name>` / `llm.reasoning_effort` / `write.allowed_userids`；迁移 v3 注册，`init_master_db()` 同步幂等建表（新库与存量库都覆盖）。
-- 展示集合 `D = get_tools()` 实时 46 项 + bot 五自有 = **51 主行**；四个旧名（`list_warehouses` / `list_warehouse_items` / `get_item_detail` / `get_item_consumption`）作为兼容子条目，`get_price` 单列诊断（D1=A / D6=A）。行集合**不复制静态清单**：新增注册项会自动出现并标「待确认」；已在 `MCP_TOOL_META` 登记的订单写、品项生命周期写与 Gene 入库写（`purchase_receive` / `store_order_receive`）展示为 Owner 排除（本轮禁止 Bot 执行）。
+- 展示集合 `D = get_tools()` 实时 49 项 + bot 五自有 = **54 主行**；四个旧名（`list_warehouses` / `list_warehouse_items` / `get_item_detail` / `get_item_consumption`）作为兼容子条目，`get_price` 单列诊断（D1=A / D6=A）。行集合**不复制静态清单**：新增注册项会自动出现并标「待确认」；已在 `MCP_TOOL_META` 登记的订单写、品项生命周期写与 Gene 入库写（`purchase_receive` / `store_order_receive`）展示为 Owner 排除（本轮禁止 Bot 执行）。
 - PR2 执行池为批准 MCP 22 + 旧九项；原 14 与旧九项正常配置默认 on，八读默认 off/逐项显式启用。四旧名须同时满足子/父开关；UI 保留独立子偏好和计数。PR1 保存的旧九项键继续生效；新键缺省遵循 PR2 默认，不迁移/覆盖旧配置。
 - `bot/agent.py:answer_stream()` **每条消息只调用一次** `load_effective_config()`；同一快照用于 `tools` 数组、`_run_tool` 过滤与 `reasoning_effort`。主答与数字校正辅助调用都在请求体**顶层**携带 `reasoning_effort`。
 - 回退：缺表 / 锁库 / 读取异常 / 非法配置值 → 现有 9 项全开 + `medium`；回退绝不启用新写能力。
@@ -1037,7 +1037,7 @@ ctx-bar 的「反馈」原先是整页跳转，用户在填单途中点它，**�
 
 **测试**（`tests/bot/`，99 用例）：工具层（只读边界拒绝三种写 / 仓名容错 / 跨仓汇总 / 售价缺失语义 / 停用品项不可见 / 主数据停用不可见）、数字对账（多精度变体容差 / 阈值边界 / 年份与百分数排除 / 顺序去重）、结果裁剪（保持合法 JSON / 砍不动时明确报错）、凭证装载与 @ 前缀剥离。
 
-**运行契约（Issue #78 / #88，2026-10-30 起）**：Owner 按 [comment 714](http://hub01:3000/eric/dailycheck/issues/78#issuecomment-714) 采纳 D1–D7。展示集合 `D(t)=get_tools()∪五自有` 动态计算（当前 51 主行），四旧名挂父 MCP 子条目；执行集合仍是已实现 schema ∩ 消息配置快照 ∩ 身份/范围。七项 canonical 写与四项门店订单写只展示、默认 off、不可执行；D4 仅批准 `restock_create` / `outbound_create` / `outbound_rollback` 三写作有条件例外：PR1 不可执行，#80 PR2 接入上述独立护栏通道，生产启写仍需真实身份与范围策略核实；查询连接仍 `mode=ro`。八读由 #80 接入并逐项验收，`replenishment_board` 由 #81 承接。完整契约见 [`docs/integrations/dailycheck-bot-runtime-contract.md`](integrations/dailycheck-bot-runtime-contract.md)。
+**运行契约（Issue #78 / #88，2026-10-30 起）**：Owner 按 [comment 714](http://hub01:3000/eric/dailycheck/issues/78#issuecomment-714) 采纳 D1–D7。展示集合 `D(t)=get_tools()∪五自有` 动态计算（当前 54 主行），四旧名挂父 MCP 子条目；执行集合仍是已实现 schema ∩ 消息配置快照 ∩ 身份/范围。七项 canonical 写与门店订单写只展示、默认 off、不可执行；D4 仅批准 `restock_create` / `outbound_create` / `outbound_rollback` 三写作有条件例外：PR1 不可执行，#80 PR2 接入上述独立护栏通道，生产启写仍需真实身份与范围策略核实；查询连接仍 `mode=ro`。八读由 #80 接入并逐项验收，`replenishment_board` 由 #81 承接。完整契约见 [`docs/integrations/dailycheck-bot-runtime-contract.md`](integrations/dailycheck-bot-runtime-contract.md)。
 
 ---
 
@@ -2878,7 +2878,7 @@ flowchart LR
 
 ### 9.2 51 个 MCP 工具
 
-**Bot PR2 调用接线**：22 个批准 handler 接受可选的显式 `ctx`，原 HTTP/stdio 未传时保留原鉴权链。bot 永远显式传入，读上下文携带 `read_only=True`，三写仅在护栏通过后构造最小权限上下文。MCP 普通工具现为 46 项（另有 5 项仅策略工具，合计 51）；bot 仍不对七个 canonical 写接线，也不批准订单写工具、品项生命周期写与 Gene 入库写工具（`purchase_receive` / `store_order_receive`）。`AuthContext.warehouse_base_dir` 仅是受信数据根，bot 一律设为 `db_dir().parent`；共享 `warehouse_paths` 供旧工具、UoW、采购和 canonical bindings 使用，解决独立代码/CWD 下相对元数据路径的歧义。消费 handler 自身执行既有路径 ACL（Issue #103），bot adapter 的固定路径矩阵仍保留；采购 hub 聚合前按仓范围过滤。只读连接、采购无缓存 adapter、canonical bindings 无迁移模式的参数均保留主站/MCP 的既有默认行为。
+**Bot PR2 调用接线**：22 个批准 handler 接受可选的显式 `ctx`，原 HTTP/stdio 未传时保留原鉴权链。bot 永远显式传入，读上下文携带 `read_only=True`，三写仅在护栏通过后构造最小权限上下文。MCP 普通工具现为 49 项（另有 5 项仅策略工具，合计 54）；bot 仍不对七个 canonical 写接线，也不批准订单写工具、品项生命周期写与 Gene 入库写工具（`purchase_receive` / `store_order_receive`）。`AuthContext.warehouse_base_dir` 仅是受信数据根，bot 一律设为 `db_dir().parent`；共享 `warehouse_paths` 供旧工具、UoW、采购和 canonical bindings 使用，解决独立代码/CWD 下相对元数据路径的歧义。消费 handler 自身执行既有路径 ACL（Issue #103），bot adapter 的固定路径矩阵仍保留；采购 hub 聚合前按仓范围过滤。只读连接、采购无缓存 adapter、canonical bindings 无迁移模式的参数均保留主站/MCP 的既有默认行为。
 
 **统一登记（Issue #104）**：`mcp_server/protocol/registry.py::REGISTRY` 是唯一工具登记，
 每项包含原始 `Tool` 声明、真实 callable handler、业务域、读写意图、路径/范围的**实际执行位置**、
@@ -2907,14 +2907,21 @@ fanout目标无token仓过滤等现状均显式注明，不把元数据当成新
 
 **门店订单只读域（Issue #73）**：`store_order_list` / `store_order_detail` 只读 `master.db` 的门店订单五张表（`store_orders` / `store_order_items` / `store_order_deliveries` / `store_order_receipts` / `store_order_status_history`），无迁移、无写语义、无删除语义。策略来源复用 `blueprints/store_ordering_pure.list_orders` / `.get_order_detail`（与 `service/canonical.py` 复用 `canonical_pure` 同一先例），`mcp_server/service/store_order.py` 只负责 ACL 翻译与返回形状整理。
 
-**门店订单写域（Gene order-ops，V2 W2-261130-249E59CB）**：在只读工具之外新增四个路径 ACL 写工具，复用 Web 纯函数，不开放收货 / 取消 / 变更接受，也不授予库存调整或主数据路径。
+**门店订单写域（Gene order-ops，Issue #83）**：提议方沿用经典 token 的仓和路径 ACL，复用 Web 订单变更纯函数。订货方的方案接受与拒绝在 Web 完成。
 
 | 工具 | 路径 | 仓边界 | 状态 / 幂等 |
 |---|---|---|---|
 | `store_order_review` | `POST /api/v1/store-orders/<id>/review` | token 须覆盖**全部**参与仓 | pending → approved/rejected；条件 UPDATE |
 | `store_order_ship` | `POST /api/v1/store-orders/<id>/ship` | `operator_warehouse_code` ∈ token 且 = 行来源仓 | approved；`op_no` 幂等 |
 | `store_order_create` | `POST /api/v1/store-orders` | store/from/to ∈ token | `store_order` 走购物车提交；`dc_transfer` 走 `create_transfer_order` |
-| `store_order_change_submit` | `POST /api/v1/store-orders/<id>/changes` | 全部参与仓 ∈ token；actor 持联合仓 `order.approve` | 仅创建 proposal；`request_key` 幂等 |
+| `store_order_change_preview` | `GET /api/v1/store-orders/<id>/changes/preview` | token 和绑定 actor 的 `order.approve` 均覆盖原来源及替换来源仓 | 只读；返回行、金额及运费前后值与 `digest` |
+| `store_order_change_submit` | `POST /api/v1/store-orders/<id>/changes` | 同预览；写事务内重新校验 | 创建待确认方案；`request_key` 幂等；`seen_digest` 可选 |
+| `store_order_change_detail` | `GET /api/v1/store-orders/<id>/changes/<proposal_id>` | 订单任一参与仓或订货仓可见 | 只读；逐行操作和方案状态 |
+| `store_order_change_withdraw` | `POST /api/v1/store-orders/<id>/changes/<proposal_id>/withdraw` | token 覆盖当前参与来源仓与方案所需来源仓；原提议人或联合审批人 | 待确认 → 已撤回；`request_key` 幂等，解除该方案的发货占用 |
+
+订单详情保留 `order.change_revision`、`items[].line_revision`、已发量与发货批次。预览只读 master 和仓库报价，既有提交调用可省略 `seen_digest`，此时服务按提交时快照检查并发布。传入预览摘要锁定所见行、金额和报价，有变化须重读、预览并以新键提交。同键重放对已记录的方案仓范围重新鉴权。
+
+应用阶段仅提交依赖 MCP 进程的 `ORDER_CHANGES_ENABLED`（来自环境键 `DAILYCHECK_ORDER_CHANGES`）。生产受保护环境目前只把该键投影到 Web 单元，即使 Web 已启用，MCP 提交仍报 `change_rejected`，读、预览和撤回可按各自 ACL 执行。Peter 在已有发布入口单独授权并验证 MCP 单元的该键后，生产 MCP 提交方可使用。具体参数、隔离验收及 Web 决策资格见 [Gene 订单签发手册](runbooks/gene-order-ops-issuance.md)。
 
 写服务（`mcp_server/service/store_order_writes.py` / `purchase_receive.py`）拒绝 `read_only` 与 `allowed_warehouses is None` 的通配写；经典写 token 必须带 `agent_tokens.bound_actor_id`（活跃非管理员），调用方 `actor_id` 须与之一致（可省略则用绑定主体）；缺绑 / 停用 / 管理员 / 不一致一律拒写。绑定主体对目标仓持有对应权限点（审核全参与仓 `order.approve`；MCP 发货**仅**显式 `order.ship`；MCP 收货**仅**显式 `order.receive` 于收货仓，不走 Web manager/admin 硬编码；门店建单 `order.create`；调货 `transfer.create`；采购到货 `stock.purchase_receive`，且 `inbound_source_lines` 登记行必须仓/品项一致）。`purchase_receive` 强制 `doc_no`/`line_no`/`batch_code`，复用 `document_writes` 同事务入账并把 `created_by`/`batch_code` 落到 warehouse v9 的 `restock_requests`；源行缺失/不符或冲突载荷拒写且不多记库存。既有门店只读策略令牌与报表凭据保持 `[]` 写路径且无绑定要求，不受影响。运营侧：仅订单主体绑 `order_ops`；获准入库主体绑 `gene_ops`（按人/仓）；须 `flask reseed-builtin-roles`；MCP 另发含 `/api/v1/store-orders` 与 `/api/v1/restock/receive` 写路径并绑定操作者的经典 agent token；管理步骤见 `docs/runbooks/gene-order-ops-issuance.md` 与 `docs/runbooks/gene-inbound-issuance.md`。签发表单 `POST /admin/agent-tokens/create`（`blueprints/agent_tokens.py`）在写入前校验 `bound_actor_id`：活跃非管理员可绑，缺失/停用/管理员身份拒绝；路由覆盖见 `tests/test_agent_tokens_route.py`（亦满足受影响选测对 `blueprints/agent_tokens.py` 的映射；I 规则 import 排序与路由同文件维护）。
 
@@ -4228,6 +4235,8 @@ flowchart TB
 
 **门店订单 MCP 写工具矩阵（Gene order-ops）**：`tests/test_store_order_mcp_writes.py` 在隔离合成库覆盖审核全参与仓、发货行来源仓与 `op_no` 幂等、创建越权仓拒绝、未限定仓写拒绝、`order_ops` 不含 adjust/outbound/canonical/admin；变更申请仅测路径/仓拒绝与工具登记（正式接受不在本授权）。`tests/test_route_permission_matrix.py` 绑定旁支含 `order_ops`。
 
+**门店订单 MCP 变更（Issue #83）**：`tests/test_store_order_mcp_change.py` 使用隔离库签发并验证经典 token，走真实工具分发和序列化，覆盖预览无业务写入、提交与撤回重放、版本恢复、原仓与替换仓权限、待确认期间的发货限制，以及独立订货方接受或拒绝后的订单读回。
+
 **Gene 入库写工具矩阵（Issue #71）**：`tests/test_gene_inbound_mcp_writes.py` 覆盖 `purchase_receive`（来源登记核对、单位换算、源单行幂等、批次冲突、仓外/无权限/路径拒绝、`order_ops` 不得写）与 `store_order_receive`（部分收货、收齐、超量拒绝、同键重放、收货仓范围拒绝）；`order_ops` 保持 4 点，`gene_ops` 提供专属收货；warehouse schema v9 为 `restock_requests.created_by` / `batch_code`；master `inbound_source_lines` 为采购来源核对登记；正式 `external_mirror` 由平台管理员经 `/admin/inbound-sources` 核实登记并写 admin_audit（表单含 CSRF；Gene 仅 purchase_receive）；覆盖测试 `tests/test_inbound_sources_register.py`。内存单测夹具 `tests/mcp_server/test_data/test_warehouse.py` 的 `restock_requests` 须同步带齐单据列与 v9 回执列；`test_rbac_seed_idempotent` 的内置 `role_permissions` 合计为 68；同版隔离入口 `scripts/gene_inbound_isolate_up.py` 由 `tests/test_gene_inbound_isolate_up.py` 冒烟覆盖。对齐当前 main（#69/#70）后，因本单触碰 `app.py` 触发 `explicit_full`，须把仍按旧口径断言的订货用例改到现行行为：`test_B22` 对照项须先门店绑定；伪辅单位在 `add_cart_item` 即拒（`CartUnitError`）；企微拒绝提交通知用例接受「无法提交/未绑定」文案，不再只认「提交失败」。
 
 **MCP 列表分页（Issue #74）**：`tests/test_mcp_list_pagination.py`（39 用例，真实临时
@@ -4242,7 +4251,7 @@ clamp、非法类型的结构化错误、外部 `tools.json` 与运行时的分�
 
 **Bot PR2（Issue #80）**：`tests/bot/test_mcp_integration.py` 覆盖 22 项 schema→dispatch→临时库真实调用、19 读路径 ACL、全局读显式授权、三写允许/拒绝/并发/回执/审计、只读 SQLite 拒绝误写、缺库不创建、旧消费口径与父子开关；`test_agent_requests.py` 捕获 restock 关闭及八读逐项启停的真实请求构造。隔离 bot venv 不装入主站；权限/只读及相对路径、缺库、参与仓范围变异均由定向测试检出。
 
-**Bot 管理配置台（Issue #79 PR1）**：`tests/test_bot_admin.py`（路由鉴权 / 默认 CSRF / 动态 51 主行 / 注入注册项 / 保存审计 / 7 天计数 / 非法值拒绝）、`tests/test_bot_admin_migration.py`（init 幂等 + v3 up/down）、`tests/bot/test_agent_config.py`（缺表/锁库/坏配置回退、五档校验、只收窄 9 项）、`tests/bot/test_agent_requests.py`（捕获真实请求体：顶层 `reasoning_effort`、tools 过滤、辅助调用、每消息只读一次）、`tests/bot/test_usage.py`（7 天边界/坏行/真实追加）。Issue #103 起 CI 全量收集这些文件与 MCP 目录。
+**Bot 管理配置台（Issue #79 PR1）**：`tests/test_bot_admin.py`（路由鉴权 / 默认 CSRF / 动态 54 主行 / 注入注册项 / 保存审计 / 7 天计数 / 非法值拒绝）、`tests/test_bot_admin_migration.py`（init 幂等 + v3 up/down）、`tests/bot/test_agent_config.py`（缺表/锁库/坏配置回退、五档校验、只收窄 9 项）、`tests/bot/test_agent_requests.py`（捕获真实请求体：顶层 `reasoning_effort`、tools 过滤、辅助调用、每消息只读一次）、`tests/bot/test_usage.py`（7 天边界/坏行/真实追加）。Issue #103 起 CI 全量收集这些文件与 MCP 目录。
 
 ---
 

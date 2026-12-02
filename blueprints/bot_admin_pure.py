@@ -1,6 +1,6 @@
 """`/admin/bot-agent` 的纯逻辑（Issue #79 PR1 / #80 PR2）。
 
-行集合来自运行时 ``get_tools()``（当前 46 项）+ bot 自有 5 项 = 51 主行；
+行集合来自运行时 ``get_tools()`` 与 bot 自有 5 项；
 四个旧名作为已接入的兼容子条目挂在对应 MCP 行下（D1=A）。
 这里只提供**展示元数据**，不复制/替代注册清单 —— 新增注册项没有元数据也会
 出现在页面上，标成「待确认」，且不会因此获得执行能力。
@@ -50,6 +50,9 @@ MCP_TOOL_META: dict[str, tuple[str, bool]] = {
     "store_order_receive": ("门店订单/调拨收货入账（写；order.receive；Gene 入库）。", True),
     "store_order_create": ("创建门店订单或 DC 调拨（写；order.create / transfer.create）。", True),
     "store_order_change_submit": ("提交订单变更申请（写；不自动接受）。", True),
+    "store_order_change_preview": ("预览订单变更的逐行差异、金额和运费（只读）。", False),
+    "store_order_change_detail": ("读取订单变更方案状态与逐行操作（只读）。", False),
+    "store_order_change_withdraw": ("撤回尚未决定的订单变更方案（写）。", True),
     "purchase_receive": ("采购到货专属入账（写；stock.purchase_receive；核对 inbound_source）。", True),
     "item_lifecycle_list": ("品项生命周期列表（Gene 专属；只读）。", False),
     "item_lifecycle_detail": ("品项生命周期详情与范围内绑定（只读）。", False),
@@ -149,7 +152,7 @@ def build_tool_rows(
     effective: BotAgentConfig,
     counts: dict[str, int],
 ) -> list[ToolRow]:
-    """51 主行：实时 MCP 注册项 + bot 五自有；旧名只作为子条目。"""
+    """主行为实时 MCP 注册项与 bot 五自有，旧名作为子条目。"""
     rows: list[ToolRow] = []
 
     for tool in mcp_tools:

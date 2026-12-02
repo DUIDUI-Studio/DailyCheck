@@ -37,19 +37,21 @@ CANONICAL_WRITES = {
 # 外部 WMS 只读桥接：不进 Bot 批准池（Bot 只碰 DailyCheck 自己的 SQLite），
 # 因此不能算进 CANONICAL_WRITES 的“非 Bot 工具”集合断言里。
 WMS_READS = {"wms_stock_list", "wms_stock_summary", "wms_documents_list", "wms_document_lines"}
+ORDER_CHANGE_READS = {"store_order_change_preview", "store_order_change_detail"}
+ORDER_CHANGE_NEW_TOOLS = ORDER_CHANGE_READS | {"store_order_change_withdraw"}
 
 
 def test_registry_matches_every_implementation_and_dispatch():
     mcp_contracts.validate_implementation_set()
     names = {entry.name for entry in registry.REGISTRY}
-    assert len(names) == len(registry.REGISTRY) == 51
+    assert len(names) == len(registry.REGISTRY) == 54
     assert {tool.name for tool in get_tools()} == set(server._tool_map) == set(LEGACY_NAMES)
-    assert len(LEGACY_NAMES) == 46
+    assert len(LEGACY_NAMES) == 49
     assert names - set(LEGACY_NAMES) == ROUTING | {"wms_document_lines", "production_consumption"}
     assert server._tool_map == registry.get_handlers()
     order_writes = {
         "store_order_review", "store_order_ship", "store_order_receive",
-        "store_order_create", "store_order_change_submit",
+        "store_order_create", "store_order_change_submit", "store_order_change_withdraw",
     }
     lifecycle_tools = {
         "item_lifecycle_list", "item_lifecycle_detail",
@@ -62,7 +64,7 @@ def test_registry_matches_every_implementation_and_dispatch():
     }
     inbound_gene_writes = {"purchase_receive"}
     assert {e.name for e in registry.REGISTRY if not e.bot_approved} == (
-        CANONICAL_WRITES | WMS_READS | ROUTING | order_writes | lifecycle_tools
+        CANONICAL_WRITES | WMS_READS | ROUTING | order_writes | ORDER_CHANGE_READS | lifecycle_tools
         | inbound_gene_writes | {"production_consumption"}
     )
     assert sum(e.external_subset for e in registry.REGISTRY) == 19
@@ -76,7 +78,11 @@ def test_registry_matches_every_implementation_and_dispatch():
     for entry in registry.REGISTRY:
         Draft202012Validator.check_schema(entry.output_shape)
         assert "outputSchema" not in entry.tool.model_dump(mode="json", exclude_none=True)
-        if not entry.policy_only:
+        if entry.name in ORDER_CHANGE_NEW_TOOLS:
+            assert entry.tests == (
+                "tests/test_store_order_mcp_change.py::test_proposer_path_and_serialized_shapes",
+            )
+        elif not entry.policy_only:
             assert entry.tests == (f"tests/test_mcp_registry.py::test_registered_tool_real_serialized_shape[{entry.name}]",)
 
 
@@ -289,7 +295,8 @@ def contract_env(registry_db, monkeypatch):
     set_current_auth(None)
 
 
-@pytest.mark.parametrize('name', LEGACY_NAMES)
+# New order change tools use the real proposer scenario in test_store_order_mcp_change.py.
+@pytest.mark.parametrize('name', [name for name in LEGACY_NAMES if name not in ORDER_CHANGE_NEW_TOOLS])
 def test_registered_tool_real_serialized_shape(contract_env, name, monkeypatch):
     """Reuse #80's real DB scenario; exercise real dispatch/serialization for all32."""
     path, route = contract_env
@@ -564,7 +571,7 @@ def test_documented_health_auth_and_db_status_use_actual_app(registry_db, monkey
 
 
 @pytest.mark.parametrize('old,new', [
-    ('实时 51 项', '合计 27 项'),
+    ('实时 54 项', '合计 27 项'),
     ('`store_order_list` / `store_order_detail`', '未说明订单范围'),
     ('[完整工具台账](./registry.md)', '没有权威台账链接'),
 ])

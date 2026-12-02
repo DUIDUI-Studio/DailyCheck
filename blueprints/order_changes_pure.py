@@ -8,6 +8,7 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
+from collections.abc import Callable
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Any
 
@@ -424,7 +425,8 @@ def invalidate_pending(conn: sqlite3.Connection, order: dict, actor_id: int, rea
 
 def withdraw_proposal(conn: sqlite3.Connection, *, order_id: int, proposal_id: int,
                       actor_id: int, current_warehouse_code: str | None,
-                      request_key: str, note: str = '') -> dict:
+                      request_key: str, note: str = '',
+                      authorize_scope: Callable[[list[str]], None] | None = None) -> dict:
     from blueprints import store_ordering_pure as sop
     if not request_key:
         raise ValueError('撤回请求键不能为空')
@@ -439,6 +441,8 @@ def withdraw_proposal(conn: sqlite3.Connection, *, order_id: int, proposal_id: i
         proposal = proposal_detail(conn, order_id, proposal_id)
         if order is None or proposal is None:
             raise ValueError('变更方案不存在')
+        if authorize_scope is not None:
+            authorize_scope(json.loads(proposal['required_warehouses_json']))
         prior = conn.execute('SELECT * FROM store_order_change_commands WHERE request_key=?', (request_key,)).fetchone()
         if prior is not None:
             if prior['payload_hash'] != digest:
@@ -849,38 +853,68 @@ def _master_quotes_unchanged(conn, order, quotes):
             raise ValueError('替换路由或主数据在准备期间变化，请刷新重试')
 
 
+def _create_digest(order_id, actor_id, intent, seen_digest):
+    return payload_hash({'action': 'create', 'order_id': order_id, 'actor_id': actor_id,
+                         'intent': intent, 'seen_digest': seen_digest})
+
+
+def _original_preview_digest(snapshot):
+    # Creation adds audit timestamps after hashing the quote the caller saw.
+    snapshot = {key: value for key, value in snapshot.items() if key != 'observed_at'}
+    snapshot['historical_verification'] = {
+        line: {key: value for key, value in evidence.items() if key != 'checked_at'}
+        for line, evidence in snapshot['historical_verification'].items()
+    }
+    return payload_hash(snapshot)
+
+
 def create_proposal(conn, *, order_id: int, actor_id: int, current_warehouse_code: str,
-                    request_key: str, intent: dict, seen_digest: str) -> dict:
+                    request_key: str, intent: dict, seen_digest: str | None,
+                    authorize_scope: Callable[[list[str]], None] | None = None) -> dict:
+    """Publish a preview. None retains the legacy MCP one-call preview and submit."""
     from blueprints.store_ordering_pure import get_order_detail
     _independent(conn, request_key)
     _enabled()
     intent = normalize_intent(intent)
-    digest = payload_hash({'action': 'create', 'order_id': order_id, 'actor_id': actor_id,
-                           'intent': intent, 'seen_digest': seen_digest})
     order = get_order_detail(conn, order_id)
     if order is None:
         raise LookupError('订单不存在')
     if not can_propose(conn, order, actor_id, current_warehouse_code):
         raise PermissionError('无整份提议权限')
     # A replay never depends on rereading the warehouse catalogue.
-    prior = _prior(conn, request_key, digest)
+    prior = conn.execute('SELECT 1 FROM store_order_change_commands WHERE request_key=?',
+                         (request_key,)).fetchone()
     quotes = {} if prior else _prepare(conn, order, intent)
     conn.execute('BEGIN IMMEDIATE')
     try:
         order = get_order_detail(conn, order_id)
-        prior = _prior(conn, request_key, digest)
+        prior = conn.execute('SELECT * FROM store_order_change_commands WHERE request_key=?',
+                             (request_key,)).fetchone()
         if prior:
+            if (prior['action'], prior['order_id'], prior['actor_id']) != ('create', order_id, actor_id):
+                raise ValueError('请求键已用于不同身份或完整变更命令')
             proposal = proposal_detail(conn, order_id, prior['proposal_id'])
-            if not can_propose(conn, order, actor_id, current_warehouse_code, proposal['snapshot']['required_warehouses']):
+            required = json.loads(proposal['required_warehouses_json'])
+            if authorize_scope is not None:
+                authorize_scope(required)
+            if not can_propose(conn, order, actor_id, current_warehouse_code, required):
                 raise PermissionError('当前无联合仓审批权')
+            replay_digest = _original_preview_digest(proposal['snapshot']) if seen_digest is None else seen_digest
+            if prior['payload_hash'] != _create_digest(order_id, actor_id, intent, replay_digest):
+                raise ValueError('请求键已用于不同身份或完整变更命令')
             conn.commit()
-            return json.loads(prior['result_json'])
+            return {**json.loads(prior['result_json']), 'replayed': True}
         snapshot = _build_snapshot(conn, order, intent, actor_id, quotes)
-        if not can_propose(conn, order, actor_id, current_warehouse_code, snapshot['required_warehouses']):
+        required = snapshot['required_warehouses']
+        if authorize_scope is not None:
+            authorize_scope(required)
+        if not can_propose(conn, order, actor_id, current_warehouse_code, required):
             raise PermissionError('当前无全部联合仓审批权')
         _master_quotes_unchanged(conn, order, quotes)
-        if not seen_digest or seen_digest != payload_hash(snapshot):
+        preview_digest = payload_hash(snapshot)
+        if seen_digest is not None and seen_digest != preview_digest:
             raise ValueError('所见整份方案或报价已变化，请预览后重新发布')
+        digest = _create_digest(order_id, actor_id, intent, preview_digest)
         if conn.execute("SELECT 1 FROM store_order_change_proposals WHERE order_id=? AND status='pending'", (order_id,)).fetchone():
             raise ValueError('已有待确认整份方案，请先处理或撤回')
         assert_unoccupied(conn, order_id, [line['order_item_id'] for line in snapshot['operations']])
@@ -905,7 +939,7 @@ def create_proposal(conn, *, order_id: int, actor_id: int, current_warehouse_cod
         result = {'proposal_id': pid, 'status': 'pending', 'snapshot_digest': payload_hash(snapshot)}
         _save_command(conn, request_key, order_id, pid, actor_id, 'create', digest, result)
         conn.commit()
-        return result
+        return {**result, 'replayed': False}
     except Exception:
         conn.rollback()
         raise

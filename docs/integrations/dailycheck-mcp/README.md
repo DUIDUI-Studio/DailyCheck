@@ -125,6 +125,12 @@ participating warehouse can read the **full order** — including line items
 fulfilled by other warehouses, their amounts and the receipt history. This is
 intentional: one cross-warehouse order is one document for both sides.
 
+The internal Gene proposer flow uses a classic, actor-bound token. Order detail
+exposes `order.change_revision` and `items[].line_revision`. The preview, proposal
+detail and withdrawal calls, their ACL paths, and the MCP submit flag are documented
+in the [Gene order runbook](../../runbooks/gene-order-ops-issuance.md). Tool schemas
+and output shapes are in the [complete registry](./registry.md).
+
 Write:
 
 | Tool | Purpose |

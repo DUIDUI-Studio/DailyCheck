@@ -8,6 +8,9 @@
 """
 from __future__ import annotations
 
+import json
+from contextlib import contextmanager
+
 import blueprints.dc_transfer_pure as dtp
 import blueprints.order_changes_pure as ocp
 import blueprints.store_ordering_pure as sop
@@ -414,42 +417,107 @@ def receive_store_order(
     }
 
 
-def submit_store_order_change(
-    ctx: AuthContext,
-    *,
-    order_id: object,
-    actor_id: object,
-    current_warehouse_code: object,
-    request_key: object,
-    intent: object,
-) -> dict:
-    """Submit a change proposal (not accept). Separates application from formal accept."""
-    _require_write_scope(ctx)
+def _change_id(value: object, name: str) -> int:
     try:
-        oid = int(order_id)
+        return int(value)
     except (TypeError, ValueError):
-        raise ValidationError("order_id required") from None
-    warehouse = str(current_warehouse_code or "").strip()
+        raise ValidationError(f"{name} required") from None
+
+
+def _change_warehouse(ctx: AuthContext, code: object) -> str:
+    warehouse = str(code or "").strip()
     if not warehouse:
         raise ValidationError("current_warehouse_code required")
-    key = str(request_key or "").strip()
+    _require_warehouses(ctx, warehouse)
+    return warehouse
+
+
+def _change_key(value: object) -> str:
+    key = str(value or "").strip()
     if not key:
         raise ValidationError("request_key required")
+    return key
+
+
+def _require_order_visible(ctx: AuthContext, conn, order_id: int) -> None:
+    if not _is_visible(conn, order_id, ctx.allowed_warehouses):
+        raise NotFoundError("not_found")
+
+
+def _authorize_change_scope(
+    ctx: AuthContext, conn, order_id: int, actor_id: int, required: list[str],
+) -> None:
+    # The write command calls this inside its master transaction, including replays.
+    _resolve_write_actor(ctx, conn, actor_id)
+    _require_order_visible(ctx, conn, order_id)
+    _require_all_participants(ctx, sorted(set(_participants(conn, order_id)) | set(required)))
+
+
+def _read_change_proposal(ctx: AuthContext, conn, order_id: int, proposal_id: int) -> dict:
+    _require_order_visible(ctx, conn, order_id)
+    proposal = ocp.proposal_detail(conn, order_id, proposal_id)
+    if proposal is None:
+        raise NotFoundError("not_found")
+    return proposal
+
+
+@contextmanager
+def _change_errors():
+    try:
+        yield
+    except LookupError as exc:
+        raise NotFoundError("not_found") from exc
+    except PermissionError as exc:
+        raise ForbiddenError(str(exc) or "forbidden_change") from exc
+    except ValueError as exc:
+        raise WriteError("change_rejected", str(exc)) from exc
+
+
+def _change_operation(operation: dict, replacement: dict | None) -> dict:
+    replacement_fields = (
+        "canonical_id", "source_warehouse_code", "unit", "quantity",
+        "order_multiple", "unit_price_snapshot", "product",
+    )
+    return {
+        **{key: operation[key] for key in ("order_item_id", "operation", "base_line_revision")},
+        **{key: ocp.quantity(operation[key]) for key in (
+            "baseline_quantity", "baseline_shipped", "remove_quantity",
+        )},
+        "replacement": (
+            {key: replacement[key] for key in replacement_fields} if replacement else None
+        ),
+    }
+
+
+def _change_totals(side: dict) -> dict:
+    fields = (
+        "order_item_id", "canonical_id", "source_warehouse_code", "quantity",
+        "unit", "line_amount", "product", "replaces_order_item_id",
+        "unit_price_snapshot", "shipped_quantity", "fulfilled_quantity",
+    )
+    return {
+        **{key: side[key] for key in ("goods_amount", "shipping_fee", "total_amount")},
+        "lines": [{key: line[key] for key in fields if key in line} for line in side["lines"]],
+    }
+
+
+def preview_store_order_change(
+    ctx: AuthContext, *, order_id: object, actor_id: object,
+    current_warehouse_code: object, intent: object,
+) -> dict:
+    """Calculate a proposal using read-only master and catalogue handles."""
+    if ctx.allowed_warehouses is None:
+        raise ForbiddenError("forbidden_unscoped_preview")
+    oid = _change_id(order_id, "order_id")
+    warehouse = _change_warehouse(ctx, current_warehouse_code)
     if not isinstance(intent, dict):
         raise ValidationError("intent required")
-    _require_warehouses(ctx, warehouse)
-
-    with master_connection(read_only=False) as conn:
-        actor, _tenant_id = _resolve_write_actor(ctx, conn, actor_id)
-        if not _is_visible(conn, oid, ctx.allowed_warehouses):
-            raise NotFoundError("not_found")
+    with master_connection(read_only=True) as conn:
+        conn.execute("BEGIN")
+        actor, _ = _resolve_write_actor(ctx, conn, actor_id)
+        _require_order_visible(ctx, conn, oid)
         _require_all_participants(ctx, _participants(conn, oid))
-        # can_propose enforces joint-DC order.approve for the bound actor.
-        prior = conn.execute(
-            "SELECT proposal_id, result_json FROM store_order_change_commands WHERE request_key=?",
-            (key,),
-        ).fetchone()
-        try:
+        with _change_errors():
             preview = ocp.preview_proposal(
                 conn,
                 order_id=oid,
@@ -457,6 +525,57 @@ def submit_store_order_change(
                 current_warehouse_code=warehouse,
                 intent=intent,
             )
+        snapshot = preview["snapshot"]
+        _require_all_participants(ctx, snapshot["required_warehouses"])
+    return {
+        "order_id": oid, "base_change_revision": snapshot["base_change_revision"],
+        "digest": preview["digest"], "required_warehouses": snapshot["required_warehouses"],
+        "before": _change_totals(snapshot["before"]), "after": _change_totals(snapshot["after"]),
+        "delta": snapshot["delta"], "fee_basis": snapshot["fee_basis"],
+        "operations": [
+            _change_operation(line, line["replacement"]) for line in snapshot["operations"]
+        ],
+    }
+
+
+def get_store_order_change(ctx: AuthContext, *, order_id: object, proposal_id: object) -> dict:
+    oid = _change_id(order_id, "order_id")
+    pid = _change_id(proposal_id, "proposal_id")
+    with master_connection(read_only=True) as conn:
+        conn.execute("BEGIN")
+        proposal = _read_change_proposal(ctx, conn, oid, pid)
+    fields = (
+        "order_id", "sequence", "status", "proposed_by", "reason", "created_at",
+        "decided_by", "decided_at", "decision_note", "stale_reason",
+    )
+    return {
+        **{key: proposal[key] for key in fields},
+        "proposal_id": pid, "base_change_revision": proposal["base_order_change_revision"],
+        "required_warehouses": json.loads(proposal["required_warehouses_json"]),
+        "lines": [
+            _change_operation(line, json.loads(line["replacement_snapshot"] or "null"))
+            for line in proposal["lines"]
+        ],
+    }
+
+
+def submit_store_order_change(
+    ctx: AuthContext, *, order_id: object, actor_id: object,
+    current_warehouse_code: object, request_key: object, intent: object,
+    seen_digest: str | None = None,
+) -> dict:
+    """Publish against the supplied preview or calculate one for a legacy call."""
+    _require_write_scope(ctx)
+    oid = _change_id(order_id, "order_id")
+    warehouse = _change_warehouse(ctx, current_warehouse_code)
+    key = _change_key(request_key)
+    if not isinstance(intent, dict):
+        raise ValidationError("intent required")
+    with master_connection(read_only=False) as conn:
+        actor, _ = _resolve_write_actor(ctx, conn, actor_id)
+        _require_order_visible(ctx, conn, oid)
+        _require_all_participants(ctx, _participants(conn, oid))
+        with _change_errors():
             result = ocp.create_proposal(
                 conn,
                 order_id=oid,
@@ -464,16 +583,13 @@ def submit_store_order_change(
                 current_warehouse_code=warehouse,
                 request_key=key,
                 intent=intent,
-                seen_digest=preview["digest"],
+                seen_digest=seen_digest,
+                authorize_scope=lambda required: _authorize_change_scope(
+                    ctx, conn, oid, actor, required,
+                ),
             )
-        except LookupError as exc:
-            raise NotFoundError("not_found") from exc
-        except PermissionError as exc:
-            raise ForbiddenError(str(exc) or "forbidden_change") from exc
-        except ValueError as exc:
-            raise WriteError("change_rejected", str(exc)) from exc
         detail = sop.get_order_detail(conn, oid)
-    replayed = prior is not None
+    replayed = result["replayed"]
     return {
         "applied": not replayed,
         "replayed": replayed,
@@ -483,3 +599,26 @@ def submit_store_order_change(
         "snapshot_digest": result.get("snapshot_digest"),
         "order": _public_header(detail) if detail else None,
     }
+
+
+def withdraw_store_order_change(
+    ctx: AuthContext, *, order_id: object, proposal_id: object, actor_id: object,
+    current_warehouse_code: object, request_key: object, note: str | None,
+) -> dict:
+    _require_write_scope(ctx)
+    oid = _change_id(order_id, "order_id")
+    pid = _change_id(proposal_id, "proposal_id")
+    warehouse = _change_warehouse(ctx, current_warehouse_code)
+    key = _change_key(request_key)
+    with master_connection(read_only=False) as conn:
+        actor, _ = _resolve_write_actor(ctx, conn, actor_id)
+        _read_change_proposal(ctx, conn, oid, pid)
+        with _change_errors():
+            result = ocp.withdraw_proposal(
+                conn, order_id=oid, proposal_id=pid, actor_id=actor,
+                current_warehouse_code=warehouse, request_key=key, note=str(note or "").strip(),
+                authorize_scope=lambda required: _authorize_change_scope(
+                    ctx, conn, oid, actor, required,
+                ),
+            )
+    return {**result, "request_key": key}
