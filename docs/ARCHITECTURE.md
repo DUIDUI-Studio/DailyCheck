@@ -3940,6 +3940,9 @@ P1 脚本 stem 映射（W2-261202-8D9A769F，不改全局选测器）：
 `rd_p1_carl_browser_verify.mjs`、`rd_p1_route_probe.py`、`rd_p1_synth_seed.py`、
 `rd_p1_synth_serve.sh`；正式 CI 46808312401 首败保留为未修复案例证据
 （`select-affected / invalid_data`，五路径 unmapped）。
+`scripts/arch_touched_sections.py` 导入洁净（W2-261202-6E0285FA）：移除未使用
+`collections.defaultdict` 并收紧导入块后空行，消除正式 CI lint-gate 的 I001/F401；
+脚本行为不变。
 `tests/mcp_server/test_data/test_warehouse.py` 中
 `test_inventory_turnover_blank_unit_cost_yields_null_cogs` 与
 `test_list_and_get_item_preserve_blank_unit_cost` 覆盖待采购价空串 `unit_cost`：
