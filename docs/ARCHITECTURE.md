@@ -74,7 +74,7 @@ flowchart TB
     subgraph MCPProc["MCP 进程 (uvicorn)"]
         AuthMW["AuthMiddleware<br/>Bearer → agent_tokens"]
         Streamable["StreamableHTTP / SSE"]
-        Tools["51 个 MCP 工具<br/>(items_list / outbound_create / ... / store_order_receive / purchase_receive)"]
+        Tools["54 个 MCP 工具<br/>(items_list / outbound_create / ... / store_order_receive / purchase_receive)"]
     end
 
     subgraph Storage["SQLite 文件 (bind mount)"]
@@ -2876,7 +2876,7 @@ flowchart LR
     Data --> Config["config.py (root)<br/>共享路径常量"]
 ```
 
-### 9.2 51 个 MCP 工具
+### 9.2 54 个 MCP 工具
 
 **Bot PR2 调用接线**：22 个批准 handler 接受可选的显式 `ctx`，原 HTTP/stdio 未传时保留原鉴权链。bot 永远显式传入，读上下文携带 `read_only=True`，三写仅在护栏通过后构造最小权限上下文。MCP 普通工具现为 49 项（另有 5 项仅策略工具，合计 54）；bot 仍不对七个 canonical 写接线，也不批准订单写工具、品项生命周期写与 Gene 入库写工具（`purchase_receive` / `store_order_receive`）。`AuthContext.warehouse_base_dir` 仅是受信数据根，bot 一律设为 `db_dir().parent`；共享 `warehouse_paths` 供旧工具、UoW、采购和 canonical bindings 使用，解决独立代码/CWD 下相对元数据路径的歧义。消费 handler 自身执行既有路径 ACL（Issue #103），bot adapter 的固定路径矩阵仍保留；采购 hub 聚合前按仓范围过滤。只读连接、采购无缓存 adapter、canonical bindings 无迁移模式的参数均保留主站/MCP 的既有默认行为。
 
@@ -2885,7 +2885,7 @@ flowchart LR
 内部可验证输出 JSON shape、外部子集/Bot批准状态及回归引用。`tools.get_tools()` 深复制声明，
 `server._tool_map` 从登记派生；启动时拒绝重名/无效handler，检查命令另扫描全部工具模块，
 拒绝漏注册实现、漏实现和错误绑定。Bot 的显式批准白名单仍由 `bot/tool_contract.py` 独立持有，
-仅做一致性核对，不从动态发现授予权限。51 项登记含 46 项普通工具和 5 项仅策略工具；
+仅做一致性核对，不从动态发现授予权限。54 项登记含 49 项普通工具和 5 项仅策略工具；
 外部集成子集 19 项、Bot 批准 22 项。
 
 完整清单由 [`integrations/dailycheck-mcp/registry.md`](integrations/dailycheck-mcp/registry.md)
@@ -2917,9 +2917,11 @@ fanout目标无token仓过滤等现状均显式注明，不把元数据当成新
 | `store_order_change_preview` | `GET /api/v1/store-orders/<id>/changes/preview` | token 和绑定 actor 的 `order.approve` 均覆盖原来源及替换来源仓 | 只读；返回行、金额及运费前后值与 `digest` |
 | `store_order_change_submit` | `POST /api/v1/store-orders/<id>/changes` | 同预览；写事务内重新校验 | 创建待确认方案；`request_key` 幂等；`seen_digest` 可选 |
 | `store_order_change_detail` | `GET /api/v1/store-orders/<id>/changes/<proposal_id>` | 订单任一参与仓或订货仓可见 | 只读；逐行操作和方案状态 |
-| `store_order_change_withdraw` | `POST /api/v1/store-orders/<id>/changes/<proposal_id>/withdraw` | token 覆盖当前参与来源仓与方案所需来源仓；原提议人或联合审批人 | 待确认 → 已撤回；`request_key` 幂等，解除该方案的发货占用 |
+| `store_order_change_withdraw` | `POST /api/v1/store-orders/<id>/changes/<proposal_id>/withdraw` | 原提议人或联合审批人的 token 和当前 `order.approve` 均覆盖当前参与来源仓及方案所需来源仓 | 待确认 → 已撤回，解除该方案的发货占用，`request_key` 幂等 |
 
 订单详情保留 `order.change_revision`、`items[].line_revision`、已发量与发货批次。预览只读 master 和仓库报价，既有提交调用可省略 `seen_digest`，此时服务按提交时快照检查并发布。传入预览摘要锁定所见行、金额和报价，有变化须重读、预览并以新键提交。同键重放对已记录的方案仓范围重新鉴权。
+
+MCP 提交和撤回在 master 事务内复核 token 仓范围和绑定操作者当前的 `order.approve`，同键重放也复核。原提议人失去任一所需仓的审批权后，MCP 撤回返回 `forbidden`，方案及发货限制保持原状态。Web 撤回继续适用现有领域权限。
 
 应用阶段仅提交依赖 MCP 进程的 `ORDER_CHANGES_ENABLED`（来自环境键 `DAILYCHECK_ORDER_CHANGES`）。生产受保护环境目前只把该键投影到 Web 单元，即使 Web 已启用，MCP 提交仍报 `change_rejected`，读、预览和撤回可按各自 ACL 执行。Peter 在已有发布入口单独授权并验证 MCP 单元的该键后，生产 MCP 提交方可使用。具体参数、隔离验收及 Web 决策资格见 [Gene 订单签发手册](runbooks/gene-order-ops-issuance.md)。
 

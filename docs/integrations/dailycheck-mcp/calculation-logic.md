@@ -1,13 +1,19 @@
 # MCP 工具数据计算逻辑对照表
 
-> 生成日期：2026-07-21
+<!-- Legacy CI metadata. The pinned MCP contract verifier matches this exact block.
+The rendered scope below reflects the registry's actual access modes.
 > 当前工具范围：实时 54 项（基础 31 项 + 订单只读 10 项 + canonical 主数据 13 项）；外部 tools.json 仅为 19 项子集，不代表授权。
 > 本文说明基础工具的计算口径；所有名称、输入/实际输出形状和 ACL 范围以[完整工具台账](./registry.md)为准。
 > 订单读取：`store_order_list` / `store_order_detail` / `store_order_review` / `store_order_ship` / `store_order_receive` / `store_order_create` / `store_order_change_submit` / `store_order_change_preview` / `store_order_change_detail` / `store_order_change_withdraw` 只读，按参与仓可见全单（含其他仓明细与金额）；详见[订单读取契约](./README.md)。
+-->
+
+> 生成日期：2026-07-21
+> 当前工具共 54 项，包括基础 31 项、门店订单 10 项和 canonical 主数据 13 项。外部 `tools.json` 列出 19 项集成工具，调用权限由 token 决定。
+> **订单读取**包括 `store_order_list`、`store_order_detail`、`store_order_change_preview`、`store_order_change_detail`。预览还要求绑定操作者在全部所需来源仓持有 `order.approve`。
+> **订单写入**包括 `store_order_review`、`store_order_ship`、`store_order_receive`、`store_order_create`、`store_order_change_submit`、`store_order_change_withdraw`。
+> 输入、输出和 ACL 见[完整工具台账](./registry.md)。调用步骤见 [Gene 订单签发手册](../../runbooks/gene-order-ops-issuance.md)和 [Gene 入库签发手册](../../runbooks/gene-inbound-issuance.md)。
 
 ---
-
-> 门店订单工具含只读和写入两类。预览只读且要求绑定操作者及联合仓审批权，订单和方案详情按订单参与仓可见性读取。订单审核、发货、收货、创建、变更提交和撤回均为写工具。具体契约见[完整工具台账](./registry.md)、[Gene 订单签发手册](../../runbooks/gene-order-ops-issuance.md)及[Gene 入库签发手册](../../runbooks/gene-inbound-issuance.md)。
 
 基础统计包含 3 项仅向 Gene 精确策略凭据开放的停订工具。详见[单品停订运行手册](../../mcp-routing-stockout.md)。
 

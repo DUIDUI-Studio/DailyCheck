@@ -3672,11 +3672,11 @@
         "method": "POST",
         "path": "/api/v1/store-orders/<id>/changes/<proposal_id>/withdraw",
         "path_enforcement": "handler",
-        "warehouse_scope": "all current and proposal-required source DCs in token scope; proposer or joint approver"
+        "warehouse_scope": "token covers all current and proposal-required source DCs; proposer or joint approver currently holds order.approve on each"
       },
       "bot_approved": false,
       "compatibility": "preserved-input-description-and-TextContent-JSON",
-      "description": "Withdraw a pending proposal as the proposer or an authorized joint approver. Token must bind the active non-admin operator and cover original and required replacement source DCs. request_key is idempotent.",
+      "description": "Withdraw a pending proposal as the proposer or an authorized joint approver. The token must bind an active non-admin operator and cover every current and proposal-required source DC. The operator must currently hold order.approve on each of those DCs. request_key is idempotent.",
       "domain": "store_order",
       "external_subset": false,
       "handler": "mcp_server.protocol.tools.store_order:store_order_change_withdraw_impl",

@@ -47,7 +47,7 @@ Read/write classifies business intent; legacy HTTP/stdio reads may run migration
 | `store_order_change_submit` | store_order | write | `POST /api/v1/store-orders/<id>/changes` | handler | original and replacement source DCs in token scope; actor holds order.approve on all | no | no |
 | `store_order_change_preview` | store_order | read | `GET /api/v1/store-orders/<id>/changes/preview` | handler | original and replacement source DCs in token scope; actor holds order.approve on all | no | no |
 | `store_order_change_detail` | store_order | read | `GET /api/v1/store-orders/<id>/changes/<proposal_id>` | handler | any participating warehouse or destination grants full proposal visibility | no | no |
-| `store_order_change_withdraw` | store_order | write | `POST /api/v1/store-orders/<id>/changes/<proposal_id>/withdraw` | handler | all current and proposal-required source DCs in token scope; proposer or joint approver | no | no |
+| `store_order_change_withdraw` | store_order | write | `POST /api/v1/store-orders/<id>/changes/<proposal_id>/withdraw` | handler | token covers all current and proposal-required source DCs; proposer or joint approver currently holds order.approve on each | no | no |
 | `item_lifecycle_list` | item_lifecycle | read | `GET /api/v1/item-lifecycle` | handler | token read path; warehouse scope does not hide master rows | no | no |
 | `item_lifecycle_detail` | item_lifecycle | read | `GET /api/v1/item-lifecycle/<id>` | handler | bindings filtered to token warehouses | no | no |
 | `item_lifecycle_create` | item_lifecycle | write | `POST /api/v1/item-lifecycle` | handler | bound actor; scoped warehouses; no price writes | no | no |

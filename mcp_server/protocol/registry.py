@@ -1487,8 +1487,9 @@ REGISTRY = (
             title="Withdraw Store Order Change Proposal",
             description=(
                 "Withdraw a pending proposal as the proposer or an authorized joint "
-                "approver. Token must bind the active non-admin operator and cover "
-                "original and required replacement source DCs. request_key is idempotent."
+                "approver. The token must bind an active non-admin operator and cover "
+                "every current and proposal-required source DC. The operator must "
+                "currently hold order.approve on each of those DCs. request_key is idempotent."
             ),
             inputSchema={
                 "type": "object",
@@ -1504,7 +1505,8 @@ REGISTRY = (
         domain="store_order", handler=store_order.store_order_change_withdraw_impl,
         access=AccessContract(
             "POST", "/api/v1/store-orders/<id>/changes/<proposal_id>/withdraw", "handler",
-            "all current and proposal-required source DCs in token scope; proposer or joint approver",
+            "token covers all current and proposal-required source DCs; "
+            "proposer or joint approver currently holds order.approve on each",
         ),
         output_shape=obj(proposal_id=INTEGER, status=STRING, request_key=STRING),
         external_subset=False, bot_approved=False,

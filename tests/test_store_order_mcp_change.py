@@ -243,6 +243,41 @@ def test_missing_original_participant_is_forbidden_for_preview_and_submit(mcp_ch
     assert persisted(env) == before
 
 
+def test_revoked_replacement_approval_blocks_proposer_withdraw(mcp_change):
+    env, ctx, call = mcp_change
+    order = new_order(env)
+    args = change_args(order)
+    preview = call(PREVIEW, args)
+    submit = {**args, "request_key": "revoke", "seen_digest": preview["digest"]}
+    result = call(SUBMIT, submit)
+    withdraw = withdraw_args(order, result["proposal_id"])
+    read = {"order_id": order["id"]}
+    assert call(ORDER, read)["items"][0]["ship_blocked_reason"]
+
+    master = env["master"]
+    revoked = master.execute(
+        "DELETE FROM warehouse_users WHERE user_id=4 AND warehouse_id="
+        "(SELECT id FROM warehouses WHERE code='dc_beta')"
+    )
+    assert revoked.rowcount == 1
+    master.commit()
+    before = persisted(env)
+    assert call(PREVIEW, args)["error"] == "forbidden"
+    assert call(SUBMIT, submit)["error"] == "forbidden"
+    assert call(WITHDRAW, withdraw) == {
+        "error": "forbidden", "message": "forbidden_actor_permission",
+    }
+    assert persisted(env) == before
+    assert call(DETAIL, {**read, "proposal_id": result["proposal_id"]})["status"] == "pending"
+    assert call(ORDER, read)["items"][0]["ship_blocked_reason"]
+
+    master.execute("INSERT INTO warehouse_users(user_id,warehouse_id,role) VALUES(2,2,'manager')")
+    master.commit()
+    joint_approver = replace(ctx, bound_actor_id=2)
+    assert call(WITHDRAW, {**withdraw, "actor_id": 2}, auth=joint_approver)["status"] == "withdrawn"
+    assert call(ORDER, read)["items"][0]["ship_blocked_reason"] is None
+
+
 def test_acl_binding_and_out_of_scope_are_enforced(mcp_change):
     env, ctx, call = mcp_change
     order = new_order(env)

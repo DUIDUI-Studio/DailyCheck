@@ -594,6 +594,16 @@ def test_calculation_scope_drift_cannot_pass_check(tmp_path, monkeypatch, capsys
     assert mcp_contracts.main(['--check']) == 0
 
 
+def test_calculation_guide_visible_order_modes_match_registry():
+    guide = ROOT / "docs/integrations/dailycheck-mcp/calculation-logic.md"
+    intro = guide.read_text().partition("-->")[2].split("\n---", 1)[0]
+    for mode, label in [("read", "订单读取"), ("write", "订单写入")]:
+        line = next(line for line in intro.splitlines() if line.startswith(f"> **{label}**"))
+        names = set(line.split("。", 1)[0].split("`")[1::2])
+        assert names == {entry.name for entry in registry.REGISTRY
+                         if entry.domain == "store_order" and entry.mode == mode}
+
+
 def test_integrated_consumption_acl_metadata_matches_enforced_paths():
     for entry in registry.REGISTRY:
         if entry.domain != 'consumption':

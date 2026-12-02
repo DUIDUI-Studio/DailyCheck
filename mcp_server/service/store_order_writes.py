@@ -448,9 +448,11 @@ def _authorize_change_scope(
     ctx: AuthContext, conn, order_id: int, actor_id: int, required: list[str],
 ) -> None:
     # The write command calls this inside its master transaction, including replays.
-    _resolve_write_actor(ctx, conn, actor_id)
+    actor, tenant = _resolve_write_actor(ctx, conn, actor_id)
     _require_order_visible(ctx, conn, order_id)
-    _require_all_participants(ctx, sorted(set(_participants(conn, order_id)) | set(required)))
+    sources = sorted(set(_participants(conn, order_id)) | set(required))
+    _require_all_participants(ctx, sources)
+    _require_actor_permission(conn, actor, tenant, sources, "order.approve")
 
 
 def _read_change_proposal(ctx: AuthContext, conn, order_id: int, proposal_id: int) -> dict:

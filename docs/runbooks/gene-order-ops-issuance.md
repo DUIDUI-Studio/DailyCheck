@@ -12,7 +12,7 @@
 | 发货 | 是 | 行来源仓 = 操作仓 | 仅 `approved` | 跨来源仓代发；非 DC |
 | 预览 / 提交变更申请 | 是 | token 覆盖全部原来源仓和替换来源仓，actor 在这些仓均有 `order.approve` | 普通订货单 `pending`/`approved` | 订货方在 Web 独立决定 |
 | 读取变更方案 | 是 | 与订单详情相同，任一参与仓或订货仓可见整份方案 | 全部可见态 | 订单超范围或方案不属于该单时返回 `not_found` |
-| 撤回变更方案 | 是 | token 覆盖当前参与来源仓及方案记录的来源仓 | 方案 `pending` | Gene 走本人撤回路径。联合审批人也可按领域权限撤回 |
+| 撤回变更方案 | 是 | token 和操作者当前的 `order.approve` 均覆盖当前参与来源仓及方案记录的来源仓 | 方案 `pending` | Gene 撤回本人仍待确认的方案。符合相同 MCP 授权的联合审批人也可撤回 |
 | 创建门店订货 | 是 | 门店仓（及可选头仓） | — | 无 `order.create` |
 | 创建调货 | 是 | 发货仓 + 收货仓 | 建单即 `approved` | 跨租户；非 DC 发货 |
 | 收货 | **见入库 runbook** | 收货仓 | approved/shipped | Issue #71：需 `gene_ops` + `store_order_receive`；Web 仍 manager/admin |
@@ -80,7 +80,7 @@ flask --app app create-agent-token '<descriptive-name>' \
 | `store_order_change_preview` | GET `/api/v1/store-orders/<id>/changes/preview` | 经典 token 绑定活跃非管理员，匹配 actor，当前仓是原参与 DC，所有原来源和替换来源 DC 均在 token 范围且 actor 均持 `order.approve` | 任意 | 主库和仓库报价只读，无库存预留、方案、命令或通知写入 |
 | `store_order_change_submit` | POST `/api/v1/store-orders/<id>/changes` | 同预览，另需写路径和显式仓列表；事务内复核 | 开启 | 仅增加待确认方案、命令、事件及通知，并暂缓受影响行发货；重复同键同载荷无新增 |
 | `store_order_change_detail` | GET `/api/v1/store-orders/<id>/changes/<proposal_id>` | 与订单详情相同，读路径无需绑定 actor | 任意 | 方案状态、版本和逐行操作；只读 |
-| `store_order_change_withdraw` | POST `/api/v1/store-orders/<id>/changes/<proposal_id>/withdraw` | 经典写 token 绑定活跃非管理员，匹配 actor，覆盖当前参与 DC 和方案所需 DC；待确认方案的原提议人或具备全部所需仓审批权的领域授权用户 | 任意 | 原因和状态入账，解除该方案对受影响行的发货限制；重复同键同载荷仅返回原回执 |
+| `store_order_change_withdraw` | POST `/api/v1/store-orders/<id>/changes/<proposal_id>/withdraw` | 经典写 token 绑定活跃非管理员。原提议人或联合审批人的 token 和当前 `order.approve` 均覆盖当前参与 DC 和方案所需 DC，包括替换来源仓 | 任意 | 原因和状态入账，解除该方案对受影响行的发货限制。同键同载荷重放重新鉴权后返回原回执 |
 
 1. 调用 `store_order_detail`，参数 `{"order_id":101}`。读取 `order.change_revision`、`items[].line_revision`、行 ID、来源仓、有效数量和已发量。
 2. 调用 `store_order_change_preview`。下例把行 501 的未发量换成品项 207 的 3 件。其他操作可用 `{"order_item_id":501,"operation":"cancel"}` 或 `{"order_item_id":501,"operation":"reduce","remove_quantity":1}`。
@@ -108,7 +108,7 @@ flask --app app create-agent-token '<descriptive-name>' \
 3. 核对 `before` / `after` 的品项、数量、货款、运费和合计，及 `delta`（变更后合计减变更前合计）。历史缺价时使用 `intent.historical_prices` 按行 ID 提供 `price`、`reference`、`note`。没有旧运费规则且确需人工调整时，提供 `intent.after_fee`、`fee_reference` 和 `fee_note`。金额和数量使用十进制字符串返回。
 4. 调用 `store_order_change_submit`，沿用预览的所有参数，加入业务请求唯一的 `request_key`，如 `"gene-101-propose-1"`，并把预览的 `digest` 原样填入 `seen_digest`。只重试同一次请求时复用该键和载荷。旧客户端仍可只传原有字段，省略 `seen_digest` 时由服务按提交时的快照计算。旧请求和新请求成功时都返回 `applied`、`replayed`、`request_key`、`proposal_id`、`status`、`snapshot_digest`、`order`。商业版本或报价冲突返回 `change_rejected`，应重新读单、更新 `base_change_revision`、重新预览并确认，再用新键提交。
 5. 调用 `store_order_change_detail`，参数如 `{"order_id":101,"proposal_id":201}`。使用提交回执的方案 ID 核对 `status`、`base_change_revision`、`required_warehouses` 和 `lines`。待确认期间，订单详情的受影响行显示 `ship_blocked_reason`。
-6. 若由 Gene 撤回本人仍待确认的方案，调用 `store_order_change_withdraw`，参数如 `{"order_id":101,"proposal_id":201,"actor_id":4,"current_warehouse_code":"dc_alpha","request_key":"gene-101-withdraw-1","note":"改用另一个方案"}`。核对方案 `withdrawn`、原单数量和版本未变，以及受影响行的方案发货限制已解除。
+6. Gene 仍有全部所需来源仓的 `order.approve` 时，可以撤回本人仍待确认的方案。调用 `store_order_change_withdraw`，参数如 `{"order_id":101,"proposal_id":201,"actor_id":4,"current_warehouse_code":"dc_alpha","request_key":"gene-101-withdraw-1","note":"改用另一个方案"}`。核对方案 `withdrawn`、原单数量和版本未变，以及受影响行的方案发货限制已解除。若任一所需仓的审批权已撤销，MCP 返回 `forbidden`，原方案继续待确认，发货限制仍生效。
 7. 若交订货方决定，订货方在目标门店的 Web 订单方案页核对整份申请并接受或拒绝。Web 进程须启用变更，且操作者必须为同租户活跃、不同于提议人的用户，并满足以下其一：原下单人且持目标门店 `order.create`，该店 `manager` / `admin` 且持 `order.receive`，或该租户的平台管理员。完成后通过 MCP 读回 `store_order_change_detail` 的决定状态，及 `store_order_detail` 的商业版本、行版本、数量、发货限制、已发量与发货批次。接受会应用整份变更，拒绝保留原商业数据。MCP 工具集合不含方案接受或拒绝。
 
 测试用合成数据先核对只读步骤前后的订单、变更、通知与库存状态，再执行写操作。范围外订单与缺失 ID 应返回相同 `not_found`，已可见但缺原/替换来源仓范围或 actor 缺相应权限应返回 `forbidden`。MCP 常规工具访问审计照常记录。
