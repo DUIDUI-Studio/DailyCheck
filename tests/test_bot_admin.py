@@ -2,7 +2,7 @@
 
 覆盖：
 - 平台管理员鉴权 + 默认 CSRF（缺 token 400）。
-- 51 主行 = 实时 get_tools() 46 + bot 自有 5；注入注册项自动出现。
+- 主行来自实时 get_tools() 与 bot 自有 5 项；注入注册项自动出现。
 - 4 个旧名兼容子条目；get_price 只作诊断。
 - 模型名只读、5 档思考强度单选、写项标红、未接入状态。
 - 保存持久化 + updated_by + 共享审计。
@@ -70,7 +70,7 @@ def test_page_renders_live_registry_plus_own_tools(logged_client):
     assert resp.status_code == 200
     html = resp.get_data(as_text=True)
     main = _main_rows(html)
-    assert len(main) == 51, f"应 51 主行（46 MCP + 5 自有），实际 {len(main)}"
+    assert len(main) == len(get_tools()) + 5
     assert set(main) == {t.name for t in get_tools()} | {
         "search_items",
         "list_low_stock",
@@ -85,7 +85,7 @@ def test_page_renders_live_registry_plus_own_tools(logged_client):
         "get_item_consumption",
     }
     assert "get_price" in html, "D6：get_price 应单列诊断"
-    assert "待确认" not in html, "当前 46 项都应有明确登记"
+    assert "待确认" not in html, "当前工具都应有明确登记"
 
 
 def test_injected_registry_tool_appears_without_static_list_change(
@@ -110,7 +110,7 @@ def test_injected_registry_tool_appears_without_static_list_change(
 
     html = client.get("/admin/bot-agent").get_data(as_text=True)
 
-    assert len(_main_rows(html)) == 52
+    assert len(_main_rows(html)) == len(original()) + 6
     assert 'data-tool-row="probe_new_tool"' in html
     assert 'data-status-code="pending"' in _row_block(html, "probe_new_tool")
 

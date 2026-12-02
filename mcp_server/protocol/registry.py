@@ -88,6 +88,23 @@ DOCUMENT = obj(
     input_quantity={"type": ["number", "null"]}, factor=NUMBER,
     status=STRING, rolled_back={"type": ["integer", "null"]}, replayed=BOOLEAN, applied=BOOLEAN,
 )
+ORDER_CHANGE_OPERATION = obj(
+    order_item_id=INTEGER, operation={"enum": ["cancel", "reduce", "replace"]},
+    base_line_revision=INTEGER, baseline_quantity=STRING, baseline_shipped=STRING,
+    remove_quantity=STRING, replacement={
+        "anyOf": [
+            obj(canonical_id=INTEGER, source_warehouse_code=STRING, unit=STRING,
+                quantity=STRING, order_multiple=STRING, unit_price_snapshot=STRING, product=ROW),
+            {"type": "null"},
+        ],
+    },
+)
+ORDER_CHANGE_TOTALS = obj(
+    goods_amount=STRING, shipping_fee=STRING, total_amount=STRING,
+    lines=array(obj(order_item_id=NULLABLE_INTEGER, canonical_id=INTEGER,
+                    source_warehouse_code=STRING, quantity=STRING, unit=STRING,
+                    line_amount=STRING, product=ROW)),
+)
 
 
 def page(key: str, row: dict) -> dict:
@@ -1347,8 +1364,9 @@ REGISTRY = (
                 "Submit a whole-order change proposal (application only). Does NOT "
                 "accept or reject the proposal — accept remains a separate Web "
                 "decision. request_key is idempotent. Token must bind a non-admin "
-                "operator; actor_id must match and hold order.approve on all joint "
-                "DCs; token must cover all participating warehouses."
+                "operator; actor_id must match and hold order.approve on original and "
+                "replacement source DCs; token must cover all those DCs. Supply "
+                "seen_digest from preview to detect quote or line changes."
             ),
             inputSchema={
                 "type": "object",
@@ -1367,6 +1385,10 @@ REGISTRY = (
                         "type": "object",
                         "description": "Same intent object as Web order change preview",
                     },
+                    "seen_digest": {
+                        "type": "string",
+                        "description": "Digest from preview. Legacy callers may omit it.",
+                    },
                 },
                 "required": [
                     "order_id", "actor_id", "current_warehouse_code",
@@ -1377,7 +1399,7 @@ REGISTRY = (
         domain='store_order', handler=store_order.store_order_change_submit_impl,
         access=AccessContract(
             'POST', '/api/v1/store-orders/<id>/changes', 'handler',
-            'all participants in token scope; Web order.approve for actor',
+            'original and replacement source DCs in token scope; actor holds order.approve on all',
         ),
         output_shape=obj(
             applied=BOOLEAN, replayed=BOOLEAN, request_key=STRING,
@@ -1385,6 +1407,110 @@ REGISTRY = (
         ),
         external_subset=False, bot_approved=False,
         tests=("tests/test_mcp_registry.py::test_registered_tool_real_serialized_shape[store_order_change_submit]",),
+    ),
+    ToolRegistration(
+        tool=Tool(
+            name="store_order_change_preview",
+            title="Preview Store Order Change Proposal",
+            description=(
+                "Preview a whole-order change without writing. Requires a token-bound "
+                "non-admin operator with order.approve and token scope covering all "
+                "original and replacement source DCs. Review before/after lines, goods, "
+                "shipping and totals. Pass digest to submit as seen_digest."
+            ),
+            inputSchema=obj(
+                order_id=INTEGER, actor_id=INTEGER, current_warehouse_code=STRING,
+                intent={
+                    "type": "object",
+                    "properties": {
+                        "base_change_revision": INTEGER,
+                        "reason": STRING,
+                        "lines": array({
+                            "type": "object",
+                            "properties": {
+                                "order_item_id": INTEGER,
+                                "operation": {"enum": ["cancel", "reduce", "replace"]},
+                                "remove_quantity": {"type": ["number", "string"]},
+                                "replacement_canonical_id": INTEGER,
+                                "replacement_quantity": {"type": ["number", "string"]},
+                            },
+                            "required": ["order_item_id", "operation"],
+                        }),
+                        "historical_prices": ROW,
+                        "after_fee": {"type": ["number", "string", "null"]},
+                        "fee_reference": STRING,
+                        "fee_note": STRING,
+                    },
+                    "required": ["base_change_revision", "reason", "lines"],
+                },
+            ),
+        ),
+        domain="store_order", handler=store_order.store_order_change_preview_impl,
+        access=AccessContract(
+            "GET", "/api/v1/store-orders/<id>/changes/preview", "handler",
+            "original and replacement source DCs in token scope; actor holds order.approve on all",
+        ),
+        output_shape=obj(
+            order_id=INTEGER, base_change_revision=INTEGER, digest=STRING,
+            required_warehouses=array(STRING), before=ORDER_CHANGE_TOTALS,
+            after=ORDER_CHANGE_TOTALS, delta=STRING, fee_basis=STRING,
+            operations=array(ORDER_CHANGE_OPERATION),
+        ),
+        external_subset=False, bot_approved=False,
+        tests=("tests/test_store_order_mcp_change.py::test_proposer_path_and_serialized_shapes",),
+    ),
+    ToolRegistration(
+        tool=Tool(
+            name="store_order_change_detail",
+            title="Get Store Order Change Proposal",
+            description="Read a proposal status, decision and line operations for a visible order.",
+            inputSchema=obj(order_id=INTEGER, proposal_id=INTEGER),
+        ),
+        domain="store_order", handler=store_order.store_order_change_detail_impl,
+        access=AccessContract(
+            "GET", "/api/v1/store-orders/<id>/changes/<proposal_id>", "handler",
+            "any participating warehouse or destination grants full proposal visibility",
+        ),
+        output_shape=obj(
+            order_id=INTEGER, proposal_id=INTEGER, sequence=INTEGER, status=STRING,
+            base_change_revision=INTEGER, proposed_by=INTEGER, reason=STRING, created_at=STRING,
+            decided_by=NULLABLE_INTEGER, decided_at=NULLABLE_STRING, decision_note=NULLABLE_STRING,
+            stale_reason=NULLABLE_STRING, required_warehouses=array(STRING),
+            lines=array(ORDER_CHANGE_OPERATION),
+        ),
+        external_subset=False, bot_approved=False,
+        tests=("tests/test_store_order_mcp_change.py::test_proposer_path_and_serialized_shapes",),
+    ),
+    ToolRegistration(
+        tool=Tool(
+            name="store_order_change_withdraw",
+            title="Withdraw Store Order Change Proposal",
+            description=(
+                "Withdraw a pending proposal as the proposer or an authorized joint "
+                "approver. The token must bind an active non-admin operator and cover "
+                "every current and proposal-required source DC. The operator must "
+                "currently hold order.approve on each of those DCs. request_key is idempotent."
+            ),
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "order_id": INTEGER, "proposal_id": INTEGER, "actor_id": INTEGER,
+                    "current_warehouse_code": STRING, "request_key": STRING, "note": NULLABLE_STRING,
+                },
+                "required": [
+                    "order_id", "proposal_id", "actor_id", "current_warehouse_code", "request_key",
+                ],
+            },
+        ),
+        domain="store_order", handler=store_order.store_order_change_withdraw_impl,
+        access=AccessContract(
+            "POST", "/api/v1/store-orders/<id>/changes/<proposal_id>/withdraw", "handler",
+            "token covers all current and proposal-required source DCs; "
+            "proposer or joint approver currently holds order.approve on each",
+        ),
+        output_shape=obj(proposal_id=INTEGER, status=STRING, request_key=STRING),
+        external_subset=False, bot_approved=False,
+        tests=("tests/test_store_order_mcp_change.py::test_proposer_path_and_serialized_shapes",),
     ),
     ToolRegistration(
         tool=Tool(

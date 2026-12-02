@@ -3,6 +3,8 @@
 读路径 ACL（token ``allowed_read_paths``）：
   - ``GET /api/v1/store-orders``
   - ``GET /api/v1/store-orders/<id>``
+  - ``GET /api/v1/store-orders/<id>/changes/preview``
+  - ``GET /api/v1/store-orders/<id>/changes/<proposal_id>``
 
 写路径 ACL（token ``allowed_write_paths``）：
   - ``POST /api/v1/store-orders``                         —— 创建
@@ -10,6 +12,7 @@
   - ``POST /api/v1/store-orders/<id>/ship``               —— 发货
   - ``POST /api/v1/store-orders/<id>/receive``            —— 收货入账
   - ``POST /api/v1/store-orders/<id>/changes``            —— 提交变更申请
+  - ``POST /api/v1/store-orders/<id>/changes/<proposal_id>/withdraw``
 
 仓库级：读 = 任一参与仓可见全单；写按动作收紧（全参与仓审批、行来源仓发货、
 收货仓收货等）。不开放取消、变更接受；写服务拒绝未限定仓库白名单的 token。
@@ -29,6 +32,12 @@ from mcp_server.service.store_order_writes import (
     create_store_order as svc_create_store_order,
 )
 from mcp_server.service.store_order_writes import (
+    get_store_order_change as svc_get_store_order_change,
+)
+from mcp_server.service.store_order_writes import (
+    preview_store_order_change as svc_preview_store_order_change,
+)
+from mcp_server.service.store_order_writes import (
     receive_store_order as svc_receive_store_order,
 )
 from mcp_server.service.store_order_writes import (
@@ -40,6 +49,9 @@ from mcp_server.service.store_order_writes import (
 from mcp_server.service.store_order_writes import (
     submit_store_order_change as svc_submit_store_order_change,
 )
+from mcp_server.service.store_order_writes import (
+    withdraw_store_order_change as svc_withdraw_store_order_change,
+)
 
 LIST_PATH = "/api/v1/store-orders"
 DETAIL_PATH = "/api/v1/store-orders/<id>"
@@ -48,6 +60,9 @@ REVIEW_PATH = "/api/v1/store-orders/<id>/review"
 SHIP_PATH = "/api/v1/store-orders/<id>/ship"
 RECEIVE_PATH = "/api/v1/store-orders/<id>/receive"
 CHANGE_PATH = "/api/v1/store-orders/<id>/changes"
+CHANGE_PREVIEW_PATH = CHANGE_PATH + "/preview"
+CHANGE_DETAIL_PATH = CHANGE_PATH + "/<proposal_id>"
+CHANGE_WITHDRAW_PATH = CHANGE_DETAIL_PATH + "/withdraw"
 
 
 def _ctx():
@@ -166,4 +181,42 @@ def store_order_change_submit_impl(args: dict, *, ctx=None) -> dict:
         current_warehouse_code=args.get("current_warehouse_code"),
         request_key=args.get("request_key"),
         intent=args.get("intent"),
+        seen_digest=args.get("seen_digest"),
+    )
+
+
+def store_order_change_preview_impl(args: dict, *, ctx=None) -> dict:
+    ctx = ctx if ctx is not None else _ctx()
+    if not _check_read_path(ctx, CHANGE_PREVIEW_PATH):
+        raise ForbiddenError("forbidden_path")
+    return svc_preview_store_order_change(
+        ctx,
+        order_id=args.get("order_id"),
+        actor_id=args.get("actor_id"),
+        current_warehouse_code=args.get("current_warehouse_code"),
+        intent=args.get("intent"),
+    )
+
+
+def store_order_change_detail_impl(args: dict, *, ctx=None) -> dict:
+    ctx = ctx if ctx is not None else _ctx()
+    if not _check_read_path(ctx, CHANGE_DETAIL_PATH):
+        raise ForbiddenError("forbidden_path")
+    return svc_get_store_order_change(
+        ctx, order_id=args.get("order_id"), proposal_id=args.get("proposal_id"),
+    )
+
+
+def store_order_change_withdraw_impl(args: dict, *, ctx=None) -> dict:
+    ctx = ctx if ctx is not None else _ctx()
+    if not _check_write_path(ctx, CHANGE_WITHDRAW_PATH):
+        raise ForbiddenError("forbidden_path")
+    return svc_withdraw_store_order_change(
+        ctx,
+        order_id=args.get("order_id"),
+        proposal_id=args.get("proposal_id"),
+        actor_id=args.get("actor_id"),
+        current_warehouse_code=args.get("current_warehouse_code"),
+        request_key=args.get("request_key"),
+        note=args.get("note"),
     )
