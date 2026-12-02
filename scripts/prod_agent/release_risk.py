@@ -8,11 +8,19 @@ This module is fail-closed: any unrecognized path is high-risk.
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from pathlib import PurePosixPath
 
 MINIMUM_HIGH = 600
 MINIMUM_LOW = 0
+
+DEPENDENCY_NAMES = {
+    "pyproject.toml", "setup.cfg", "pipfile", "pipfile.lock", "poetry.lock",
+    "uv.lock", "pdm.lock", "pylock.toml", "pip.conf", ".python-version",
+    "environment.yml", "environment.yaml", "conda-lock.yml",
+}
+DEPENDENCY_FILE_RE = re.compile(r"(?:requirements|constraints).*\.(?:txt|in)$", re.I)
 
 # Exact or prefix paths that always require the original observation floor.
 HIGH_RISK_PREFIXES = (
@@ -39,8 +47,7 @@ HIGH_RISK_PREFIXES = (
     "docs/integrations/dailycheck-mcp/",
 )
 
-# Inventory / price write surfaces live under blueprints/ and mcp_server/ above.
-# Pure docs/tests/static that are not in the high-risk set may be low-risk.
+# Pure docs/tests/static/templates helpers may cancel the timed window.
 LOW_RISK_PREFIXES = (
     "README.md",
     "CHANGELOG.md",
@@ -51,8 +58,6 @@ LOW_RISK_PREFIXES = (
     "AGENT.md",
     "AGENTS.md",
     "CLAUDE.md",
-    "pyproject.toml",
-    "requirements",
     ".gitignore",
     ".gitattributes",
     ".claude/",
@@ -76,19 +81,31 @@ class RiskDecision:
         return self.mode == "low"
 
 
+def normalize_path(path: str) -> str:
+    text = path.replace("\\", "/")
+    while text.startswith("./"):
+        text = text[2:]
+    if text.startswith("/"):
+        text = text[1:]
+    return text
+
+
 def _matches(path: str, rule: str) -> bool:
     if rule.endswith("/"):
         return path == rule[:-1] or path.startswith(rule)
-    if path == rule:
+    return path == rule
+
+
+def _dependency_path(path: str) -> bool:
+    file = PurePosixPath(path)
+    name = file.name.lower()
+    if name in DEPENDENCY_NAMES or DEPENDENCY_FILE_RE.fullmatch(name):
         return True
-    # Allow requirements*.txt style stems declared without extension.
-    if not PurePosixPath(rule).suffix and path.startswith(rule):
-        return True
-    return False
+    return bool({"requirements", "constraints"} & set(file.parts[:-1]))
 
 
 def classify_paths(paths: list[str] | tuple[str, ...]) -> RiskDecision:
-    normalized = tuple(sorted({p.replace("\\", "/").lstrip("./") for p in paths if p}))
+    normalized = tuple(sorted({normalize_path(p) for p in paths if p and normalize_path(p)}))
     if not normalized:
         return RiskDecision(
             mode="high",
@@ -99,7 +116,7 @@ def classify_paths(paths: list[str] | tuple[str, ...]) -> RiskDecision:
 
     reasons: list[str] = []
     for path in normalized:
-        if any(_matches(path, rule) for rule in HIGH_RISK_PREFIXES):
+        if _dependency_path(path) or any(_matches(path, rule) for rule in HIGH_RISK_PREFIXES):
             reasons.append(f"high-risk path: {path}")
             continue
         if any(_matches(path, rule) for rule in LOW_RISK_PREFIXES):
@@ -124,3 +141,19 @@ def classify_paths(paths: list[str] | tuple[str, ...]) -> RiskDecision:
 def classify_diff(changed_paths: list[str] | tuple[str, ...]) -> RiskDecision:
     """Public alias used by relay callers."""
     return classify_paths(changed_paths)
+
+
+def paths_from_z_diff(payload: bytes) -> list[str]:
+    """Parse ``git diff -z --name-only`` output into normalized paths."""
+    if not payload.endswith(b"\0") or payload == b"\0":
+        raise ValueError("empty observation risk change set")
+    parts = payload.split(b"\0")
+    if parts[-1:] != [b""] or len(parts) < 2:
+        raise ValueError("empty observation risk change set")
+    paths = []
+    for raw in parts[:-1]:
+        try:
+            paths.append(raw.decode())
+        except UnicodeDecodeError as exc:
+            raise ValueError("observation risk path is not valid UTF-8") from exc
+    return paths

@@ -41,7 +41,7 @@ from scripts.prod_agent.relay_protocol import (
     target,
     verify,
 )
-from scripts.prod_agent.release_risk import classify_diff
+from scripts.prod_agent.release_risk import classify_diff, paths_from_z_diff
 
 ENTRY = "import runpy,sys;sys.path.insert(0,sys.argv.pop(1));runpy.run_module(sys.argv.pop(1),run_name='__main__')"
 MARKER = ds.NATIVE_GUARD_FILENAME
@@ -274,13 +274,14 @@ class Server:
 
     def observation_risk(self, repo):
         """Derive observe floor from the exact admitted H/B path diff."""
-        changed = objects.git(
-            repo, "diff", "--no-renames", "--name-only", "-z",
-            self.expected["base"], self.expected["head"],
-        ).split(b"\0")
-        require(changed[-1:] == [b""] and len(changed) >= 2, "empty observation risk change set")
-        paths = [path.decode() for path in changed[:-1]]
-        return classify_diff(paths)
+        try:
+            payload = objects.git(
+                repo, "diff", "--no-renames", "--name-only", "-z",
+                self.expected["base"], self.expected["head"],
+            )
+            return classify_diff(paths_from_z_diff(payload))
+        except (ValueError, OSError, subprocess.SubprocessError) as exc:
+            raise StageFailure(f"observation risk classification failed: {exc}") from exc
 
     def _select_objects(self, bundle_digest):
         repo = objects.make_store(self.work / "direct.git", self.seed)
@@ -313,6 +314,17 @@ class Server:
             previous = self.runtime("previous")
             rollback_route = self.runtime("standby")
             self.stage_preflight(repo)
+            # Classify before any traffic-moving stage so empty/unknown diffs reject
+            # without leaving green live from a failed observe floor decision.
+            if self.fixture:
+                decision_mode, decision_reasons = "fixture", ("fixture observation window",)
+            else:
+                decision = self.observation_risk(repo)
+                self.minimum = decision.minimum_observation_seconds
+                self.risk_mode = decision.mode
+                decision_mode, decision_reasons = decision.mode, decision.reasons
+            self._set(observation_minimum=self.minimum, observation_risk=decision_mode,
+                      observation_risk_reasons=list(decision_reasons))
         except RoutingSwitchBlocked as exc:
             (self.work / "incoming.bundle").unlink(missing_ok=True)
             self._set(routing_block={"stage": "candidate", "reason": str(exc), "at": ds.now_epoch()})
@@ -338,16 +350,7 @@ class Server:
             started = time.monotonic()
             since = ds.now_epoch()
             journal.append({"stage": stage, "started_at": since})
-            if self.fixture:
-                decision_mode, decision_reasons = "fixture", ("fixture observation window",)
-            else:
-                decision = self.observation_risk(repo)
-                self.minimum = decision.minimum_observation_seconds
-                self.risk_mode = decision.mode
-                decision_mode, decision_reasons = decision.mode, decision.reasons
-            self._set(journal=journal, observation_minimum=self.minimum,
-                      observation_risk=decision_mode,
-                      observation_risk_reasons=list(decision_reasons))
+            self._set(journal=journal)
             route = self.observe_green()
             samples = 1
             while True:
@@ -577,8 +580,10 @@ def unchanged_remote(expected, row):
 def observation(row):
     if row["phase"] not in {"verified", "armed", "settlement_pending", "settled"}:
         return None
-    return digest({k: row[k] for k in ("target", "ci", "journal", "observation_seconds",
-                                       "samples", "observed", "source_method", "fixture")})
+    return digest({k: row[k] for k in (
+        "target", "ci", "journal", "observation_seconds", "observation_minimum",
+        "observation_risk", "samples", "observed", "source_method", "fixture",
+    )})
 
 
 def exact_remote(expected, row):

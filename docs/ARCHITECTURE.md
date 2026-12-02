@@ -1331,10 +1331,11 @@ VPS 与既有生产流程共用 `.attempt.lock` 和 `.state.lock`。持久 guard
 的 bundle 核验。未配置匿名代理时显式使用 bundle。发送端显式打包 H 相对 B 的对象，
 包内 delta 不依赖 B 的对象，接收端仍校验解包对象集与候选图完全一致。验证后才进入受保护的
 `up → verify → promote → switch → observe`。verify 保留八项检查。生产观察下限由
-`scripts/prod_agent/release_risk.py` 按固定 H/B 实际路径差异机判：低风险取消固定
-600 单调秒定时窗，仍做健康/主操作/可回退性核对并写回 `observation_minimum` /
-`observation_risk`；未知与高风险（迁移、库存/价格写入面、权限、切流/发布器等）保持
-≥600 秒。当前 GitHub relay 在启用受保护的 hosted verification 后，Check 1 核对同一 H 的双 CI 全量证据，不重复运行全量。报告保留「集成测试」标题关键词以兼容既有报告契约。Check 2 按变更范围执行，纯开发文档不适用，其他现场检查保留。所有发布入口统一调用 curl 绿组回环登录探针，固定 localhost 会话；移除旧 urllib 客户端及环境变量分支。验证成功以实际 URL 路径为准，登录页 next 查询参数不得误判为目标页。未启用 hosted verification 的 legacy 路径仍按原 Check 1 执行。旧方案的 Check 1 以独立的验证 UID 执行，通过私网和单元挂载屏蔽生产路径。
+`scripts/prod_agent/release_risk.py` 按固定 H/B 实际路径差异机判，并在切流前完成：
+低风险取消固定 600 单调秒定时窗，仍做健康/主操作/可回退性核对并写回
+`observation_minimum` / `observation_risk`；未知与高风险（迁移、库存/价格写入面、权限、
+切流/发布器、依赖清单等）保持 ≥600 秒。本地 Worker 在 `verified()` 时按同一 H/B 重算下限，
+观察回执摘要绑定这两个字段，不接受仅 VPS 自报的缩短窗。当前 GitHub relay 在启用受保护的 hosted verification 后，Check 1 核对同一 H 的双 CI 全量证据，不重复运行全量。报告保留「集成测试」标题关键词以兼容既有报告契约。Check 2 按变更范围执行，纯开发文档不适用，其他现场检查保留。所有发布入口统一调用 curl 绿组回环登录探针，固定 localhost 会话；移除旧 urllib 客户端及环境变量分支。验证成功以实际 URL 路径为准，登录页 next 查询参数不得误判为目标页。未启用 hosted verification 的 legacy 路径仍按原 Check 1 执行。旧方案的 Check 1 以独立的验证 UID 执行，通过私网和单元挂载屏蔽生产路径。
 它使用由 root 构建的本地 H/B Git 测试视图，保留 Git 常规文件模式。测试进程只能编辑
 自己复制的测试文件。绿 Web 和 MCP 在预演时使用该验证 UID 和独立库副本。Check 6
 读回两个运行进程、真实挂载和副本身份。正式转正时才恢复服务 UID 和原库路径。实例目录保持 literal 只读；OpenSSH 根权限测试走单独的离线精确 ID 门禁，

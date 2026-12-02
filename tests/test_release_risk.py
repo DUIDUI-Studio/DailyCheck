@@ -33,6 +33,17 @@ def test_releaser_and_switch_paths_keep_high_floor():
     assert decision.minimum_observation_seconds == MINIMUM_HIGH
 
 
+def test_dependency_manifests_are_high_risk():
+    for path in ("requirements.txt", "requirements/prod.txt", "pyproject.toml"):
+        decision = classify_diff([path])
+        assert decision.minimum_observation_seconds == MINIMUM_HIGH, path
+
+
+def test_dot_prefix_does_not_become_low_risk_via_lstrip():
+    assert classify_diff([".templates/items.html"]).minimum_observation_seconds == MINIMUM_HIGH
+    assert classify_diff(["./.github/workflows/ci.yml"]).minimum_observation_seconds == MINIMUM_HIGH
+
+
 def test_unknown_path_is_fail_closed_high():
     decision = classify_diff(["mystery/tool.bin"])
     assert not decision.low_risk
