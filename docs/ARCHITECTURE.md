@@ -1638,7 +1638,7 @@ MCP token 必须等于 protected health token 且不同于 GitHub read token。�
 既有现场另用受保护 profile 键 `mcp_order_changes_releases`（仅允许当前 `head` 与
 `server.runtime_base`）按版本批准后，在绿 MCP 候选 unit 的 `ExecStart` 内注入
 `DAILYCHECK_ORDER_CHANGES=true`，并在预演/`live_route` 现场核验进程环境与批准 SHA 一致；
-未列入批准表时 MCP 不得带该变量。发货独立只读投影与该按版本订单变更许可并存，互不覆盖。
+未列入批准表时 MCP 不得带该变量。发货独立只读投影与该按版本订单变更许可并存，互不覆盖。启用 MCP 投影时主组仍为独立 MCP GID，setpriv 仅附加既有应用组（`--groups=<app_gid>`）以遍历现网 `root:app_gid` `0710` 的`/etc/dailycheck-application` 并打开 `routing-writes.lock`；不放宽目录 mode/ACL，不把 Web 专用 `0440` 配置或无关文件交给 MCP。
 发货 MCP 投影对在服控制面的可安装增量仅限 `native_pipeline.py` /
 `native_prepare.py` / `relay_pipeline.py` 三文件（现场哈希基线 + overlay）；
 `relay_vps.py`（含 `dispatch_readiness`、写入围栏与独立 `runtime_base`）、

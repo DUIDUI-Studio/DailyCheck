@@ -130,6 +130,7 @@ def _render(*, role: str = "app", optional: tuple[str, ...] | None = None,
         application_inputs=selected if optional is None else optional,
         shipment_export_mcp=shipment_export_mcp,
         shipment_export_mcp_gid=990 if role == "mcp" and shipment_export_mcp else None,
+        shipment_export_lock_gid=988 if role == "mcp" and shipment_export_mcp else None,
     )
 
 
@@ -244,9 +245,12 @@ def test_shipment_profile_mount_is_off_by_default_and_explicit_for_mcp():
     mcp_target = "/run/dailycheck-mcp/shipment_export_profile.json"
     assert f"BindReadOnlyPaths={mcp_source}:{mcp_target}\n" in enabled
     assert f"{SHIPMENT_EXPORT_PROFILE_KEY}={mcp_target}" in enabled
+    assert "--regid=990 --groups=988 " in enabled
+    assert "--clear-groups" not in enabled
     assert profile not in enabled and source not in enabled
     assert "FEEDBACK_GITEA_TOKEN" not in enabled
     assert "DAILYCHECK_MULTI_WAREHOUSE" not in enabled
+    assert "--clear-groups" in _render(role="mcp")
     with pytest.raises(ValueError):
         _render(role="mcp", optional=("DAILYCHECK_SHIPMENT_EXPORT_PROFILE_PATH",))
     with pytest.raises(ValueError):
@@ -585,6 +589,112 @@ def test_relay_mcp_projection_rejects_unrelated_paths_and_default_stays_closed(
     with pytest.raises(ValueError):
         parse_application_environment(environment_bytes({**SYNTHETIC,
             SHIPMENT_EXPORT_PROFILE_KEY: "/etc/unrelated/shipment.json"}))
+
+
+def test_mcp_enabled_keeps_routing_lock_without_widening_web_profile():
+    """Match production 0710 app-group parent: mcp_gid primary + app_gid groups."""
+    if os.geteuid() != 0 or not Path("/usr/bin/setpriv").is_file():
+        pytest.skip("requires root setpriv identity probes")
+    import grp
+    import pwd
+    import shutil
+
+    app_gid, web_gid, mcp_gid = 1988, 1989, 1990
+    uid = 1996
+    for gid, name in ((app_gid, "dc-ship-app"), (web_gid, "dc-ship-web"),
+                      (mcp_gid, "dc-ship-mcp")):
+        try:
+            grp.getgrgid(gid)
+        except KeyError:
+            subprocess.check_call(["groupadd", "-f", "-g", str(gid), name])
+    try:
+        account = pwd.getpwuid(uid)
+        if account.pw_gid != app_gid:
+            subprocess.check_call(["userdel", "-f", account.pw_name])
+            raise KeyError(uid)
+    except KeyError:
+        subprocess.check_call([
+            "useradd", "-u", str(uid), "-g", str(app_gid), "-M",
+            "-s", "/usr/sbin/nologin", "dc-ship-probe",
+        ])
+
+    # Ancestors stay world-traversable like /etc; only the app directory is 0710.
+    root = Path("/var/tmp/dc-ship-probe")
+    if root.exists():
+        shutil.rmtree(root)
+    parent = root / "etc" / "dailycheck-application"
+    parent.mkdir(parents=True)
+    for path in (root, root / "etc"):
+        os.chmod(path, 0o755)
+    os.chown(parent, 0, app_gid)
+    os.chmod(parent, 0o710)
+    lock = parent / "routing-writes.lock"
+    lock.write_text("lock")
+    os.chown(lock, 0, 0)
+    os.chmod(lock, 0o644)
+    lock_before = lock.stat()
+    web = parent / "shipment_export_profile.json"
+    mcp = parent / "shipment_export_profile.mcp.json"
+    payload = b'{"fixture":"synthetic-only"}'
+    for path, gid in ((web, web_gid), (mcp, mcp_gid)):
+        path.write_bytes(payload)
+        os.chown(path, 0, gid)
+        os.chmod(path, 0o440)
+    extra = parent / "extra-secret"
+    extra.write_text("deny")
+    os.chown(extra, 0, web_gid)
+    os.chmod(extra, 0o440)
+
+    def probe(regid: int, *group_flags: str, target: Path) -> tuple[int, str]:
+        script = (
+            "import os,stat,sys\n"
+            f"path={str(target)!r}\n"
+            "try:\n"
+            "    fd=os.open(path, os.O_RDONLY|os.O_NOFOLLOW)\n"
+            "    info=os.fstat(fd); os.close(fd)\n"
+            "    print(info.st_ino, oct(stat.S_IMODE(info.st_mode))); raise SystemExit(0)\n"
+            "except OSError as exc:\n"
+            "    print(type(exc).__name__, getattr(exc,'errno',None)); raise SystemExit(13)\n"
+        )
+        command = ["/usr/bin/setpriv", f"--reuid={uid}", f"--regid={regid}",
+                   *group_flags, "--bounding-set=-all", "--inh-caps=-all",
+                   "--ambient-caps=-all", "--no-new-privs",
+                   sys.executable, "-c", script]
+        result = subprocess.run(command, capture_output=True, text=True)
+        return result.returncode, result.stdout.strip()
+
+    try:
+        # Positive: enabled MCP recipe can read lock and MCP projection.
+        assert probe(app_gid, "--clear-groups", target=lock)[0] == 0
+        assert probe(mcp_gid, f"--groups={app_gid}", target=lock)[0] == 0
+        ok, body = probe(mcp_gid, f"--groups={app_gid}", target=mcp)
+        assert ok == 0 and body.startswith(f"{mcp.stat().st_ino} ")
+        # Negative: clear-groups / unused gid cannot traverse 0710 parent (prod evidence).
+        assert probe(mcp_gid, "--clear-groups", target=lock)[0] == 13
+        assert probe(63999, "--clear-groups", target=lock)[0] == 13
+        # Negative: Web-only profile and unrelated group files stay denied.
+        assert probe(mcp_gid, f"--groups={app_gid}", target=web)[0] == 13
+        assert probe(mcp_gid, f"--groups={app_gid}", target=extra)[0] == 13
+        # Lock inode/mode unchanged after probes; order-change env remains Web/MCP policy.
+        after = lock.stat()
+        assert (after.st_ino, after.st_mode, after.st_uid, after.st_gid) == (
+            lock_before.st_ino, lock_before.st_mode, lock_before.st_uid, lock_before.st_gid)
+        unit = _render(role="mcp", shipment_export_mcp=True)
+        assert "DAILYCHECK_ORDER_CHANGES" not in unit
+        assert "--groups=988" in unit and "--regid=990" in unit
+        from scripts.prod_agent import relay_pipeline as relay
+        enabled = {
+            SHIPMENT_EXPORT_PROFILE_KEY: "/run/dailycheck-web/shipment_export_profile.json",
+            SHIPMENT_EXPORT_MCP_KEY: "true",
+            SHIPMENT_EXPORT_MCP_GID_KEY: "990",
+        }
+        assert relay._observe_mcp_projection("green", enabled) is True
+        assert relay._observe_mcp_projection(
+            "previous", enabled, baseline_mcp_projection=True) is True
+        assert relay._observe_mcp_projection(
+            "blue", enabled, baseline_mcp_projection=False) is False
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
 
 
 def test_both_renderers_share_the_single_unit_recipe():

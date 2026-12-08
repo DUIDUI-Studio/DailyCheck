@@ -30,3 +30,22 @@
 - stockout：对象不可读时 `_stockout_release` 失败关闭（`stockout object lookup failed`），不用裸 `ls-tree` 假阴性。
 - 订单变更：继续按 `mcp_order_changes_releases` ∩ `{head, runtime_base}` 批准；回退到已批准的 `runtime_base` 时 MCP 订单变更许可仍可保留。
 - 现网只读态（`production-release-state-readonly.json`）：`deployed` / `live_runtime_base` = `a641049…`，配置 `head` = `095b8a0…`。
+
+## 启用补丁（路由锁并存，本轮）
+
+MCP 发货投影启用后主组仍为独立 MCP GID，但 setpriv 使用既有应用组
+`--groups=<app_gid>`（现网 988）保留对 `root:app_gid` `0710` 目录下
+`routing-writes.lock` 的遍历；目录模式、无 ACL、Web `0440` 配置与额外文件仍拒绝。
+勿把目录放宽为更宽 mode，勿给 MCP 附加 Web GID。
+
+## 启用锁并存增量（本轮候选）
+
+在已审阅三文件 overlay 之上的精确增量 SHA-256：
+
+| 文件 | SHA-256 |
+|---|---|
+| `native_pipeline.py` | `f0b14ed7e8b8b970a81a0131cfb93bc9dd3e8e809783d3f376f17f3245cec7a2` |
+| `native_prepare.py` | `16f38fc2e6d9b07ade85c878260249eb740784e62266f1e2a32f9e9535fa5fcf` |
+| `relay_pipeline.py` | `7d8bf8b3af19299295d1a051dcaea242a9faf10c43c7896bf67ee9f140f48bc3` |
+
+仍禁止覆盖在服 `relay_vps` 等 preserved 同伴。

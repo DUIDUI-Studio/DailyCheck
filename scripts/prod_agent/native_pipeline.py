@@ -395,6 +395,7 @@ def render_unit(*, description: str, working_directory: str, environment_file: s
                 application_role: str, application_inputs: tuple[str, ...] = (),
                 shipment_export_mcp: bool = False,
                 shipment_export_mcp_gid: int | None = None,
+                shipment_export_lock_gid: int | None = None,
                 admin_audit_log: Path | None = None,
                 exec_start_pre: tuple[str, ...] = (), unit_conditions: tuple[str, ...] = (),
                 user: int = 0, group: int = 0,
@@ -412,6 +413,20 @@ def render_unit(*, description: str, working_directory: str, environment_file: s
             or shipment_export_mcp != (shipment_export_mcp_gid is not None)
             or shipment_export_mcp and app_gid != shipment_export_mcp_gid):
         raise ValueError("MCP shipment projection requires its isolated protected GID")
+    # Production /etc/dailycheck-application is root:app_gid mode 0710. MCP keeps
+    # primary mcp_gid for the 0440 projection, and only the existing app group as
+    # a supplementary membership so routing-writes.lock stays reachable without
+    # widening directory mode, ACL, or Web-only profile access.
+    if shipment_export_mcp:
+        if (shipment_export_lock_gid is None
+                or shipment_export_lock_gid in {0, shipment_export_mcp_gid}
+                or type(shipment_export_lock_gid) is not int):
+            raise ValueError("MCP shipment projection requires the existing app lock group")
+        group_clause = f"--groups={shipment_export_lock_gid}"
+    else:
+        if shipment_export_lock_gid is not None:
+            raise ValueError("lock group is only valid with MCP shipment projection")
+        group_clause = "--clear-groups"
     profile_mount = ""
     if SHIPMENT_EXPORT_PROFILE_KEY in application_inputs:
         source = (SHIPMENT_EXPORT_MCP_SOURCE if application_role == "mcp"
@@ -462,7 +477,7 @@ InaccessiblePaths={inaccessible_paths}
 ReadWritePaths={read_write_paths}
 WorkingDirectory={working_directory}
 {environment}EnvironmentFile={environment_file}
-{profile_mount}{pretests}ExecStart=/usr/bin/env -i {exec_environment} /usr/bin/setpriv --reuid={app_uid} --regid={app_gid} --clear-groups --bounding-set=-all --inh-caps=-all --ambient-caps=-all --no-new-privs {python} -B -m {module}
+{profile_mount}{pretests}ExecStart=/usr/bin/env -i {exec_environment} /usr/bin/setpriv --reuid={app_uid} --regid={app_gid} {group_clause} --bounding-set=-all --inh-caps=-all --ambient-caps=-all --no-new-privs {python} -B -m {module}
 Restart={restart}
 [Install]
 WantedBy=multi-user.target
@@ -745,6 +760,8 @@ class ProtectedPipeline:
                          or mcp_shipment_export)),
                 shipment_export_mcp=mcp_shipment_export if role == "mcp" else False,
                 shipment_export_mcp_gid=mcp_gid if role == "mcp" else None,
+                shipment_export_lock_gid=(self.value["app_gid"]
+                                         if role == "mcp" and mcp_shipment_export else None),
                 **settings,
             )
 

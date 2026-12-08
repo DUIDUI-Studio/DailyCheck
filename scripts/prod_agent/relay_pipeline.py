@@ -738,8 +738,9 @@ def _protected_baseline_mcp_projection(color, app_env, app_gid, pipeline) -> boo
     mount = f"BindReadOnlyPaths={SHIPMENT_EXPORT_MCP_SOURCE}:{SHIPMENT_EXPORT_MCP_PROFILE}"
     has_mount = mount in content
     has_gid = f"--regid={mcp_gid}" in content
+    has_lock_group = f"--groups={app_gid}" in content
     has_path = f"{SHIPMENT_EXPORT_PROFILE_KEY}={SHIPMENT_EXPORT_MCP_PROFILE}" in content
-    markers = (has_mount, has_gid, has_path)
+    markers = (has_mount, has_gid, has_lock_group, has_path)
     if any(markers) and not all(markers):
         raise ValueError("protected baseline MCP projection fingerprint is incomplete")
     return all(markers)

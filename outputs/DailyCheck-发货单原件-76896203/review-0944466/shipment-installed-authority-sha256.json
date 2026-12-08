@@ -15,5 +15,10 @@
     "relay_protocol.py": "d2e9284ed617feb28514cb65594519fda5dafb52ae6ec73ac03da49d0156c1ac",
     "release_docs.py": "f1651cda9c987b6c8446ac0522b33d8697f803145f4f5488efe2b7bc0b3b5010",
     "native_ports.py": "59917b418a7abbd52bde3f691624c400542811154dae1c6d89b65c830b4d9826"
+  },
+  "activation_lock_overlay_sha256": {
+    "native_pipeline.py": "f0b14ed7e8b8b970a81a0131cfb93bc9dd3e8e809783d3f376f17f3245cec7a2",
+    "native_prepare.py": "16f38fc2e6d9b07ade85c878260249eb740784e62266f1e2a32f9e9535fa5fcf",
+    "relay_pipeline.py": "7d8bf8b3af19299295d1a051dcaea242a9faf10c43c7896bf67ee9f140f48bc3"
   }
 }

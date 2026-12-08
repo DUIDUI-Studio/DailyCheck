@@ -374,6 +374,8 @@ def _baseline_units(plan: PreparationPlan) -> list[dict]:
                      or mcp_shipment_export)),
             shipment_export_mcp=mcp_shipment_export if role == "mcp" else False,
             shipment_export_mcp_gid=mcp_gid if role == "mcp" else None,
+            shipment_export_lock_gid=(plan.app_gid if role == "mcp" and mcp_shipment_export
+                                     else None),
             exec_start_pre=() if green else (_stat_check(plan),),
             unit_conditions=() if green else (f"ConditionPathIsMountPoint={plan.source_db}",),
         )

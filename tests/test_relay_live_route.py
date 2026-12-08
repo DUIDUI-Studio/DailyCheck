@@ -137,7 +137,9 @@ def test_relay_preview_and_live_units_use_separate_database_and_access_log(tmp_p
             assert "DAILYCHECK_ORDER_CHANGES=${DAILYCHECK_ORDER_CHANGES}" in content
         else:
             assert f"BindReadOnlyPaths={SHIPMENT_EXPORT_MCP_SOURCE}:{SHIPMENT_EXPORT_MCP_PROFILE}" in content
-            assert "--regid=990" in content and str(SHIPMENT_EXPORT_WEB_PROFILE) not in content
+            assert "--regid=990" in content and "--groups=988" in content
+            assert "--clear-groups" not in content
+            assert str(SHIPMENT_EXPORT_WEB_PROFILE) not in content
             assert "DAILYCHECK_ORDER_CHANGES" not in content
     for key, content in live.items():
         assert f"EnvironmentFile={live_env}" in content
@@ -151,7 +153,8 @@ def test_relay_preview_and_live_units_use_separate_database_and_access_log(tmp_p
             assert "--regid=989" in content
         else:
             assert f"BindReadOnlyPaths={SHIPMENT_EXPORT_MCP_SOURCE}:{SHIPMENT_EXPORT_MCP_PROFILE}" in content
-            assert "--regid=990" in content and str(SHIPMENT_EXPORT_WEB_PROFILE) not in content
+            assert "--regid=990" in content and "--groups=988" in content
+            assert str(SHIPMENT_EXPORT_WEB_PROFILE) not in content
 
     assert all("LoadCredential=" not in content for content in (*preview.values(), *live.values()))
     pipeline.policy.python = Path("/usr/bin/python3")
@@ -179,7 +182,7 @@ def test_relay_preview_and_live_units_use_separate_database_and_access_log(tmp_p
     assert "DAILYCHECK_ORDER_CHANGES=true /usr/bin/setpriv" in mcp_unit
     assert "DAILYCHECK_ORDER_CHANGES=true /usr/bin/setpriv" not in web_unit
     assert f"BindReadOnlyPaths={SHIPMENT_EXPORT_MCP_SOURCE}:{SHIPMENT_EXPORT_MCP_PROFILE}" in mcp_unit
-    assert "--regid=990" in mcp_unit
+    assert "--regid=990" in mcp_unit and "--groups=988" in mcp_unit
 
 
 def test_runtime_observation_binds_candidate_and_promoted_stages_to_their_database(tmp_path):
@@ -199,15 +202,17 @@ def _synthetic_mcp_unit(*, enabled: bool, app_gid=1400, mcp_gid=1402) -> str:
     regid = mcp_gid if enabled else app_gid
     mount = ""
     profile = ""
+    groups = "--clear-groups"
     if enabled:
         mount = (f"BindReadOnlyPaths={SHIPMENT_EXPORT_MCP_SOURCE}:"
                  f"{SHIPMENT_EXPORT_MCP_PROFILE}\n")
         profile = f" {SHIPMENT_EXPORT_PROFILE_KEY}={SHIPMENT_EXPORT_MCP_PROFILE}"
+        groups = f"--groups={app_gid}"
     return (
         "[Service]\n"
         f"{mount}"
         f"ExecStart=/usr/bin/env -i PATH=/usr/bin{profile} "
-        f"/usr/bin/setpriv --reuid=1450 --regid={regid} --clear-groups "
+        f"/usr/bin/setpriv --reuid=1450 --regid={regid} {groups} "
         "/usr/bin/python3 -B -m mcp_server\n"
     )
 
@@ -269,6 +274,10 @@ def test_observe_mcp_projection_distinguishes_legacy_and_enabled_baselines(
 
     incomplete = projected.replace("--regid=1402", "--regid=1400")
     (units / port.UNITS["blue"][1]).write_text(incomplete)
+    with pytest.raises(ValueError, match="incomplete"):
+        port._protected_baseline_mcp_projection("blue", enabled, 1400, pipeline)
+    missing_lock_group = projected.replace("--groups=1400", "--clear-groups")
+    (units / port.UNITS["blue"][1]).write_text(missing_lock_group)
     with pytest.raises(ValueError, match="incomplete"):
         port._protected_baseline_mcp_projection("blue", enabled, 1400, pipeline)
 
@@ -373,6 +382,8 @@ def test_baseline_units_and_observer_agree_for_enabled_and_legacy_baselines(
     for unit in (blue_mcp, green_mcp):
         assert str(SHIPMENT_EXPORT_MCP_PROFILE) in rendered[unit]
         assert "--regid=1402" in rendered[unit]
+        assert "--groups=1400" in rendered[unit]
+        assert "--clear-groups" not in rendered[unit]
         (units / unit).write_text(_synthetic_mcp_unit(enabled=False))
 
     # First enable: installed baseline still Web-only while renderer already emits projection.
