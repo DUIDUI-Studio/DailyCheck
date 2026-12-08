@@ -15,7 +15,16 @@
         "repository_id": 1449125557,
         "repository": "DUIDUI-Studio/DailyCheck-ops",
         "kind": "issue",
-        "number": 87
+        "number": 26
+      },
+      "issue_identities": {
+        "public": {
+          "number": 87,
+          "id": 6860733228
+        },
+        "source": {
+          "id": 6863282918
+        }
       }
     }
   ]

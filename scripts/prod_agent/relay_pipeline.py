@@ -773,6 +773,15 @@ def _expected_runtime_gids(color, role, app_env, app_gid, *, baseline_mcp_projec
     }, web_gid, mcp_gid, mcp_enabled
 
 
+def _expected_supplementary_groups(color, *, mcp_enabled, app_gid):
+    """Exact Groups set per unit. Only enabled MCP projection may carry {app_gid}."""
+    web_unit, mcp_unit = UNITS[color]
+    groups = {web_unit: frozenset(), mcp_unit: frozenset()}
+    if mcp_enabled:
+        groups[mcp_unit] = frozenset({app_gid})
+    return groups
+
+
 def _verify_shipment_profile_process(proc, role, app_env, app_gid, web_gid, mcp_gid, *,
                                      mcp_enabled):
     """Verify role-specific profile path, RO mount and source/projection digest."""
@@ -1008,7 +1017,10 @@ def live_route(server, role):
     expected_gids, web_gid, mcp_gid, mcp_enabled = _expected_runtime_gids(
         color, role, app_env, pipeline["app_gid"],
         baseline_mcp_projection=baseline_mcp_projection)
-    observer = SystemdObserver(exact_unit=True, expected_gids=expected_gids)
+    expected_groups = _expected_supplementary_groups(
+        color, mcp_enabled=mcp_enabled, app_gid=pipeline["app_gid"])
+    observer = SystemdObserver(exact_unit=True, expected_gids=expected_gids,
+                               expected_groups=expected_groups)
     processes = observer.observe(policy)
     require(len({row["pid"] for row in processes}) == 2
             and all(row["cwd"] == str(release) for row in processes),

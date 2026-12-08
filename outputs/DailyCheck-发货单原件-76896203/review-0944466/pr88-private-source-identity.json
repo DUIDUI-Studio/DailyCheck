@@ -1,15 +1,24 @@
 {
   "pr": 88,
-  "issue": 87,
+  "work_order": "W2-261207-76896203",
   "code": "resolved",
-  "binding_sha256": "c4a877d9cf313f518f71265e74ccb13f6df2ad3f2e7a9ded26f522afcf9decc3",
+  "binding_sha256": "d6f689c8005139073cd33938229d25131a0aece1890f43c7d67b099e63ec0d15",
   "source": {
     "provider": "github",
     "host": "github.com",
     "repository_id": 1449125557,
     "repository": "DUIDUI-Studio/DailyCheck-ops",
     "kind": "issue",
-    "number": 87
+    "number": 26
+  },
+  "issue_identities": {
+    "public": {
+      "number": 87,
+      "id": 6860733228
+    },
+    "source": {
+      "id": 6863282918
+    }
   },
   "public": {
     "provider": "github",
@@ -20,7 +29,14 @@
   "head": "6ae97bdb81e7b5fb283645c2d0dd09c5d2de0104",
   "base": "a641049fd1aadaee341e4bc0b2aceab1aa8f1d14",
   "tree": "bd300cff53a271fae30ce914e34b4a5859a1dc1b",
+  "source_issue_url": "https://github.com/DUIDUI-Studio/DailyCheck-ops/issues/26",
+  "api_readback": {
+    "number": 26,
+    "id": 6863282918,
+    "html_url": "https://github.com/DUIDUI-Studio/DailyCheck-ops/issues/26",
+    "state": "open"
+  },
   "ci": "retain existing green checks while H unchanged",
-  "install_path": "authorized scripts.blue_green.release_config.change on private state bindings.json only; no production service/config mutation from this tree",
+  "install_path": "authorized release_config.change on private state bindings.json only; does not overwrite unrelated bindings or mutate production services",
   "secrets": null
 }

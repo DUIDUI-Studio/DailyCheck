@@ -49,3 +49,14 @@ MCP 发货投影启用后主组仍为独立 MCP GID，但 setpriv 使用既有�
 | `relay_pipeline.py` | `7d8bf8b3af19299295d1a051dcaea242a9faf10c43c7896bf67ee9f140f48bc3` |
 
 仍禁止覆盖在服 `relay_vps` 等 preserved 同伴。
+
+## 观察附加组增量（本轮）
+
+`SystemdObserver` 必须随启用投影识别 MCP 精确附加组 `{app_gid}`。本轮可安装集合扩展为：
+
+| 文件 | SHA-256 |
+|---|---|
+| `native_ports.py` | `ae42101a5faf2c4b910dee96a6c659c561dd54e0e4bdc9f1f149fc7eee0e99aa` |
+| `relay_pipeline.py` | `bea4b1b3d9cf926cc232de76ef1ce6f276aeba5055bca211b0bb6a53b42aeb65` |
+
+`native_pipeline.py` / `native_prepare.py` 仍用上一轮锁并存 SHA（主组+`--groups` 渲染未改）。默认 Web/未启用 MCP 仍要求空附加组。
