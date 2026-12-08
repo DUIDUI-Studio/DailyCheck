@@ -1,0 +1,56 @@
+{
+  "ticket": "W2-261207-76896203",
+  "prep_branch": "prep/issue-87-on-pr85-095b8a0",
+  "base_pr85_H": "095b8a0d24c3764553fe99ac767a83be097f8101",
+  "candidate": "a1a1a5527dd0ee5ee4b0d51a0a915f50b28dd767",
+  "original_pr88_H_untouched": "6ae97bdb81e7b5fb283645c2d0dd09c5d2de0104",
+  "overlap_files": [
+    "docs/ARCHITECTURE.md",
+    "docs/ARCHITECTURE_MAP.md",
+    "permissions_manifest.py"
+  ],
+  "overlap_resolution": {
+    "permissions_manifest.py": "auto-merge: kept P1 recipe_* routes and Issue #87 shipment_export_download=dc>login",
+    "docs/ARCHITECTURE.md": "auto-merge: retained P1 and #87 sections",
+    "docs/ARCHITECTURE_MAP.md": "conflict on store_order tool count; took 11 for shipment export tool"
+  },
+  "checks": {
+    "mcp_contracts": "55 runtime OK",
+    "pytest": [
+      "tests/test_shipment_export_order_ops.py::test_order_ops_web_download_same_workbook_as_staff PASSED",
+      "tests/test_shipment_export_order_ops.py::test_mcp_shipment_export_allow_deny_and_filename PASSED",
+      "tests/test_shipment_export_isolate_up.py PASSED",
+      "tests/test_shipment_export_same_entry_docker.py (module collected in suite) "
+    ],
+    "synth_http": {
+      "login_landed": "http://127.0.0.1:5003/land",
+      "after_select": "http://127.0.0.1:5003/land",
+      "detail_status": 200,
+      "detail_url": "http://127.0.0.1:5003/store-ordering/orders/9001",
+      "has_download_label": true,
+      "download_status": 200,
+      "download_bytes": 5708,
+      "download_is_xlsx": true,
+      "content_disposition": "attachment; filename=20261208-SO-ISO-A-DL-ISO-A.xlsx; filename*=UTF-8''%E9%97%A8%E5%BA%97%E8%AE%A2%E8%B4%A7%E5%8D%9520261208-SO-ISO-A-DL-ISO-A.xlsx",
+      "cross_dc_status": 404,
+      "cross_dc_body_len": 207,
+      "cross_dc_denied": true,
+      "cross_dc_not_xlsx": true
+    },
+    "synth_playwright_headless": {
+      "engine": "playwright-chromium-headless",
+      "has_download_label": true,
+      "download_filename": "门店订货单20261208-SO-ISO-A-DL-ISO-A.xlsx",
+      "download_path": "/Users/ericmr/.codex/worktrees/dailycheck-shipment-xlsx-on85-76896203/DailyCheck-GitHub/.orca-tmp/shipment-export-isolate/browser-verify/门店订货单20261208-SO-ISO-A-DL-ISO-A.xlsx",
+      "download_bytes": 5707,
+      "download_is_xlsx_zip": true,
+      "cross_dc_status": 404,
+      "cross_dc_denied": true
+    }
+  },
+  "holds": {
+    "update_pr88": false,
+    "await_pr85_merge_readback": true,
+    "production_untouched": true
+  }
+}

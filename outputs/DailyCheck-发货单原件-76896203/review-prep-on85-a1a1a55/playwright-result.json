@@ -1,0 +1,10 @@
+{
+  "engine": "playwright-chromium-headless",
+  "has_download_label": true,
+  "download_filename": "门店订货单20261208-SO-ISO-A-DL-ISO-A.xlsx",
+  "download_path": "/Users/ericmr/.codex/worktrees/dailycheck-shipment-xlsx-on85-76896203/DailyCheck-GitHub/.orca-tmp/shipment-export-isolate/browser-verify/门店订货单20261208-SO-ISO-A-DL-ISO-A.xlsx",
+  "download_bytes": 5707,
+  "download_is_xlsx_zip": true,
+  "cross_dc_status": 404,
+  "cross_dc_denied": true
+}

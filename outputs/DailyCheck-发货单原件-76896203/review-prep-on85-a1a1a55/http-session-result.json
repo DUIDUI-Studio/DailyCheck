@@ -1,0 +1,15 @@
+{
+  "login_landed": "http://127.0.0.1:5003/land",
+  "after_select": "http://127.0.0.1:5003/land",
+  "detail_status": 200,
+  "detail_url": "http://127.0.0.1:5003/store-ordering/orders/9001",
+  "has_download_label": true,
+  "download_status": 200,
+  "download_bytes": 5708,
+  "download_is_xlsx": true,
+  "content_disposition": "attachment; filename=20261208-SO-ISO-A-DL-ISO-A.xlsx; filename*=UTF-8''%E9%97%A8%E5%BA%97%E8%AE%A2%E8%B4%A7%E5%8D%9520261208-SO-ISO-A-DL-ISO-A.xlsx",
+  "cross_dc_status": 404,
+  "cross_dc_body_len": 207,
+  "cross_dc_denied": true,
+  "cross_dc_not_xlsx": true
+}
