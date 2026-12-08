@@ -1175,6 +1175,56 @@ REGISTRY = (
     ),
     ToolRegistration(
         tool=Tool(
+            name="store_order_shipment_export",
+            title="Export Store Order Shipment Workbook",
+            description=(
+                "Download the system-generated store-order Excel for one committed "
+                "shipment batch from a distribution center. Reuses the same workbook "
+                "renderer as Web. Token must cover the shipping DC on the store-orders "
+                "read path and bind a non-admin operator with explicit order.ship "
+                "(same MCP ship gate; no Web staff ladder). Returns base64 XLSX bytes, "
+                "the original filename (including 资料待补 when mapping fields are "
+                "incomplete), and complete=false when that marker applies. Does not "
+                "mutate stock or order state."
+            ),
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "order_id": {"type": "integer", "description": "store_orders.id"},
+                    "batch_id": {
+                        "type": "integer",
+                        "description": "store_order_deliveries.id for the committed batch",
+                    },
+                    "operator_warehouse_code": {
+                        "type": "string",
+                        "description": "DC code that owns the shipment batch",
+                    },
+                    "actor_id": {
+                        "type": "integer",
+                        "description": "Active ship-capable user id; must match token binding",
+                    },
+                },
+                "required": ["order_id", "batch_id", "operator_warehouse_code"],
+            },
+        ),
+        domain='store_order', handler=store_order.store_order_shipment_export_impl,
+        access=AccessContract(
+            'GET', '/api/v1/store-orders/<id>/deliveries/<batch_id>/export', 'handler',
+            'shipping DC in token scope; bound actor holds explicit order.ship',
+        ),
+        output_shape=obj(
+            order_id=INTEGER, batch_id=INTEGER, operator_warehouse_code=STRING,
+            filename=STRING, content_type=STRING, encoding=STRING,
+            content_base64=STRING, complete=BOOLEAN,
+        ),
+        external_subset=False, bot_approved=False,
+        tests=(
+            "tests/test_mcp_registry.py::test_registered_tool_real_serialized_shape"
+            "[store_order_shipment_export]",
+        ),
+    ),
+    ToolRegistration(
+        tool=Tool(
             name="store_order_review",
             title="Review Store Order",
             description=(

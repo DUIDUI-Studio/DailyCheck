@@ -1045,10 +1045,12 @@ def order_detail(order_id: int) -> str:
     is_dc_receiver = wh_type == sop.WAREHOUSE_TYPE_DC and is_receiving
     is_dc_view = wh_type == sop.WAREHOUSE_TYPE_DC and not is_dc_receiver
     current_wh_code = _current_warehouse_code()
+    # Web ship form stays staff-ladder; export link uses assert_ship_permission
+    # so order_ops (explicit order.ship) can download without gaining Web ship UI.
     can_ship = is_dc_view and (is_admin or role in ("staff", "manager", "admin"))
     exportable_batches = (
         shipment_export.exportable_batch_ids(master, order_id, current_wh_code)
-        if (can_ship and current_wh_code and order['deliveries']
+        if (is_dc_view and current_wh_code and order['deliveries']
             and _can_download_shipment(master, order, current_wh_code)) else set()
     )
 
@@ -1193,9 +1195,9 @@ def order_detail(order_id: int) -> str:
 @bp.route("/orders/<int:order_id>/deliveries/<int:batch_id>/export.xlsx")
 @require_login
 @require_warehouse_type("distribution_center")
-@require_role("staff")
 def shipment_export_download(order_id: int, batch_id: int):
-    # As with shipment submission, even admins must select the actual sending DC.
+    # Domain gate mirrors ship: staff ladder OR explicit order.ship (order_ops).
+    # Do not use require_role("staff") — side packages have rank=NULL and would 403.
     dc_code = _current_warehouse_code()
     if _current_warehouse_type() != sop.WAREHOUSE_TYPE_DC or dc_code is None:
         abort(403)
@@ -1215,15 +1217,11 @@ def shipment_export_download(order_id: int, batch_id: int):
         logger.warning("Unable to render shipment export for order %s batch %s", order_id, batch_id)
         abort(503, description="暂时无法生成订货单，请核对发货导出配置后重试。")
 
-    shipment_date = batch['shipped_at'][:10].replace('-', '')
-    suffix = "" if complete else "-资料待补"
     response = send_file(
         workbook,
         mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         as_attachment=True,
-        download_name=(
-            f"门店订货单{shipment_date}-{batch['order_no']}-{batch['delivery_no']}{suffix}.xlsx"
-        ),
+        download_name=shipment_export.workbook_filename(batch, complete=complete),
     )
     response.headers['Cache-Control'] = 'private, no-store'
     return response

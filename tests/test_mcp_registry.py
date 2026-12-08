@@ -44,15 +44,16 @@ ORDER_CHANGE_NEW_TOOLS = ORDER_CHANGE_READS | {"store_order_change_withdraw"}
 def test_registry_matches_every_implementation_and_dispatch():
     mcp_contracts.validate_implementation_set()
     names = {entry.name for entry in registry.REGISTRY}
-    assert len(names) == len(registry.REGISTRY) == 54
+    assert len(names) == len(registry.REGISTRY) == 55
     assert {tool.name for tool in get_tools()} == set(server._tool_map) == set(LEGACY_NAMES)
-    assert len(LEGACY_NAMES) == 49
+    assert len(LEGACY_NAMES) == 50
     assert names - set(LEGACY_NAMES) == ROUTING | {"wms_document_lines", "production_consumption"}
     assert server._tool_map == registry.get_handlers()
     order_writes = {
         "store_order_review", "store_order_ship", "store_order_receive",
         "store_order_create", "store_order_change_submit", "store_order_change_withdraw",
     }
+    order_shipment_export = {"store_order_shipment_export"}
     lifecycle_tools = {
         "item_lifecycle_list", "item_lifecycle_detail",
         "item_lifecycle_create", "item_lifecycle_update",
@@ -64,7 +65,8 @@ def test_registry_matches_every_implementation_and_dispatch():
     }
     inbound_gene_writes = {"purchase_receive"}
     assert {e.name for e in registry.REGISTRY if not e.bot_approved} == (
-        CANONICAL_WRITES | WMS_READS | ROUTING | order_writes | ORDER_CHANGE_READS | lifecycle_tools
+        CANONICAL_WRITES | WMS_READS | ROUTING | order_writes | ORDER_CHANGE_READS
+        | order_shipment_export | lifecycle_tools
         | inbound_gene_writes | {"production_consumption"}
     )
     assert sum(e.external_subset for e in registry.REGISTRY) == 19
@@ -315,6 +317,9 @@ def test_registered_tool_real_serialized_shape(contract_env, name, monkeypatch):
         'wms_stock_summary': {},
         'wms_documents_list': {'direction': 'in'},
         'store_order_review': {'order_id': 1, 'decision': 'approved', 'actor_id': 1},
+        'store_order_shipment_export': {
+            'order_id': 1, 'batch_id': 1, 'operator_warehouse_code': 'wh_a', 'actor_id': 1,
+        },
         'store_order_ship': {
             'order_id': 1, 'actor_id': 1, 'operator_warehouse_code': 'wh_a',
             'op_no': 'shape-op', 'line_qty': {'1': 1},
@@ -425,6 +430,19 @@ def test_registered_tool_real_serialized_shape(contract_env, name, monkeypatch):
         'factor': 1, 'status': '入库', 'rolled_back': None,
         'replayed': False, 'applied': True, 'batch_code': 'B1', 'created_by': 1,
     }
+    if name == 'store_order_shipment_export':
+        import mcp_server.protocol.tools.store_order as store_order_tools
+        export_payload = {
+            'order_id': 1, 'batch_id': 1, 'operator_warehouse_code': 'wh_a',
+            'filename': '门店订货单20261208-SO-1-DL-1.xlsx',
+            'content_type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+            'encoding': 'base64', 'content_base64': 'UEsDBBQAAAAI', 'complete': True,
+        }
+        monkeypatch.setattr(
+            store_order_tools, 'store_order_shipment_export_impl',
+            lambda args, ctx=None: export_payload,
+        )
+        monkeypatch.setitem(server._tool_map, name, lambda args: export_payload)
     if name in order_write_payloads:
         import mcp_server.protocol.tools.store_order as store_order_tools
         stubs = {
@@ -571,7 +589,7 @@ def test_documented_health_auth_and_db_status_use_actual_app(registry_db, monkey
 
 
 @pytest.mark.parametrize('old,new', [
-    ('实时 54 项', '合计 27 项'),
+    ('实时 55 项', '合计 27 项'),
     ('`store_order_list` / `store_order_detail`', '未说明订单范围'),
     ('[完整工具台账](./registry.md)', '没有权威台账链接'),
 ])

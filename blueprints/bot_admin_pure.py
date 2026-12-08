@@ -45,6 +45,7 @@ MCP_TOOL_META: dict[str, tuple[str, bool]] = {
     "canonical_set_binding_active": ("启停仓内品项绑定行。", True),
     "store_order_list": ("列门店订单（只读；门店仓或总仓任一命中可见）。", False),
     "store_order_detail": ("单张门店订单五段详情（只读）。", False),
+    "store_order_shipment_export": ("已发批次订货单 Excel 原件（只读；order.ship；base64）。", False),
     "store_order_review": ("审核批准/拒绝门店订单或调拨（写；需真实 actor 与全参与仓权）。", True),
     "store_order_ship": ("按行发货（写；assert_ship_permission / order.ship）。", True),
     "store_order_receive": ("门店订单/调拨收货入账（写；order.receive；Gene 入库）。", True),

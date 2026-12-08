@@ -10,6 +10,7 @@
 
 权限模型：
   - 路径级：``GET /api/v1/store-orders`` 与 ``GET /api/v1/store-orders/<id>``，
+    以及发货批次导出 ``GET /api/v1/store-orders/<id>/deliveries/<batch_id>/export``，
     由 ``protocol/tools/store_order.py`` 用 ``check_path`` 校验。
   - 仓库级：**「订单参与仓」可见性**（spec §10）——订单的门店仓，或任一
     明细行来源仓（历史 NULL 行回落头仓；无明细行的存量单回落头仓）命中
@@ -17,21 +18,27 @@
     表示不限仓，全可见。
   - ACL 扩权语义（显式）：token 命中**任一参与仓** → 可读**全单**，包括由
     其他参与仓履约的明细行、金额与收货历史。这是有意的扩权，不是漏洞。
+  - 发货批次导出额外要求：发货仓在 token 范围；绑定非管理员主体持有显式
+    ``order.ship``（与 MCP 发货同闸，不走 Web staff 阶梯）；复用 Web
+    ``shipment_export`` 生成同名 XLSX。
 
 列表、计数与详情三处可见性共用 ``_visibility_sql`` 同一段 SQL 谓词，
 避免「列表能看、详情 404」或计数与分页不一致。
 
-只读：本模块只调用纯函数的查询入口，不写任何表、不删任何行、不改 schema。
+只读：本模块只调用纯函数的查询入口与导出渲染，不写任何表、不删任何行、不改 schema。
 """
 from __future__ import annotations
 
+import base64
 import sqlite3
 
 import blueprints.store_ordering_pure as sop
+from blueprints import shipment_export
 from mcp_server.data.master import resolve_warehouse
 from mcp_server.data.unit_of_work import master_connection
 from mcp_server.infra.errors import (
     ForbiddenError,
+    McpError,
     NotFoundError,
     ValidationError,
 )
@@ -332,4 +339,79 @@ def get_store_order_detail(ctx: AuthContext, order_id: int) -> dict:
         "deliveries": [_shape_delivery(r) for r in detail.get("deliveries", [])],
         "receipts": detail.get("receipts", []),
         "status_history": detail.get("status_history", []),
+    }
+
+
+_XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+
+def export_store_order_shipment(
+    ctx: AuthContext,
+    *,
+    order_id: object,
+    batch_id: object,
+    operator_warehouse_code: object,
+    actor_id: object = None,
+) -> dict:
+    """Return the same shipment workbook bytes Web would download (base64).
+
+    Read-only: no stock or order mutations. Requires a bound non-admin actor with
+    explicit ``order.ship`` on the shipping DC (MCP ship gate), and that DC in
+    the token warehouse allow-list. Missing / out-of-scope batches look like
+    ``not_found``; export config failures return a clear unavailable error.
+    """
+    import config as config_module
+    from mcp_server.service.store_order_writes import (
+        _assert_mcp_ship_permission,
+        _resolve_write_actor,
+    )
+
+    try:
+        oid = int(order_id)
+        bid = int(batch_id)
+    except (TypeError, ValueError):
+        raise ValidationError("order_id and batch_id required") from None
+    source = str(operator_warehouse_code or "").strip()
+    if not source:
+        raise ValidationError("operator_warehouse_code required")
+    if not check_warehouse(ctx, source):
+        raise ForbiddenError("forbidden_warehouse")
+
+    with master_connection(read_only=True) as conn:
+        actor, tenant_id = _resolve_write_actor(ctx, conn, actor_id)
+        if not _is_visible(conn, oid, ctx.allowed_warehouses):
+            raise NotFoundError("not_found")
+        order = sop.get_order_detail(conn, oid)
+        if order is None:
+            raise NotFoundError("not_found")
+        _assert_mcp_ship_permission(conn, order, actor, tenant_id, source)
+        batch = shipment_export.get_batch(conn, oid, source, bid)
+        if batch is None:
+            raise NotFoundError("not_found")
+        lines = shipment_export.get_batch_lines(conn, bid, oid, source)
+        if not lines:
+            raise NotFoundError("not_found")
+        try:
+            profile = shipment_export.shipment_profile(
+                config_module.SHIPMENT_EXPORT_PROFILE_PATH, source,
+            )
+            workbook, complete = shipment_export.make_workbook(batch, lines, profile)
+        except (OSError, ValueError) as exc:
+            raise McpError(
+                "export_unavailable",
+                "暂时无法生成订货单，请核对发货导出配置后重试。",
+                503,
+            ) from exc
+        filename = shipment_export.workbook_filename(batch, complete=complete)
+        payload = base64.b64encode(workbook.read()).decode("ascii")
+
+    return {
+        "order_id": oid,
+        "batch_id": bid,
+        "operator_warehouse_code": source,
+        "filename": filename,
+        "content_type": _XLSX_MIME,
+        "encoding": "base64",
+        "content_base64": payload,
+        "complete": complete,
     }

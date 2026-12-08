@@ -3,7 +3,7 @@
     "bot_approved": 22,
     "canonical": 13,
     "external_subset": 19,
-    "runtime": 54,
+    "runtime": 55,
     "writes": 25
   },
   "generated_from": "mcp_server/protocol/registry.py",
@@ -2629,6 +2629,94 @@
         "tests/test_mcp_registry.py::test_registered_tool_real_serialized_shape[store_order_detail]"
       ],
       "title": "Get Store Order Detail"
+    },
+    {
+      "access": {
+        "method": "GET",
+        "path": "/api/v1/store-orders/<id>/deliveries/<batch_id>/export",
+        "path_enforcement": "handler",
+        "warehouse_scope": "shipping DC in token scope; bound actor holds explicit order.ship"
+      },
+      "bot_approved": false,
+      "compatibility": "preserved-input-description-and-TextContent-JSON",
+      "description": "Download the system-generated store-order Excel for one committed shipment batch from a distribution center. Reuses the same workbook renderer as Web. Token must cover the shipping DC on the store-orders read path and bind a non-admin operator with explicit order.ship (same MCP ship gate; no Web staff ladder). Returns base64 XLSX bytes, the original filename (including 资料待补 when mapping fields are incomplete), and complete=false when that marker applies. Does not mutate stock or order state.",
+      "domain": "store_order",
+      "external_subset": false,
+      "handler": "mcp_server.protocol.tools.store_order:store_order_shipment_export_impl",
+      "inputSchema": {
+        "properties": {
+          "actor_id": {
+            "description": "Active ship-capable user id; must match token binding",
+            "type": "integer"
+          },
+          "batch_id": {
+            "description": "store_order_deliveries.id for the committed batch",
+            "type": "integer"
+          },
+          "operator_warehouse_code": {
+            "description": "DC code that owns the shipment batch",
+            "type": "string"
+          },
+          "order_id": {
+            "description": "store_orders.id",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "order_id",
+          "batch_id",
+          "operator_warehouse_code"
+        ],
+        "type": "object"
+      },
+      "mode": "read",
+      "name": "store_order_shipment_export",
+      "output_contract": {
+        "kind": "minimum-json-shape",
+        "schema": {
+          "properties": {
+            "batch_id": {
+              "type": "integer"
+            },
+            "complete": {
+              "type": "boolean"
+            },
+            "content_base64": {
+              "type": "string"
+            },
+            "content_type": {
+              "type": "string"
+            },
+            "encoding": {
+              "type": "string"
+            },
+            "filename": {
+              "type": "string"
+            },
+            "operator_warehouse_code": {
+              "type": "string"
+            },
+            "order_id": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "order_id",
+            "batch_id",
+            "operator_warehouse_code",
+            "filename",
+            "content_type",
+            "encoding",
+            "content_base64",
+            "complete"
+          ],
+          "type": "object"
+        }
+      },
+      "tests": [
+        "tests/test_mcp_registry.py::test_registered_tool_real_serialized_shape[store_order_shipment_export]"
+      ],
+      "title": "Export Store Order Shipment Workbook"
     },
     {
       "access": {
