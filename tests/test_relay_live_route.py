@@ -18,8 +18,19 @@ from types import SimpleNamespace
 import pytest
 
 from scripts.ci.relay_exact import offline
+from scripts.prod_agent import native_pipeline
 from scripts.prod_agent import relay_pipeline as port
-from scripts.prod_agent.native_pipeline import literal_tree, write_literal_release
+from scripts.prod_agent.native_pipeline import (
+    SHIPMENT_EXPORT_MCP_GID_KEY,
+    SHIPMENT_EXPORT_MCP_KEY,
+    SHIPMENT_EXPORT_MCP_PROFILE,
+    SHIPMENT_EXPORT_MCP_SOURCE,
+    SHIPMENT_EXPORT_PROFILE_KEY,
+    SHIPMENT_EXPORT_PROFILE_SOURCE,
+    SHIPMENT_EXPORT_WEB_PROFILE,
+    literal_tree,
+    write_literal_release,
+)
 from scripts.prod_agent.relay_git import git
 from scripts.prod_agent.relay_vps import Server, StageFailure
 
@@ -69,6 +80,14 @@ def test_relay_preview_and_live_units_use_separate_database_and_access_log(tmp_p
     pipeline.python = Path("/usr/bin/python3")
     pipeline.value = {"source_db": str(source), "green_db": str(green), "app_gid": 988,
                       "green_access_log": str(access), "app_environment_file": str(live_env)}
+    pipeline.app_env = {
+        SHIPMENT_EXPORT_PROFILE_KEY: str(SHIPMENT_EXPORT_WEB_PROFILE),
+        SHIPMENT_EXPORT_MCP_KEY: "true",
+        SHIPMENT_EXPORT_MCP_GID_KEY: "990",
+        "DAILYCHECK_ORDER_CHANGES": "true",
+    }
+    monkeypatch.setattr(port, "shipment_export_web_gid", lambda *_args, **_kwargs: 989)
+    monkeypatch.setattr(native_pipeline, "shipment_export_web_gid", lambda *_args, **_kwargs: 989)
     monkeypatch.setattr(pipeline, "_release", lambda _: root / "literal-release")
     monkeypatch.setattr(pipeline, "_preview_uid", lambda: 993)
     monkeypatch.setattr(pipeline, "_admin_audit_log", lambda: audit)
@@ -86,6 +105,13 @@ def test_relay_preview_and_live_units_use_separate_database_and_access_log(tmp_p
         assert str(live_env) not in content and str(audit) not in content
         if key == port.UNITS["green"][0]:
             assert "--access-logfile " + str(pipeline._candidate_access_log(promoted=False)) in content
+            assert f"BindReadOnlyPaths={SHIPMENT_EXPORT_PROFILE_SOURCE}:{SHIPMENT_EXPORT_WEB_PROFILE}" in content
+            assert "--regid=989" in content
+            assert "DAILYCHECK_ORDER_CHANGES=${DAILYCHECK_ORDER_CHANGES}" in content
+        else:
+            assert f"BindReadOnlyPaths={SHIPMENT_EXPORT_MCP_SOURCE}:{SHIPMENT_EXPORT_MCP_PROFILE}" in content
+            assert "--regid=990" in content and str(SHIPMENT_EXPORT_WEB_PROFILE) not in content
+            assert "DAILYCHECK_ORDER_CHANGES" not in content
     for key, content in live.items():
         assert f"EnvironmentFile={live_env}" in content
         assert f"Environment=DAILYCHECK_DB_DIR={source}" in content
@@ -93,6 +119,12 @@ def test_relay_preview_and_live_units_use_separate_database_and_access_log(tmp_p
         assert f"ReadWritePaths={source} {external} {access}" in content
         assert str(green) not in content
         assert (str(audit) in content) == (key == port.UNITS["green"][0])
+        if key == port.UNITS["green"][0]:
+            assert f"BindReadOnlyPaths={SHIPMENT_EXPORT_PROFILE_SOURCE}:{SHIPMENT_EXPORT_WEB_PROFILE}" in content
+            assert "--regid=989" in content
+        else:
+            assert f"BindReadOnlyPaths={SHIPMENT_EXPORT_MCP_SOURCE}:{SHIPMENT_EXPORT_MCP_PROFILE}" in content
+            assert "--regid=990" in content and str(SHIPMENT_EXPORT_WEB_PROFILE) not in content
 
     assert all("LoadCredential=" not in content for content in (*preview.values(), *live.values()))
     pipeline.policy.python = Path("/usr/bin/python3")
@@ -107,6 +139,45 @@ def test_relay_preview_and_live_units_use_separate_database_and_access_log(tmp_p
         assert (f"DAILYCHECK_ROUTING_WEB_PORT={port.GREEN_WEB_PORT}" in content) == (
             unit == port.UNITS["green"][1]
         )
+
+
+def test_runtime_observation_binds_candidate_and_promoted_stages_to_their_database(tmp_path):
+    source, green = tmp_path / "live-source", tmp_path / "isolated-green"
+    pipeline = {"source_db": str(source), "green_db": str(green)}
+    preview = port._runtime_observation_stage("candidate-standby", pipeline, 996, 993)
+    promoted = port._runtime_observation_stage("green", pipeline, 996)
+    assert preview == {"isolated": True, "app_uid": 993, "database": green,
+                       "dry_run": "true", "audit": green / ".preview-admin-audit.log"}
+    assert promoted == {"isolated": False, "app_uid": 996, "database": source,
+                        "dry_run": "false", "audit": None}
+    with pytest.raises(ValueError, match="separate preview UID"):
+        port._runtime_observation_stage("candidate-standby", pipeline, 996, 996)
+
+
+def test_observe_mcp_projection_only_for_candidate_green_stages(monkeypatch):
+    enabled = {
+        SHIPMENT_EXPORT_PROFILE_KEY: str(SHIPMENT_EXPORT_WEB_PROFILE),
+        SHIPMENT_EXPORT_MCP_KEY: "true",
+        SHIPMENT_EXPORT_MCP_GID_KEY: "1402",
+    }
+    disabled = {
+        SHIPMENT_EXPORT_PROFILE_KEY: str(SHIPMENT_EXPORT_WEB_PROFILE),
+        SHIPMENT_EXPORT_MCP_KEY: "false",
+    }
+    monkeypatch.setattr(port, "shipment_export_web_gid", lambda *_a, **_kw: 1401)
+    for role in ("previous", "standby", "blue"):
+        assert port._observe_mcp_projection(role, enabled) is False
+        assert port._observe_mcp_projection(role, disabled) is False
+        gids, _web, _mcp, mcp_on = port._expected_runtime_gids("blue", role, enabled, 1400)
+        assert mcp_on is False
+        assert gids == {port.UNITS["blue"][0]: 1401, port.UNITS["blue"][1]: 1400}
+    for role in ("candidate-standby", "green"):
+        assert port._observe_mcp_projection(role, enabled) is True
+        assert port._observe_mcp_projection(role, disabled) is False
+        assert port._observe_mcp_projection(role, {}) is False
+        gids, _web, mcp_gid, mcp_on = port._expected_runtime_gids("green", role, enabled, 1400)
+        assert mcp_on is True and mcp_gid == 1402
+        assert gids == {port.UNITS["green"][0]: 1401, port.UNITS["green"][1]: 1402}
 
 
 def test_relay_requires_the_confirmed_blue_runtime_before_stopping_green(monkeypatch):

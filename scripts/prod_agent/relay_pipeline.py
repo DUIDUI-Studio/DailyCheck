@@ -23,12 +23,19 @@ from scripts.check_routing_web_rollback import active_holds
 from scripts.prod_agent import relay_git
 from scripts.prod_agent.native_pipeline import (
     RELEASE_MODES,
+    SHIPMENT_EXPORT_MCP_GID_KEY,
+    SHIPMENT_EXPORT_MCP_KEY,
+    SHIPMENT_EXPORT_MCP_PROFILE,
+    SHIPMENT_EXPORT_MCP_SOURCE,
     SHIPMENT_EXPORT_PROFILE_KEY,
     SHIPMENT_EXPORT_PROFILE_SOURCE,
     SHIPMENT_EXPORT_WEB_PROFILE,
     ProtectedPipeline,
+    ensure_shipment_export_mcp_projection,
     literal_tree,
     parse_application_environment,
+    shipment_export_mcp_enabled,
+    shipment_export_mcp_gid,
     shipment_export_web_gid,
     verify_literal_release,
     write_literal_release,
@@ -330,6 +337,7 @@ class RelayPipeline(ProtectedPipeline):
     def prepare_services(self):
         self._owned()
         self._stop_green_on_blue()
+        ensure_shipment_export_mcp_projection(self.app_env, self.value["app_gid"])
         # The unit manager reads this file before applying the namespace. Preview
         # processes get new local credentials and only the same feature switches.
         preview = {"DAILYCHECK_SECRET_KEY": secrets.token_urlsafe(48),
@@ -684,6 +692,111 @@ def _http(port, path, token=None, *, headers=None):
         connection.close()
 
 
+def _observe_mcp_projection(role, app_env) -> bool:
+    """Only candidate green stages may require the opt-in MCP projection.
+
+    Protected env may already enable MCP for the upcoming candidate while
+    previous/standby/blue still run the baseline Web-only MCP. Observing those
+    baseline roles with the new GID/mount would reject a valid rollback target.
+    """
+    return role in {"green", "candidate-standby"} and shipment_export_mcp_enabled(app_env)
+
+
+def _expected_runtime_gids(color, role, app_env, app_gid):
+    """Map observed units to the GID boundary for this release stage."""
+    web_gid = shipment_export_web_gid(app_env, app_gid)
+    mcp_enabled = _observe_mcp_projection(role, app_env)
+    mcp_gid = shipment_export_mcp_gid(app_env, app_gid, web_gid)
+    return {
+        UNITS[color][0]: web_gid if SHIPMENT_EXPORT_PROFILE_KEY in app_env else app_gid,
+        UNITS[color][1]: mcp_gid if mcp_enabled else app_gid,
+    }, web_gid, mcp_gid, mcp_enabled
+
+
+def _verify_shipment_profile_process(proc, role, app_env, app_gid, web_gid, mcp_gid, *,
+                                     mcp_enabled):
+    """Verify role-specific profile path, RO mount and source/projection digest."""
+    raw_env = (proc / "environ").read_bytes().split(b"\0")
+    fields = {}
+    for item in raw_env:
+        if item and b"=" in item:
+            key, value = item.split(b"=", 1)
+            fields[key.decode("ascii")] = value.decode("ascii")
+    if SHIPMENT_EXPORT_MCP_KEY in fields or SHIPMENT_EXPORT_MCP_GID_KEY in fields:
+        raise ValueError("shipment control inputs reached an application process")
+    if SHIPMENT_EXPORT_PROFILE_KEY not in app_env:
+        if SHIPMENT_EXPORT_PROFILE_KEY in fields:
+            raise ValueError("shipment profile appeared without protected configuration")
+        allowed_mounts = {str(SHIPMENT_EXPORT_WEB_PROFILE), str(SHIPMENT_EXPORT_MCP_PROFILE)}
+        mounted = [line.split()[4] for line in (proc / "mountinfo").read_text().splitlines()
+                   if len(line.split()) > 4 and line.split()[4] in allowed_mounts]
+        if mounted:
+            raise ValueError("shipment profile mount appeared without protected configuration")
+        return None
+    source = protected_path(SHIPMENT_EXPORT_PROFILE_SOURCE, 0)
+    source_stat = source.lstat()
+    if (not stat.S_ISREG(source_stat.st_mode) or source_stat.st_uid != 0
+            or source_stat.st_nlink != 1 or stat.S_IMODE(source_stat.st_mode) != 0o440
+            or source_stat.st_gid != web_gid):
+        raise ValueError("protected shipment source identity mismatch")
+    source_digest = hashlib.sha256(read_protected(source, 0, private=False)).hexdigest()
+    if role == "web":
+        expected_path = str(SHIPMENT_EXPORT_WEB_PROFILE)
+        backing = source
+    elif role == "mcp" and mcp_enabled:
+        if mcp_gid is None or mcp_gid in {app_gid, web_gid}:
+            raise ValueError("MCP shipment group is not isolated")
+        projection = protected_path(SHIPMENT_EXPORT_MCP_SOURCE, 0)
+        projection_stat = projection.lstat()
+        projection_digest = hashlib.sha256(read_protected(
+            projection, 0, private=False)).hexdigest()
+        if (not stat.S_ISREG(projection_stat.st_mode) or projection_stat.st_uid != 0
+                or projection_stat.st_gid != mcp_gid or projection_stat.st_nlink != 1
+                or stat.S_IMODE(projection_stat.st_mode) != 0o440
+                or projection_digest != source_digest):
+            raise ValueError("MCP shipment projection identity or digest mismatch")
+        expected_path = str(SHIPMENT_EXPORT_MCP_PROFILE)
+        other_path = str(SHIPMENT_EXPORT_WEB_PROFILE)
+        backing = projection
+    else:
+        if SHIPMENT_EXPORT_PROFILE_KEY in fields:
+            raise ValueError("MCP shipment profile is not explicitly enabled")
+        allowed_mounts = {str(SHIPMENT_EXPORT_WEB_PROFILE), str(SHIPMENT_EXPORT_MCP_PROFILE)}
+        mount_rows = [line.split() for line in (proc / "mountinfo").read_text().splitlines()
+                      if len(line.split()) > 4 and line.split()[4] in allowed_mounts]
+        if mount_rows:
+            raise ValueError("shipment profile mounted into MCP without explicit enablement")
+        return source_digest
+    if fields.get(SHIPMENT_EXPORT_PROFILE_KEY) != expected_path:
+        raise ValueError("runtime shipment profile path differs from its role")
+    target = proc / "root" / Path(expected_path).relative_to("/")
+    mountpoint = expected_path.replace(" ", "\\040")
+    if role == "web":
+        other_path = str(SHIPMENT_EXPORT_MCP_PROFILE)
+    rows = [line.split() for line in (proc / "mountinfo").read_text().splitlines()
+            if len(line.split()) > 5 and line.split()[4] == mountpoint]
+    other_rows = [line.split() for line in (proc / "mountinfo").read_text().splitlines()
+                  if len(line.split()) > 4 and line.split()[4] == other_path.replace(" ", "\\040")]
+    target_stat = target.lstat()
+    descriptor = os.open(target, os.O_RDONLY | os.O_NOFOLLOW)
+    try:
+        opened = os.fstat(descriptor)
+        target_digest = hashlib.sha256()
+        with os.fdopen(descriptor, "rb", closefd=False) as stream:
+            for block in iter(lambda: stream.read(65536), b""):
+                target_digest.update(block)
+    finally:
+        os.close(descriptor)
+    if (len(rows) != 1 or other_rows or "ro" not in rows[0][5].split(",")
+            or not stat.S_ISREG(target_stat.st_mode)
+            or (opened.st_dev, opened.st_ino) != (target_stat.st_dev, target_stat.st_ino)
+            or not os.path.samefile(target, backing)
+            or not os.statvfs(target).f_flag & os.ST_RDONLY
+            or target_digest.hexdigest() != source_digest):
+        raise ValueError("runtime shipment profile is not the approved read-only projection")
+    return source_digest
+
+
 def _tail(path):
     descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(descriptor, "rb") as stream:
@@ -778,6 +891,19 @@ def _journal(unit, since):
     return result.stdout
 
 
+def _runtime_observation_stage(role, pipeline, app_uid, preview_uid=None):
+    """Bind each observed release stage to its approved identity and DB target."""
+    isolated = role == "candidate-standby"
+    if isolated:
+        require(type(preview_uid) is int and preview_uid > 0 and preview_uid != app_uid,
+                "a separate preview UID is required")
+    database = Path(pipeline["green_db"] if isolated else pipeline["source_db"])
+    audit = database / ".preview-admin-audit.log" if isolated else None
+    return {"isolated": isolated, "app_uid": preview_uid if isolated else app_uid,
+            "database": database, "dry_run": "true" if isolated else "false",
+            "audit": audit}
+
+
 def live_route(server, role):
     policy = Policy(server)
     pipeline = policy.value["pipeline"]
@@ -803,7 +929,11 @@ def live_route(server, role):
     verify_literal_release(repo, sha, tree, release, entries)
     require(all(path.lstat().st_uid == 0 for path in (release, *release.rglob("*")))
             and not release.stat().st_mode & 0o222, "live release ownership or mode changed")
-    policy.value = {**policy.value, "units": UNITS[color]}
+    preview_uid = verification_uid(server.profile) if role == "candidate-standby" else None
+    stage = _runtime_observation_stage(role, pipeline, policy.value["app_uid"], preview_uid)
+    isolated_stage = stage["isolated"]
+    process_uid = stage["app_uid"]
+    policy.value = {**policy.value, "units": UNITS[color], "app_uid": process_uid}
     require(type(policy.value["app_uid"]) is int and policy.value["app_uid"] > 0
             and type(pipeline["app_gid"]) is int and pipeline["app_gid"] > 0,
             "nonroot runtime principal required")
@@ -811,41 +941,58 @@ def live_route(server, role):
     app_env = parse_application_environment(env_path.read_bytes())
     routing_key = _routing_proof_key(server.profile) if candidate else None
     web_unit = UNITS[color][0]
-    web_gid = shipment_export_web_gid(app_env, pipeline["app_gid"])
-    observer = SystemdObserver(exact_unit=True, expected_gids={web_unit: web_gid})
+    expected_gids, web_gid, mcp_gid, mcp_enabled = _expected_runtime_gids(
+        color, role, app_env, pipeline["app_gid"])
+    observer = SystemdObserver(exact_unit=True, expected_gids=expected_gids)
     processes = observer.observe(policy)
     require(len({row["pid"] for row in processes}) == 2
             and all(row["cwd"] == str(release) for row in processes),
             "serving processes are not the exact protected release")
+    if candidate:
+        relay = RelayPipeline(server)
+        staged_units = dict(relay._candidate_units(relay._owned(), promoted=not isolated_stage))
+        unit_root = Path(pipeline["unit_directory"])
+        for unit, expected_content in staged_units.items():
+            installed = protected_path(unit_root / unit, 0)
+            require(read_protected(installed, 0, private=False) == expected_content.encode(),
+                    "runtime unit differs from the approved relay stage")
     source_db = Path(pipeline["source_db"])
     require(source_db.is_absolute() and source_db.resolve() == source_db
             and not source_db.is_relative_to(release), "canonical external DB required")
-    db_identity = policy.value["source_db_identity"]
+    stage_db = stage["database"]
+    if isolated_stage:
+        require(stage_db != source_db and not stage_db.is_relative_to(source_db)
+                and not source_db.is_relative_to(stage_db),
+                "candidate database must remain separate from the live source")
+        db_identity = database_identity(stage_db)
+    else:
+        stage_db = source_db
+        db_identity = policy.value["source_db_identity"]
     external = policy.value.get("external_warehouse_dbs")
-    audit = admin_audit_path(server, web_gid) if candidate else None
-    audit_id = _audit_inode(audit, policy.value["app_uid"], web_gid) if audit else None
-    web_inputs = {key: app_env[key] for key in ("DAILYCHECK_ORDER_CHANGES", SHIPMENT_EXPORT_PROFILE_KEY)
-                  if key in app_env}
+    audit = stage["audit"] if isolated_stage else admin_audit_path(server, web_gid) if candidate else None
+    audit_id = _audit_inode(audit, process_uid, web_gid) if audit else None
+    web_inputs = {key: app_env[key] for key in ("DAILYCHECK_ORDER_CHANGES",) if key in app_env}
+    shipment_digests = {}
 
     def verify_data():
-        require(database_identity(source_db, external) == db_identity, "approved DB identity changed")
+        require(database_identity(source_db, external) == policy.value["source_db_identity"],
+                "approved live DB identity changed")
+        require(database_identity(stage_db, None if isolated_stage else external) == db_identity,
+                "approved stage DB identity changed")
         for row in processes:
             proc = Path("/proc") / str(row["pid"])
             environment = (proc / "environ").read_bytes().split(b"\0")
-            options = {"DRY_RUN": "false", "DAILYCHECK_ENV": "production",
-                       "DAILYCHECK_DB_DIR": str(source_db)}
+            options = {"DRY_RUN": stage["dry_run"],
+                       "DAILYCHECK_ENV": "production", "DAILYCHECK_DB_DIR": str(stage_db)}
             if row["unit"] == web_unit:
                 options.update(web_inputs)
-                if SHIPMENT_EXPORT_PROFILE_KEY in web_inputs:
-                    mounted = proc / "root" / SHIPMENT_EXPORT_WEB_PROFILE.relative_to("/")
-                    require(stat.S_ISREG(mounted.lstat().st_mode)
-                            and os.path.samefile(mounted, SHIPMENT_EXPORT_PROFILE_SOURCE)
-                            and os.statvfs(mounted).f_flag & os.ST_RDONLY,
-                            "runtime Web shipment profile mount differs")
             else:
                 require(not any(field.startswith(os.fsencode(key + "="))
                                 for key in web_inputs for field in environment),
-                        "Web shipment or order-change input reached MCP")
+                        "Web order-change input reached MCP")
+            shipment_digests[row["unit"]] = _verify_shipment_profile_process(
+                proc, "web" if row["unit"] == web_unit else "mcp", app_env,
+                pipeline["app_gid"], web_gid, mcp_gid, mcp_enabled=mcp_enabled)
             if audit is not None and row["unit"] == web_unit:
                 options["DAILYCHECK_ADMIN_AUDIT_LOG"] = str(audit)
                 uid = policy.value["app_uid"]
@@ -860,8 +1007,9 @@ def live_route(server, role):
                         [prefix + os.fsencode(value)], "runtime is not on the approved write route")
             if routing_key is not None:
                 _verify_routing_environment(environment, routing_key, row["unit"] == web_unit)
-            require(database_identity(source_db, external, view=proc / "root") == db_identity,
-                    "process mount DB identity changed")
+            require(database_identity(stage_db, None if isolated_stage else external,
+                                      view=proc / "root") == db_identity,
+                    "process stage DB identity changed")
 
     verify_data()
     app_port, mcp_port = (8090, 5100) if color == "blue" else (GREEN_WEB_PORT, 5101)
@@ -904,7 +1052,8 @@ def live_route(server, role):
     require(observer.observe(policy) == processes and _route(config.read_text()) == active,
             "runtime changed during observation")
     verify_data()
-    identity = {"tree": tree, "processes": processes, "database": db_identity, "admin_audit": audit_id}
+    identity = {"tree": tree, "processes": processes, "database": db_identity,
+                "admin_audit": audit_id, "shipment_profile_sha256": shipment_digests}
     if routing_key is not None:
         identity["routing_proof"] = True
     return {"sha": sha, "route": color, "identity": digest(identity)}

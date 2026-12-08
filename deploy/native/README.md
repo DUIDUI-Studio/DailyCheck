@@ -30,6 +30,7 @@ original installation packet stay frozen.
 
 ```
 dailycheck-native render-preparation      # inert units + launcher + generated manifest
+dailycheck-native prepare-mcp-profile     # opt-in, isolated read-only projection
 dailycheck-native export-baseline         # self-acquires original fence; uninitialized state
 dailycheck-native publish-runtime --kind baseline|green
 dailycheck-native publish-baseline        # self-acquires original fence; writes only the transition
@@ -46,6 +47,17 @@ environment or command selector; `grant`/`release` remain rejected.
   output lists exact before/after unit targets, the four fixed units, the
   launcher bytes and their SHA256s. Runtime/package hashes are measured after
   separate provisioning; a system-Python shortcut is rejected.
+- `prepare-mcp-profile` is a separate protected operation. Without the exact
+  MCP opt-in, it writes nothing. With opt-in it creates or atomically refreshes
+  only the fixed MCP projection beside the approved Web source, assigns the
+  dedicated MCP GID, verifies `0440`, single-link root ownership, and source
+  SHA256, then returns identity metadata without file contents. The Web source
+  directory must be root-owned mode `0700` or root-owned `0710` with the
+  configured application GID; the file itself remains independently protected.
+  Relay observes MCP projection GID/mount only on candidate green
+  (`candidate-standby` / promoted `green`); `previous`/`standby`/`blue` keep the
+  baseline Web-only MCP fingerprint so an enabled opt-in still allows observing
+  and rolling back the existing blue.
 - `export-baseline` self-acquires the original attempt fence before checking
   its unchanged guards. It creates or byte-verifies only
   `<release_root>/<public_sha>` plus `release.json`; a competing holder is

@@ -1630,12 +1630,23 @@ MCP token 必须等于 protected health token 且不同于 GitHub read token。�
 以 `KEY='value'` 单引号形式逐字传递
 （无转义处理）。记录仅按 LF 或 CRLF 分隔；裸 CR、VT、FF、FS、GS、RS 及其他 ASCII
 控制字节在推导键存在性前拒绝，不能充当隐藏记录边界。角色投影固定不可由调用方选择：app unit
-得到已配置的业务键，MCP unit 只得到六个 WMS 名。订单变更开关和发货导出配置仅传给 Web。
-导出配置由 root 保存在模式为 0700 的 `/etc/dailycheck-application` 目录。仅 Web unit
-将单链接只读配置绑定到其私有挂载命名空间的 `/run/dailycheck-web/shipment_export_profile.json`。
-文件由专用 Web 组只读，该组与 MCP 和发布前测试使用的主组不同。Web 以专用主组启动，
-且不继承辅助组。Relay 在同一轮观测中校验各 unit 的实际 GID、Web 的配置值和只读文件
-身份，并检查 MCP 未收到这两个 Web 配置。
+得到已配置的业务键，MCP unit 默认只得到六个 WMS 名。受保护环境文件可额外设置
+`DAILYCHECK_SHIPMENT_EXPORT_MCP_ENABLED='true'`、确切配置路径和独立的数值
+`DAILYCHECK_SHIPMENT_EXPORT_MCP_GID` 同时存在时，MCP 才接收发货映射。控制项不传给应用。
+未设置或设为 `'false'` 时，MCP 不加载映射；订单变更开关和反馈/企微配置始终只传给 Web。
+Web 从 root 所有、单链接、`0440` 的原配置读取；父目录只接受 root `0700`，或 root 所有且
+应用组所有、`0710` 的既有目录模式。MCP 启用时，受保护启动阶段将原配置原子复制到
+`/etc/dailycheck-application/shipment_export_profile.mcp.json`，核对内容 SHA256 后设置为
+root:MCP 专用组 `0440`，并只在 MCP 私有挂载命名空间只读绑定到
+`/run/dailycheck-mcp/shipment_export_profile.json`。MCP GID 不得等于应用组或 Web 配置组；
+Web 继续使用原配置和独立 Web GID，MCP 不得到原路径，测试/其他应用组不能读取 MCP 投影。
+relay 的阶段观察把 `candidate-standby` 固定到专用预览 UID、隔离绿库、`DRY_RUN=true` 和预演审计，
+把已转正 `green` 固定到应用 UID、正式源库、`DRY_RUN=false` 和既有 Web 审计；两阶段均核对实际
+安装 unit 与该阶段生成的精确读写路径。随后分别检查原有订单变更许可，并逐进程核验 profile 路径、
+组身份、只读挂载及投影与源 SHA256。MCP 投影的 GID/挂载核验只施加于候选绿
+（`candidate-standby` / 已切流 `green`）；准备前的 `previous`/`standby` 与回退确认的 `blue`
+仍按基线 Web-only MCP（应用 GID、无 MCP 投影挂载）观测，以便启用新配置后旧蓝仍可观测且可回退。
+缺配置、组冲突、投影不一致或挂载失败都拒绝观察通过。
 Web 审计日志匹配 Web 的实际 UID/GID。Check 1 和绿预演各使用独立临时审计日志。
 Relay 只为物理身份验证匹配的外仓链接增加其实际父目录的 systemd 写路径，以便 SQLite
 维护 WAL/SHM。数据库文件和目录的实际访问仍由正式文件权限控制。
@@ -3991,8 +4002,11 @@ H13 的 CI 世界可写祖先不是产品缺陷：`render-preparation` 测试为
 
 `tests/test_native_application_environment.py` 锁定 native application EnvironmentFile
 契约：原始两键文件仍可用。可选键以单引号逐字传递，缺失时不进入 `env -i`
-词表。测试核对 Web 收到订单变更开关及私有只读导出挂载，MCP 只得到六个 WMS 名。
-未知/重复/控制键、畸形与非 ASCII、非 LF/CRLF 分隔符、端口/长度边界及值诊断不泄漏均拒绝；真实 lower child
+词表。测试核对 Web 收到订单变更开关及私有只读导出挂载；MCP 默认只得到六个 WMS 名，
+显式 opt-in 时才得独立 MCP 投影（条件式父目录 `0700`/`0710`、单文件 `0440`、只读挂载）。
+`tests/test_relay_live_route.py` 另钉住候选绿与基线蓝的观测边界：启用 MCP 后
+`previous`/`standby`/`blue` 仍按 Web-only MCP GID 核验，`candidate-standby`/`green`
+才要求投影 GID。未知/重复/控制键、畸形与非 ASCII、非 LF/CRLF 分隔符、端口/长度边界及值诊断不泄漏均拒绝；真实 lower child
 观察（setpriv 在 macOS 移除）保留合成口令/URL 标点与空格，并确认 control env/fence FD
 不继承。该 fixture 只模拟文档化的 `${FOO}` 单参数展开，不证明 systemd 执行。
 
