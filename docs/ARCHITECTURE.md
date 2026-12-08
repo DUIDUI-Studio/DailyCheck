@@ -4249,6 +4249,8 @@ flowchart TB
 
 **门店订单 MCP 变更（Issue #83）**：`tests/test_store_order_mcp_change.py` 使用隔离库签发并验证经典 token，走真实工具分发和序列化，覆盖预览无业务写入、提交与撤回重放、版本恢复、原仓与替换仓权限、待确认期间的发货限制，以及独立订货方接受或拒绝后的订单读回。
 
+**发货批次订货单 Excel（Issue #87）**：`tests/test_shipment_export_order_ops.py` 覆盖 `order_ops` Web 下载与 staff 同字节、跨仓/门店身份拒绝、MCP `store_order_shipment_export` 允许/越权/缺路径/`资料待补`/配置 503；`tests/test_shipment_export_isolate_up.py` 冒烟同提交验收入口。既有 `tests/test_store_ordering_dc_route.py` 发货导出用例仍覆盖 staff 阶梯与工作簿内容。
+
 **Gene 入库写工具矩阵（Issue #71）**：`tests/test_gene_inbound_mcp_writes.py` 覆盖 `purchase_receive`（来源登记核对、单位换算、源单行幂等、批次冲突、仓外/无权限/路径拒绝、`order_ops` 不得写）与 `store_order_receive`（部分收货、收齐、超量拒绝、同键重放、收货仓范围拒绝）；`order_ops` 保持 4 点，`gene_ops` 提供专属收货；warehouse schema v9 为 `restock_requests.created_by` / `batch_code`；master `inbound_source_lines` 为采购来源核对登记；正式 `external_mirror` 由平台管理员经 `/admin/inbound-sources` 核实登记并写 admin_audit（表单含 CSRF；Gene 仅 purchase_receive）；覆盖测试 `tests/test_inbound_sources_register.py`。内存单测夹具 `tests/mcp_server/test_data/test_warehouse.py` 的 `restock_requests` 须同步带齐单据列与 v9 回执列；`test_rbac_seed_idempotent` 的内置 `role_permissions` 合计为 68；同版隔离入口 `scripts/gene_inbound_isolate_up.py` 由 `tests/test_gene_inbound_isolate_up.py` 冒烟覆盖。对齐当前 main（#69/#70）后，因本单触碰 `app.py` 触发 `explicit_full`，须把仍按旧口径断言的订货用例改到现行行为：`test_B22` 对照项须先门店绑定；伪辅单位在 `add_cart_item` 即拒（`CartUnitError`）；企微拒绝提交通知用例接受「无法提交/未绑定」文案，不再只认「提交失败」。
 
 **MCP 列表分页（Issue #74）**：`tests/test_mcp_list_pagination.py`（39 用例，真实临时
