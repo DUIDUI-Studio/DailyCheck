@@ -154,7 +154,25 @@ def test_runtime_observation_binds_candidate_and_promoted_stages_to_their_databa
         port._runtime_observation_stage("candidate-standby", pipeline, 996, 996)
 
 
-def test_observe_mcp_projection_only_for_candidate_green_stages(monkeypatch):
+def _synthetic_mcp_unit(*, enabled: bool, app_gid=1400, mcp_gid=1402) -> str:
+    regid = mcp_gid if enabled else app_gid
+    mount = ""
+    profile = ""
+    if enabled:
+        mount = (f"BindReadOnlyPaths={SHIPMENT_EXPORT_MCP_SOURCE}:"
+                 f"{SHIPMENT_EXPORT_MCP_PROFILE}\n")
+        profile = f" {SHIPMENT_EXPORT_PROFILE_KEY}={SHIPMENT_EXPORT_MCP_PROFILE}"
+    return (
+        "[Service]\n"
+        f"{mount}"
+        f"ExecStart=/usr/bin/env -i PATH=/usr/bin{profile} "
+        f"/usr/bin/setpriv --reuid=1450 --regid={regid} --clear-groups "
+        "/usr/bin/python3 -B -m mcp_server\n"
+    )
+
+
+def test_observe_mcp_projection_distinguishes_legacy_and_enabled_baselines(
+        tmp_path, monkeypatch):
     enabled = {
         SHIPMENT_EXPORT_PROFILE_KEY: str(SHIPMENT_EXPORT_WEB_PROFILE),
         SHIPMENT_EXPORT_MCP_KEY: "true",
@@ -165,12 +183,40 @@ def test_observe_mcp_projection_only_for_candidate_green_stages(monkeypatch):
         SHIPMENT_EXPORT_MCP_KEY: "false",
     }
     monkeypatch.setattr(port, "shipment_export_web_gid", lambda *_a, **_kw: 1401)
+    monkeypatch.setattr(port, "protected_path", lambda path, *_a, **_kw: Path(path))
+    monkeypatch.setattr(port, "read_protected",
+                        lambda path, *_a, **_kw: Path(path).read_bytes())
+    units = tmp_path / "units"
+    units.mkdir()
+    pipeline = {"unit_directory": str(units), "app_gid": 1400}
+    legacy = _synthetic_mcp_unit(enabled=False)
+    projected = _synthetic_mcp_unit(enabled=True)
+    for color in ("blue", "green"):
+        (units / port.UNITS[color][1]).write_text(legacy)
+
+    # First enable / rollback to legacy blue: env may be on, installed baseline is not.
     for role in ("previous", "standby", "blue"):
-        assert port._observe_mcp_projection(role, enabled) is False
-        assert port._observe_mcp_projection(role, disabled) is False
-        gids, _web, _mcp, mcp_on = port._expected_runtime_gids("blue", role, enabled, 1400)
-        assert mcp_on is False
+        assert port._protected_baseline_mcp_projection("blue", enabled, 1400, pipeline) is False
+        assert port._observe_mcp_projection(role, enabled, baseline_mcp_projection=False) is False
+        gids, *_rest = port._expected_runtime_gids(
+            "blue", role, enabled, 1400, baseline_mcp_projection=False)
         assert gids == {port.UNITS["blue"][0]: 1401, port.UNITS["blue"][1]: 1400}
+
+    # Subsequent release / rollback onto an already-enabled baseline.
+    for color in ("blue", "green"):
+        (units / port.UNITS[color][1]).write_text(projected)
+        assert port._protected_baseline_mcp_projection(color, enabled, 1400, pipeline) is True
+    for role in ("previous", "standby", "blue"):
+        assert port._observe_mcp_projection(role, enabled, baseline_mcp_projection=True) is True
+        gids, _web, mcp_gid, mcp_on = port._expected_runtime_gids(
+            "blue", role, enabled, 1400, baseline_mcp_projection=True)
+        assert mcp_on is True and mcp_gid == 1402
+        assert gids == {port.UNITS["blue"][0]: 1401, port.UNITS["blue"][1]: 1402}
+    gids, *_rest = port._expected_runtime_gids(
+        "green", "previous", enabled, 1400, baseline_mcp_projection=True)
+    assert gids == {port.UNITS["green"][0]: 1401, port.UNITS["green"][1]: 1402}
+
+    # Candidate green always follows approved opt-in; default-off stays closed.
     for role in ("candidate-standby", "green"):
         assert port._observe_mcp_projection(role, enabled) is True
         assert port._observe_mcp_projection(role, disabled) is False
@@ -178,6 +224,85 @@ def test_observe_mcp_projection_only_for_candidate_green_stages(monkeypatch):
         gids, _web, mcp_gid, mcp_on = port._expected_runtime_gids("green", role, enabled, 1400)
         assert mcp_on is True and mcp_gid == 1402
         assert gids == {port.UNITS["green"][0]: 1401, port.UNITS["green"][1]: 1402}
+    assert port._protected_baseline_mcp_projection("blue", disabled, 1400, pipeline) is False
+
+    incomplete = projected.replace("--regid=1402", "--regid=1400")
+    (units / port.UNITS["blue"][1]).write_text(incomplete)
+    with pytest.raises(ValueError, match="incomplete"):
+        port._protected_baseline_mcp_projection("blue", enabled, 1400, pipeline)
+
+
+def test_baseline_units_and_observer_agree_for_enabled_and_legacy_baselines(
+        tmp_path, monkeypatch):
+    """Renderer + observer: first enable stays legacy; enabled baseline keeps projection."""
+    from scripts.prod_agent import native_prepare
+
+    root = tmp_path
+    units = root / "units"
+    units.mkdir()
+    plan = SimpleNamespace(
+        release_root=root / "releases",
+        baseline=SimpleNamespace(public_sha="synthetic-upgraded"),
+        private_paths=[root / "control"],
+        app_environment_file=root / "application.env",
+        app_uid=1450, app_gid=1400, unit_directory=units,
+        source_db=root / "source-db", green_db=root / "candidate-db",
+        source_db_device=1, source_db_inode=2,
+        blue_access_log=root / "blue.log", green_access_log=root / "green.log",
+        app_python=Path("/usr/bin/python3"),
+        python=Path("/usr/bin/python3"),
+    )
+    rows = [
+        "DAILYCHECK_SECRET_KEY=" + "A" * 40,
+        "DAILYCHECK_MCP_TOKEN=" + "B" * 40,
+        f"{SHIPMENT_EXPORT_PROFILE_KEY}='{SHIPMENT_EXPORT_WEB_PROFILE}'",
+        f"{SHIPMENT_EXPORT_MCP_KEY}='true'",
+        f"{SHIPMENT_EXPORT_MCP_GID_KEY}='1402'",
+    ]
+    environment_bytes = ("\n".join(rows) + "\n").encode()
+    environment = port.parse_application_environment(environment_bytes)
+    monkeypatch.setattr(native_prepare, "read_protected",
+                        lambda *_a, **_kw: environment_bytes)
+    monkeypatch.setattr(native_prepare, "shipment_export_web_gid", lambda *_a, **_kw: 1401)
+    monkeypatch.setattr(port, "shipment_export_web_gid", lambda *_a, **_kw: 1401)
+    monkeypatch.setattr(port, "protected_path", lambda path, *_a, **_kw: Path(path))
+    monkeypatch.setattr(port, "read_protected",
+                        lambda path, *_a, **_kw: Path(path).read_bytes())
+
+    rendered = {unit["name"]: unit["content"] for unit in native_prepare._baseline_units(plan)}
+    blue_mcp = port.UNITS["blue"][1]
+    green_mcp = port.UNITS["green"][1]
+    for unit in (blue_mcp, green_mcp):
+        assert str(SHIPMENT_EXPORT_MCP_PROFILE) in rendered[unit]
+        assert "--regid=1402" in rendered[unit]
+        (units / unit).write_text(_synthetic_mcp_unit(enabled=False))
+
+    # First enable: installed baseline still Web-only while renderer already emits projection.
+    for color, role, unit in (
+        ("blue", "previous", blue_mcp), ("blue", "standby", blue_mcp),
+        ("blue", "blue", blue_mcp), ("green", "previous", green_mcp),
+    ):
+        assert port._protected_baseline_mcp_projection(
+            color, environment, 1400, {"unit_directory": str(units)}) is False
+        expected, *_rest = port._expected_runtime_gids(
+            color, role, environment, 1400, baseline_mcp_projection=False)
+        assert expected[unit] == 1400
+
+    # Subsequent release / rollback: install the enabled baseline fingerprint.
+    for unit in (blue_mcp, green_mcp):
+        (units / unit).write_text(rendered[unit])
+    for color, role, unit in (
+        ("blue", "previous", blue_mcp), ("blue", "standby", blue_mcp),
+        ("blue", "blue", blue_mcp), ("green", "previous", green_mcp),
+    ):
+        assert port._protected_baseline_mcp_projection(
+            color, environment, 1400, {"unit_directory": str(units)}) is True
+        expected, *_rest = port._expected_runtime_gids(
+            color, role, environment, 1400, baseline_mcp_projection=True)
+        assert expected[unit] == 1402
+    candidate, *_rest = port._expected_runtime_gids(
+        "green", "candidate-standby", environment, 1400)
+    assert candidate[green_mcp] == 1402
 
 
 def test_relay_requires_the_confirmed_blue_runtime_before_stopping_green(monkeypatch):

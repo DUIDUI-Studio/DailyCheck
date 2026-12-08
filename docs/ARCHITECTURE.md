@@ -1643,10 +1643,10 @@ Web 继续使用原配置和独立 Web GID，MCP 不得到原路径，测试/其
 relay 的阶段观察把 `candidate-standby` 固定到专用预览 UID、隔离绿库、`DRY_RUN=true` 和预演审计，
 把已转正 `green` 固定到应用 UID、正式源库、`DRY_RUN=false` 和既有 Web 审计；两阶段均核对实际
 安装 unit 与该阶段生成的精确读写路径。随后分别检查原有订单变更许可，并逐进程核验 profile 路径、
-组身份、只读挂载及投影与源 SHA256。MCP 投影的 GID/挂载核验只施加于候选绿
-（`candidate-standby` / 已切流 `green`）；准备前的 `previous`/`standby` 与回退确认的 `blue`
-仍按基线 Web-only MCP（应用 GID、无 MCP 投影挂载）观测，以便启用新配置后旧蓝仍可观测且可回退。
-缺配置、组冲突、投影不一致或挂载失败都拒绝观察通过。
+组身份、只读挂载及投影与源 SHA256。MCP 投影核验按阶段与受保护基线指纹区分：候选绿
+（`candidate-standby` / 已切流 `green`）跟随获准环境 opt-in；`previous`/`standby`/`blue`
+读取已安装基线 MCP unit 是否已带独立投影挂载与 GID——首次启用时旧基线仍为 Web-only，
+后续发布与回退到已启用基线则按投影核验确切进程与挂载。缺配置、组冲突、投影不一致或挂载失败都拒绝观察通过。
 Web 审计日志匹配 Web 的实际 UID/GID。Check 1 和绿预演各使用独立临时审计日志。
 Relay 只为物理身份验证匹配的外仓链接增加其实际父目录的 systemd 写路径，以便 SQLite
 维护 WAL/SHM。数据库文件和目录的实际访问仍由正式文件权限控制。
@@ -4004,9 +4004,8 @@ H13 的 CI 世界可写祖先不是产品缺陷：`render-preparation` 测试为
 契约：原始两键文件仍可用。可选键以单引号逐字传递，缺失时不进入 `env -i`
 词表。测试核对 Web 收到订单变更开关及私有只读导出挂载；MCP 默认只得到六个 WMS 名，
 显式 opt-in 时才得独立 MCP 投影（条件式父目录 `0700`/`0710`、单文件 `0440`、只读挂载）。
-`tests/test_relay_live_route.py` 另钉住候选绿与基线蓝的观测边界：启用 MCP 后
-`previous`/`standby`/`blue` 仍按 Web-only MCP GID 核验，`candidate-standby`/`green`
-才要求投影 GID。未知/重复/控制键、畸形与非 ASCII、非 LF/CRLF 分隔符、端口/长度边界及值诊断不泄漏均拒绝；真实 lower child
+`tests/test_relay_live_route.py` 另钉住首次启用（旧基线 Web-only）、后续已启用基线、
+以及两种回退下的 GID/挂载边界；候选绿始终跟随 opt-in。未知/重复/控制键、畸形与非 ASCII、非 LF/CRLF 分隔符、端口/长度边界及值诊断不泄漏均拒绝；真实 lower child
 观察（setpriv 在 macOS 移除）保留合成口令/URL 标点与空格，并确认 control env/fence FD
 不继承。该 fixture 只模拟文档化的 `${FOO}` 单参数展开，不证明 systemd 执行。
 

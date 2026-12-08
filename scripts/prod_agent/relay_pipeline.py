@@ -692,20 +692,50 @@ def _http(port, path, token=None, *, headers=None):
         connection.close()
 
 
-def _observe_mcp_projection(role, app_env) -> bool:
-    """Only candidate green stages may require the opt-in MCP projection.
+def _protected_baseline_mcp_projection(color, app_env, app_gid, pipeline) -> bool:
+    """Return whether the installed baseline MCP unit already carries the opt-in projection.
 
-    Protected env may already enable MCP for the upcoming candidate while
-    previous/standby/blue still run the baseline Web-only MCP. Observing those
-    baseline roles with the new GID/mount would reject a valid rollback target.
+    First-enable leaves previous/standby/blue on Web-only MCP while the protected
+    env already authorizes the candidate. After that release lands, baseline unit
+    refresh installs the same projection fingerprint; subsequent observes and
+    rollbacks must expect that enabled baseline, not the legacy Web-only one.
     """
-    return role in {"green", "candidate-standby"} and shipment_export_mcp_enabled(app_env)
+    if not shipment_export_mcp_enabled(app_env):
+        return False
+    web_gid = shipment_export_web_gid(app_env, app_gid)
+    mcp_gid = shipment_export_mcp_gid(app_env, app_gid, web_gid)
+    unit_path = protected_path(Path(pipeline["unit_directory"]) / UNITS[color][1], 0)
+    content = read_protected(unit_path, 0, private=False).decode("ascii")
+    mount = f"BindReadOnlyPaths={SHIPMENT_EXPORT_MCP_SOURCE}:{SHIPMENT_EXPORT_MCP_PROFILE}"
+    has_mount = mount in content
+    has_gid = f"--regid={mcp_gid}" in content
+    has_path = f"{SHIPMENT_EXPORT_PROFILE_KEY}={SHIPMENT_EXPORT_MCP_PROFILE}" in content
+    markers = (has_mount, has_gid, has_path)
+    if any(markers) and not all(markers):
+        raise ValueError("protected baseline MCP projection fingerprint is incomplete")
+    return all(markers)
 
 
-def _expected_runtime_gids(color, role, app_env, app_gid):
+def _observe_mcp_projection(role, app_env, *, baseline_mcp_projection=False) -> bool:
+    """Decide whether this observe stage requires the opt-in MCP projection.
+
+    Candidate green always follows the approved env opt-in. Baseline roles
+    (previous/standby/blue) follow the installed protected baseline fingerprint:
+    legacy Web-only stays app-gid/no-mount; an already-enabled baseline keeps
+    its projection through prepare and rollback.
+    """
+    if not shipment_export_mcp_enabled(app_env):
+        return False
+    if role in {"green", "candidate-standby"}:
+        return True
+    return baseline_mcp_projection
+
+
+def _expected_runtime_gids(color, role, app_env, app_gid, *, baseline_mcp_projection=False):
     """Map observed units to the GID boundary for this release stage."""
     web_gid = shipment_export_web_gid(app_env, app_gid)
-    mcp_enabled = _observe_mcp_projection(role, app_env)
+    mcp_enabled = _observe_mcp_projection(
+        role, app_env, baseline_mcp_projection=baseline_mcp_projection)
     mcp_gid = shipment_export_mcp_gid(app_env, app_gid, web_gid)
     return {
         UNITS[color][0]: web_gid if SHIPMENT_EXPORT_PROFILE_KEY in app_env else app_gid,
@@ -941,8 +971,13 @@ def live_route(server, role):
     app_env = parse_application_environment(env_path.read_bytes())
     routing_key = _routing_proof_key(server.profile) if candidate else None
     web_unit = UNITS[color][0]
+    baseline_mcp_projection = False
+    if not candidate:
+        baseline_mcp_projection = _protected_baseline_mcp_projection(
+            color, app_env, pipeline["app_gid"], pipeline)
     expected_gids, web_gid, mcp_gid, mcp_enabled = _expected_runtime_gids(
-        color, role, app_env, pipeline["app_gid"])
+        color, role, app_env, pipeline["app_gid"],
+        baseline_mcp_projection=baseline_mcp_projection)
     observer = SystemdObserver(exact_unit=True, expected_gids=expected_gids)
     processes = observer.observe(policy)
     require(len({row["pid"] for row in processes}) == 2

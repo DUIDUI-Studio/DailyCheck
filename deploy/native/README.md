@@ -54,10 +54,11 @@ environment or command selector; `grant`/`release` remain rejected.
   SHA256, then returns identity metadata without file contents. The Web source
   directory must be root-owned mode `0700` or root-owned `0710` with the
   configured application GID; the file itself remains independently protected.
-  Relay observes MCP projection GID/mount only on candidate green
-  (`candidate-standby` / promoted `green`); `previous`/`standby`/`blue` keep the
-  baseline Web-only MCP fingerprint so an enabled opt-in still allows observing
-  and rolling back the existing blue.
+  Relay observes MCP projection on candidate green from the approved opt-in, and
+  on `previous`/`standby`/`blue` only when the installed protected baseline MCP
+  unit already carries that projection fingerprint. First enable keeps legacy
+  Web-only blue observable; later releases and rollbacks onto an enabled
+  baseline keep the projection.
 - `export-baseline` self-acquires the original attempt fence before checking
   its unchanged guards. It creates or byte-verifies only
   `<release_root>/<public_sha>` plus `release.json`; a competing holder is
