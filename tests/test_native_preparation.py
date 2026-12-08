@@ -282,8 +282,8 @@ def test_render_preparation_enables_only_mcp_profile_when_protected_switch_is_tr
         assert f"BindReadOnlyPaths={mcp_source_path}:{mcp_target}" in units[name]
         assert f"DAILYCHECK_SHIPMENT_EXPORT_PROFILE_PATH={mcp_target}" in units[name]
         assert "--regid=65000" in units[name]
-        assert "--clear-groups" in units[name]
-        assert "--groups=" not in units[name]
+        assert "--clear-groups" not in units[name]
+        assert f"--groups={planned.app_gid}" in units[name]
         for key in ("FEEDBACK_GITEA_TOKEN", "FEEDBACK_LLM_API_KEY", "WECOM_STORE_ORDER_WEBHOOK",
                     "DAILYCHECK_MULTI_WAREHOUSE"):
             assert key not in units[name]

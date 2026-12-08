@@ -28,16 +28,15 @@ from scripts.ci.merge_group import REPOSITORY, digest, sha
 from scripts.hosting import AccessRole, HostingClient, HostingConfig, Provider
 from scripts.prod_agent.native_pipeline import (
     APPLICATION_ROLE_KEYS,
-    SHIPMENT_EXPORT_MCP_GID_KEY,
     SHIPMENT_EXPORT_MCP_SOURCE,
     SHIPMENT_EXPORT_PROFILE_KEY,
     SHIPMENT_EXPORT_PROFILE_SOURCE,
+    ensure_shipment_export_mcp_projection,
     literal_tree,
     parse_application_environment,
     render_unit,
     shipment_export_mcp_enabled,
     shipment_export_mcp_gid,
-    ensure_shipment_export_mcp_projection,
     shipment_export_web_gid,
     write_literal_release,
 )
