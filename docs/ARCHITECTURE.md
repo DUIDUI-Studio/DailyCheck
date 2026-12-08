@@ -1630,12 +1630,14 @@ MCP token 必须等于 protected health token 且不同于 GitHub read token。�
 以 `KEY='value'` 单引号形式逐字传递
 （无转义处理）。记录仅按 LF 或 CRLF 分隔；裸 CR、VT、FF、FS、GS、RS 及其他 ASCII
 控制字节在推导键存在性前拒绝，不能充当隐藏记录边界。角色投影固定不可由调用方选择：app unit
-得到已配置的业务键，MCP unit 只得到六个 WMS 名。订单变更开关和发货导出配置仅传给 Web。
-导出配置由 root 保存在模式为 0700 的 `/etc/dailycheck-application` 目录。仅 Web unit
+得到已配置的业务键，MCP unit 只得到六个 WMS 名。订单变更开关和发货导出配置现行仅传给 Web。
+导出配置由 root 保存在模式为 0700 的 `/etc/dailycheck-application` 目录。现行仅 Web unit
 将单链接只读配置绑定到其私有挂载命名空间的 `/run/dailycheck-web/shipment_export_profile.json`。
 文件由专用 Web 组只读，该组与 MCP 和发布前测试使用的主组不同。Web 以专用主组启动，
 且不继承辅助组。Relay 在同一轮观测中校验各 unit 的实际 GID、Web 的配置值和只读文件
-身份，并检查 MCP 未收到这两个 Web 配置。
+身份，并检查 MCP 未收到这两个 Web 配置。若生产要求 MCP 与 Web 导出映射字段一致，须按
+`docs/runbooks/shipment-export-web-mcp-parity.md` 走独立发布控制变更（MCP 私有投影挂载），
+不并入业务功能 PR。
 Web 审计日志匹配 Web 的实际 UID/GID。Check 1 和绿预演各使用独立临时审计日志。
 Relay 只为物理身份验证匹配的外仓链接增加其实际父目录的 systemd 写路径，以便 SQLite
 维护 WAL/SHM。数据库文件和目录的实际访问仍由正式文件权限控制。
@@ -3670,7 +3672,11 @@ MCP 侧发货仓须在 token 范围，且绑定非管理员主体持有显式 `o
 下载请求从已提交的 `store_order_delivery_items` 读取本批实发明细，生成单工作表「门店订货单模板」及原有 A:R 表头。
 分批发货时每批各有一个下载，来源单号填配送单号，订货单号填系统订单号，订货数量列填本批实发数。
 下载不参与发货事务，也不生成额外库存流水或保存工作簿副本。
-合成验收入口：`scripts/shipment_export_isolate_up.py`（同提交、双 DC 批次、`order_ops` 仅绑一仓）。
+合成验收入口：`scripts/shipment_export_isolate_up.py`（同提交、双 DC 批次、`order_ops` 仅绑一仓）；
+同候选 Docker 双入口：`scripts/shipment_export_same_entry_docker.py`（Web+MCP 共挂同一
+`DAILYCHECK_SHIPMENT_EXPORT_PROFILE_PATH`，实取并打开 XLSX，校验映射/实发/「资料待补」/越仓拒绝）。
+正式两端一致配置与独立原生投影变更路线见
+`docs/runbooks/shipment-export-web-mcp-parity.md`（发布控制不并入本业务 PR）。
 
 生产如需输出外部门店编码、品牌、收货信息及外部品项编码和规格，可将
 `DAILYCHECK_SHIPMENT_EXPORT_PROFILE_PATH` 指向应用进程可读的私有 JSON 文件，按发货仓配置。示例使用测试值：
@@ -4249,7 +4255,8 @@ flowchart TB
 
 **门店订单 MCP 变更（Issue #83）**：`tests/test_store_order_mcp_change.py` 使用隔离库签发并验证经典 token，走真实工具分发和序列化，覆盖预览无业务写入、提交与撤回重放、版本恢复、原仓与替换仓权限、待确认期间的发货限制，以及独立订货方接受或拒绝后的订单读回。
 
-**发货批次订货单 Excel（Issue #87）**：`tests/test_shipment_export_order_ops.py` 覆盖 `order_ops` Web 下载与 staff 同字节、跨仓/门店身份拒绝、MCP `store_order_shipment_export` 允许/越权/缺路径/`资料待补`/配置 503；`tests/test_shipment_export_isolate_up.py` 冒烟同提交验收入口。既有 `tests/test_store_ordering_dc_route.py` 发货导出用例仍覆盖 staff 阶梯与工作簿内容。
+**发货批次订货单 Excel（Issue #87）**：`tests/test_shipment_export_order_ops.py` 覆盖 `order_ops` Web 下载与 staff 同字节、跨仓/门店身份拒绝、MCP `store_order_shipment_export` 允许/越权/缺路径/`资料待补`/配置 503；`tests/test_shipment_export_isolate_up.py` 冒烟同提交验收入口；`tests/test_shipment_export_same_entry_docker.py` 冒烟同候选 Docker 双入口脚本与
+`docs/runbooks/shipment-export-web-mcp-parity.md` 正式配置口径。既有 `tests/test_store_ordering_dc_route.py` 发货导出用例仍覆盖 staff 阶梯与工作簿内容。
 
 **Gene 入库写工具矩阵（Issue #71）**：`tests/test_gene_inbound_mcp_writes.py` 覆盖 `purchase_receive`（来源登记核对、单位换算、源单行幂等、批次冲突、仓外/无权限/路径拒绝、`order_ops` 不得写）与 `store_order_receive`（部分收货、收齐、超量拒绝、同键重放、收货仓范围拒绝）；`order_ops` 保持 4 点，`gene_ops` 提供专属收货；warehouse schema v9 为 `restock_requests.created_by` / `batch_code`；master `inbound_source_lines` 为采购来源核对登记；正式 `external_mirror` 由平台管理员经 `/admin/inbound-sources` 核实登记并写 admin_audit（表单含 CSRF；Gene 仅 purchase_receive）；覆盖测试 `tests/test_inbound_sources_register.py`。内存单测夹具 `tests/mcp_server/test_data/test_warehouse.py` 的 `restock_requests` 须同步带齐单据列与 v9 回执列；`test_rbac_seed_idempotent` 的内置 `role_permissions` 合计为 68；同版隔离入口 `scripts/gene_inbound_isolate_up.py` 由 `tests/test_gene_inbound_isolate_up.py` 冒烟覆盖。对齐当前 main（#69/#70）后，因本单触碰 `app.py` 触发 `explicit_full`，须把仍按旧口径断言的订货用例改到现行行为：`test_B22` 对照项须先门店绑定；伪辅单位在 `add_cart_item` 即拒（`CartUnitError`）；企微拒绝提交通知用例接受「无法提交/未绑定」文案，不再只认「提交失败」。
 
