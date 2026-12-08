@@ -961,16 +961,19 @@ def _journal(unit, since):
 
 
 def _runtime_observation_stage(role, pipeline, app_uid, preview_uid=None):
-    """Bind each observed release stage to its approved identity and DB target."""
-    isolated = role == "candidate-standby"
-    if isolated:
-        require(type(preview_uid) is int and preview_uid > 0 and preview_uid != app_uid,
-                "a separate preview UID is required")
-    database = Path(pipeline["green_db"] if isolated else pipeline["source_db"])
-    audit = database / ".preview-admin-audit.log" if isolated else None
-    return {"isolated": isolated, "app_uid": preview_uid if isolated else app_uid,
-            "database": database, "dry_run": "true" if isolated else "false",
-            "audit": audit}
+    """Bind each observed release stage to its approved identity and DB target.
+
+    `candidate-standby` is the post-promote / pre-switch probe: traffic stays on
+    blue while green already runs as the promoted app UID on the real DB with
+    DRY_RUN=false. Isolated preview (preview UID / green_db / DRY_RUN=true) is
+    enforced earlier by verify / pre-promote checks, never by this observation.
+    """
+    del preview_uid  # preview isolation is verify-only; observation never uses it
+    require(role in {"previous", "standby", "blue", "green", "candidate-standby"},
+            "unknown runtime observation role")
+    database = Path(pipeline["source_db"])
+    return {"isolated": False, "app_uid": app_uid, "database": database,
+            "dry_run": "false", "audit": None}
 
 
 def live_route(server, role):
@@ -998,8 +1001,7 @@ def live_route(server, role):
     verify_literal_release(repo, sha, tree, release, entries)
     require(all(path.lstat().st_uid == 0 for path in (release, *release.rglob("*")))
             and not release.stat().st_mode & 0o222, "live release ownership or mode changed")
-    preview_uid = verification_uid(server.profile) if role == "candidate-standby" else None
-    stage = _runtime_observation_stage(role, pipeline, policy.value["app_uid"], preview_uid)
+    stage = _runtime_observation_stage(role, pipeline, policy.value["app_uid"])
     isolated_stage = stage["isolated"]
     process_uid = stage["app_uid"]
     policy.value = {**policy.value, "units": UNITS[color], "app_uid": process_uid}

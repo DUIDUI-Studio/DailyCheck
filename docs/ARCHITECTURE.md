@@ -1652,9 +1652,11 @@ Web 从 root 所有、单链接、`0440` 的原配置读取；父目录只接受
 root:MCP 专用组 `0440`，并只在 MCP 私有挂载命名空间只读绑定到
 `/run/dailycheck-mcp/shipment_export_profile.json`。MCP GID 不得等于应用组或 Web 配置组；
 Web 继续使用原配置和独立 Web GID，MCP 不得到原路径，测试/其他应用组不能读取 MCP 投影。
-relay 的阶段观察把 `candidate-standby` 固定到专用预览 UID、隔离绿库、`DRY_RUN=true` 和预演审计，
-把已转正 `green` 固定到应用 UID、正式源库、`DRY_RUN=false` 和既有 Web 审计；两阶段均核对实际
-安装 unit 与该阶段生成的精确读写路径。随后分别检查原有订单变更许可，并逐进程核验 profile 路径、
+relay 的阶段观察把切流前 `candidate-standby` 与已切流 `green` 都固定到应用 UID、正式源库、
+`DRY_RUN=false` 和既有 Web 审计：`candidate-standby` 发生在 promote 之后、switch 之前，
+要求蓝仍承流并核对已转正绿 unit/进程身份；隔离预览（预览 UID / green_db / `DRY_RUN=true` /
+预演审计）只由 verify / 转正前检查负责，不在该观察角色复验。两观察均核对实际安装 unit
+与该阶段生成的精确读写路径。随后分别检查原有订单变更许可，并逐进程核验 profile 路径、
 组身份、只读挂载及投影与源 SHA256。MCP 投影核验按阶段与受保护基线指纹区分：候选绿
 （`candidate-standby` / 已切流 `green`）跟随获准环境 opt-in；`previous`/`standby`/`blue`
 读取已安装基线 MCP unit 是否已带独立投影挂载与 GID——首次启用时旧基线仍为 Web-only，
@@ -4020,8 +4022,11 @@ H13 的 CI 世界可写祖先不是产品缺陷：`render-preparation` 测试为
 以及两种回退下的 GID/挂载边界；候选绿始终跟随 opt-in。同文件同时钉住
 `mcp_order_changes_releases` 按版本批准与发货 MCP 投影并存：未批准时 MCP 不带订单变更变量，
 批准 `head`/`runtime_base` 时绿 MCP 渲染注入并现场核验，且不因发货投影关闭既有订单变更。
-opt-in 真实进程夹具 `test_live_route_real_proc_and_http` 使用独立 `verification_uid`、隔离绿库与批准 unit
-字节观察 `candidate-standby`，并保留既有失败与回退断言。未知/重复/控制键、畸形与非 ASCII、非 LF/CRLF 分隔符、端口/长度边界及值诊断不泄漏均拒绝；真实 lower child
+同文件钉住 `_runtime_observation_stage`：切流前 `candidate-standby` 与已切流 `green`
+同绑应用 UID / 正式源库 / `DRY_RUN=false`；并源码核对在服 `relay_vps` 的
+up→verify→promote→观察→switch 顺序（不覆盖该文件）。opt-in 真实进程夹具
+`test_live_route_real_proc_and_http` 正例要求蓝承流 + 已转正绿 unit/进程，负例拒绝把
+隔离预览子进程当作转正后现场；隔离预览仍由 verify / 转正前检查覆盖。未知/重复/控制键、畸形与非 ASCII、非 LF/CRLF 分隔符、端口/长度边界及值诊断不泄漏均拒绝；真实 lower child
 观察（setpriv 在 macOS 移除）保留合成口令/URL 标点与空格，并确认 control env/fence FD
 不继承。该 fixture 只模拟文档化的 `${FOO}` 单参数展开，不证明 systemd 执行。
 

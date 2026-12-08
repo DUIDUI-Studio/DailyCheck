@@ -185,17 +185,43 @@ def test_relay_preview_and_live_units_use_separate_database_and_access_log(tmp_p
     assert "--regid=990" in mcp_unit and "--groups=988" in mcp_unit
 
 
-def test_runtime_observation_binds_candidate_and_promoted_stages_to_their_database(tmp_path):
+def test_runtime_observation_binds_candidate_standby_to_promoted_live_identity(tmp_path):
     source, green = tmp_path / "live-source", tmp_path / "isolated-green"
     pipeline = {"source_db": str(source), "green_db": str(green)}
-    preview = port._runtime_observation_stage("candidate-standby", pipeline, 996, 993)
+    standby = port._runtime_observation_stage("candidate-standby", pipeline, 996, 993)
     promoted = port._runtime_observation_stage("green", pipeline, 996)
-    assert preview == {"isolated": True, "app_uid": 993, "database": green,
-                       "dry_run": "true", "audit": green / ".preview-admin-audit.log"}
-    assert promoted == {"isolated": False, "app_uid": 996, "database": source,
-                        "dry_run": "false", "audit": None}
-    with pytest.raises(ValueError, match="separate preview UID"):
-        port._runtime_observation_stage("candidate-standby", pipeline, 996, 996)
+    expected = {"isolated": False, "app_uid": 996, "database": source,
+                "dry_run": "false", "audit": None}
+    assert standby == expected == promoted
+    # Preview UID must not force isolation at observation time.
+    assert port._runtime_observation_stage("candidate-standby", pipeline, 996, 996) == expected
+    with pytest.raises(ValueError, match="unknown runtime observation role"):
+        port._runtime_observation_stage("preview", pipeline, 996, 993)
+
+
+def test_relay_stage_order_observes_promoted_candidate_before_switch():
+    """Installed relay_vps keeps up→verify→promote→(observe)→switch; observe is promoted."""
+    from scripts.prod_agent import relay_vps
+
+    assert relay_vps.STAGES == ("up", "verify", "promote", "switch")
+    source = Path(relay_vps.__file__).read_text()
+    switch_idx = source.index('if stage == "switch" and not self.fixture:')
+    observe_idx = source.index('self.observe_green("candidate-standby")', switch_idx)
+    stage_idx = source.index("self.stage(stage)", observe_idx)
+    assert switch_idx < observe_idx < stage_idx
+    pipeline_source = Path(port.__file__).read_text()
+    assert "def verify_preview_storage(self):" in pipeline_source
+    assert 'isolated = role == "candidate-standby"' not in pipeline_source
+    # Negative contract: observation helper never returns preview isolation.
+    binding = port._runtime_observation_stage(
+        "candidate-standby",
+        {"source_db": "/var/lib/dailycheck/db", "green_db": "/var/lib/dailycheck/green-db"},
+        1400, 1399)
+    assert binding == {
+        "isolated": False, "app_uid": 1400,
+        "database": Path("/var/lib/dailycheck/db"),
+        "dry_run": "false", "audit": None,
+    }
 
 
 def _synthetic_mcp_unit(*, enabled: bool, app_gid=1400, mcp_gid=1402) -> str:
@@ -710,13 +736,23 @@ def exercise_live_route(monkeypatch, root):
             assert server.runtime("standby") == prior
             assert before == (ledger.read_bytes(), tuple(server.directory.iterdir()))
             config.write_text(blue)
+            # Negative: an isolated preview child is not the post-promote standby scene.
             launch_preview_green()
+            with pytest.raises(StageFailure, match="observation read failed"):
+                server.observe_green("candidate-standby")
+            # Positive: after promote, candidate-standby proves blue traffic + live green.
+            launch_live_green()
             standby = server.observe_green("candidate-standby")
             assert standby["sha"] == head and standby["route"] == "green"
-            preview_audit.chmod(0o644)
-            with pytest.raises(ValueError, match="private application-owned admin audit"):
+            assert port._route(config.read_text()) == "blue"
+            install_units(preview_units)
+            with pytest.raises(ValueError, match="runtime unit differs"):
                 server.runtime("candidate-standby")
-            preview_audit.chmod(0o600)
+            install_units(live_units)
+            config.write_text(green)
+            with pytest.raises(ValueError, match="candidate standby requires blue traffic"):
+                server.runtime("candidate-standby")
+            config.write_text(blue)
             real_statvfs = os.statvfs
 
             def readonly_external(path):
@@ -732,7 +768,7 @@ def exercise_live_route(monkeypatch, root):
                     server.observe_green("candidate-standby")
                 assert "external warehouse mount is read-only" in str(failure.value.__cause__)
                 assert port._route(config.read_text()) == "blue"
-            # Promoted green keeps the existing admin-audit overlap rejection.
+            # Promoted green keeps the existing admin-audit overlap rejection after switch.
             launch_live_green()
             config.write_text(green)
             server.profile["admin_audit_log"] = str(release / audit.name)
@@ -742,8 +778,7 @@ def exercise_live_route(monkeypatch, root):
             observed = server.observe_green()
             assert observed == server.observe_green()
             assert observed["sha"] == standby["sha"] == head
-            assert observed["route"] == standby["route"] == "green"
-            assert observed["identity"] != standby["identity"]
+            assert observed["route"] == "green" and standby["route"] == "green"
             green_unit = port.UNITS["green"][0]
             for fields, reason in (
                 ({"ActiveState": "inactive", "MainPID": 0}, "not running"),

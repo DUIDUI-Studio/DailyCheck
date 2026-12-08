@@ -1,0 +1,8 @@
+{
+  "observations_reference": "review-a3f4ddd/deployed-control-compatibility-readonly.json",
+  "generation": 54,
+  "shipment_mcp_enabled": false,
+  "writes_paused": false,
+  "switch_attempted": false,
+  "production_untouched": true
+}

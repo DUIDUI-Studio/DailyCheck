@@ -68,3 +68,15 @@ MCP 发货投影启用后主组仍为独立 MCP GID，但 setpriv 使用既有�
 | 文件 | SHA-256 |
 |---|---|
 | `native_ports.py` | `9b6c1934f4c022bbb9ff59aade46aa6d860d4a0af73ab937a6672f59398eccd0` |
+
+## 切流前转正观察时序（本轮）
+
+`candidate-standby` 只表示 promote 后、switch 前：蓝仍承流，绿已是应用 UID /
+正式源库 / `DRY_RUN=false`。隔离预览仍由 verify / 转正前检查负责。可装增量：
+
+| 文件 | SHA-256 |
+|---|---|
+| `relay_pipeline.py` | `bdaa47f891d08db6556a7ce117273800ab804b2e8c4eae7a3acd4ef7905bb2aa` |
+
+`native_ports.py` 仍用首次启用 SHA；禁止覆盖在服 `relay_vps`
+（`4e6534433dfc99bc6e1fd60108ce31c8c114c25dd93b6c42b0583988b1ab73d6`）。

@@ -27,5 +27,8 @@
   },
   "green_first_enable_overlay_sha256": {
     "native_ports.py": "9b6c1934f4c022bbb9ff59aade46aa6d860d4a0af73ab937a6672f59398eccd0"
+  },
+  "candidate_standby_promoted_observe_sha256": {
+    "relay_pipeline.py": "bdaa47f891d08db6556a7ce117273800ab804b2e8c4eae7a3acd4ef7905bb2aa"
   }
 }

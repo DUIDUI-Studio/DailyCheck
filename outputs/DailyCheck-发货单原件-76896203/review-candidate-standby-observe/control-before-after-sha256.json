@@ -1,0 +1,46 @@
+{
+  "ticket": "W2-261207-76896203",
+  "fix": "candidate-standby-post-promote-observe",
+  "before": {
+    "native_pipeline.py": "f0b14ed7e8b8b970a81a0131cfb93bc9dd3e8e809783d3f376f17f3245cec7a2",
+    "native_prepare.py": "16f38fc2e6d9b07ade85c878260249eb740784e62266f1e2a32f9e9535fa5fcf",
+    "native_ports.py": "9b6c1934f4c022bbb9ff59aade46aa6d860d4a0af73ab937a6672f59398eccd0",
+    "relay_pipeline.py": "bea4b1b3d9cf926cc232de76ef1ce6f276aeba5055bca211b0bb6a53b42aeb65"
+  },
+  "after": {
+    "native_pipeline.py": "f0b14ed7e8b8b970a81a0131cfb93bc9dd3e8e809783d3f376f17f3245cec7a2",
+    "native_prepare.py": "16f38fc2e6d9b07ade85c878260249eb740784e62266f1e2a32f9e9535fa5fcf",
+    "native_ports.py": "9b6c1934f4c022bbb9ff59aade46aa6d860d4a0af73ab937a6672f59398eccd0",
+    "relay_pipeline.py": "bdaa47f891d08db6556a7ce117273800ab804b2e8c4eae7a3acd4ef7905bb2aa"
+  },
+  "preserved": {
+    "relay_vps.py": "4e6534433dfc99bc6e1fd60108ce31c8c114c25dd93b6c42b0583988b1ab73d6",
+    "relay_git.py": "97d0f054bd45ed0338571146fcbc91cd86edd4420e86207c4504e558cdc3a5fe",
+    "relay_protocol.py": "d2e9284ed617feb28514cb65594519fda5dafb52ae6ec73ac03da49d0156c1ac",
+    "release_docs.py": "f1651cda9c987b6c8446ac0522b33d8697f803145f4f5488efe2b7bc0b3b5010"
+  },
+  "contract": {
+    "stages": [
+      "up",
+      "verify",
+      "promote",
+      "observe_candidate_standby",
+      "switch",
+      "observe_green"
+    ],
+    "candidate_standby": {
+      "traffic": "blue",
+      "app_uid": "production_app_uid",
+      "database": "source_db",
+      "dry_run": "false",
+      "units": "promoted=True"
+    },
+    "verify_isolation_retained": true,
+    "relay_vps_untouched": true,
+    "production_untouched": true
+  },
+  "tests": [
+    "test_runtime_observation_binds_candidate_standby_to_promoted_live_identity",
+    "test_relay_stage_order_observes_promoted_candidate_before_switch"
+  ]
+}
