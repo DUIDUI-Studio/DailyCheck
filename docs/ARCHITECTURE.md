@@ -1633,7 +1633,12 @@ MCP token 必须等于 protected health token 且不同于 GitHub read token。�
 得到已配置的业务键，MCP unit 默认只得到六个 WMS 名。受保护环境文件可额外设置
 `DAILYCHECK_SHIPMENT_EXPORT_MCP_ENABLED='true'`、确切配置路径和独立的数值
 `DAILYCHECK_SHIPMENT_EXPORT_MCP_GID` 同时存在时，MCP 才接收发货映射。控制项不传给应用。
-未设置或设为 `'false'` 时，MCP 不加载映射；订单变更开关和反馈/企微配置始终只传给 Web。
+未设置或设为 `'false'` 时，MCP 不加载映射；反馈/企微配置始终只传给 Web。
+`DAILYCHECK_ORDER_CHANGES` 仍经 EnvironmentFile 投影到 Web；MCP 不把该键列入角色投影词表。
+既有现场另用受保护 profile 键 `mcp_order_changes_releases`（仅允许当前 `head` 与
+`server.runtime_base`）按版本批准后，在绿 MCP 候选 unit 的 `ExecStart` 内注入
+`DAILYCHECK_ORDER_CHANGES=true`，并在预演/`live_route` 现场核验进程环境与批准 SHA 一致；
+未列入批准表时 MCP 不得带该变量。发货独立只读投影与该按版本订单变更许可并存，互不覆盖。
 Web 从 root 所有、单链接、`0440` 的原配置读取；父目录只接受 root `0700`，或 root 所有且
 应用组所有、`0710` 的既有目录模式。MCP 启用时，受保护启动阶段将原配置原子复制到
 `/etc/dailycheck-application/shipment_export_profile.mcp.json`，核对内容 SHA256 后设置为
@@ -2934,7 +2939,7 @@ fanout目标无token仓过滤等现状均显式注明，不把元数据当成新
 
 MCP 提交和撤回在 master 事务内复核 token 仓范围和绑定操作者当前的 `order.approve`，同键重放也复核。原提议人失去任一所需仓的审批权后，MCP 撤回返回 `forbidden`，方案及发货限制保持原状态。Web 撤回继续适用现有领域权限。
 
-应用阶段仅提交依赖 MCP 进程的 `ORDER_CHANGES_ENABLED`（来自环境键 `DAILYCHECK_ORDER_CHANGES`）。生产受保护环境目前只把该键投影到 Web 单元，即使 Web 已启用，MCP 提交仍报 `change_rejected`，读、预览和撤回可按各自 ACL 执行。Peter 在已有发布入口单独授权并验证 MCP 单元的该键后，生产 MCP 提交方可使用。具体参数、隔离验收及 Web 决策资格见 [Gene 订单签发手册](runbooks/gene-order-ops-issuance.md)。
+应用阶段仅提交依赖 MCP 进程的 `ORDER_CHANGES_ENABLED`（来自环境键 `DAILYCHECK_ORDER_CHANGES`）。生产受保护环境把该键经 EnvironmentFile 投影到 Web；MCP 默认不经角色词表获得该键。Peter 通过受保护 profile 的 `mcp_order_changes_releases` 按版本批准后，relay 在绿 MCP 候选渲染与现场核验中注入并核对 `DAILYCHECK_ORDER_CHANGES=true`；未批准时 MCP 提交仍报 `change_rejected`，读、预览和撤回可按各自 ACL 执行。具体参数、隔离验收及 Web 决策资格见 [Gene 订单签发手册](runbooks/gene-order-ops-issuance.md)。
 
 写服务（`mcp_server/service/store_order_writes.py` / `purchase_receive.py`）拒绝 `read_only` 与 `allowed_warehouses is None` 的通配写；经典写 token 必须带 `agent_tokens.bound_actor_id`（活跃非管理员），调用方 `actor_id` 须与之一致（可省略则用绑定主体）；缺绑 / 停用 / 管理员 / 不一致一律拒写。绑定主体对目标仓持有对应权限点（审核全参与仓 `order.approve`；MCP 发货**仅**显式 `order.ship`；MCP 收货**仅**显式 `order.receive` 于收货仓，不走 Web manager/admin 硬编码；门店建单 `order.create`；调货 `transfer.create`；采购到货 `stock.purchase_receive`，且 `inbound_source_lines` 登记行必须仓/品项一致）。`purchase_receive` 强制 `doc_no`/`line_no`/`batch_code`，复用 `document_writes` 同事务入账并把 `created_by`/`batch_code` 落到 warehouse v9 的 `restock_requests`；源行缺失/不符或冲突载荷拒写且不多记库存。既有门店只读策略令牌与报表凭据保持 `[]` 写路径且无绑定要求，不受影响。运营侧：仅订单主体绑 `order_ops`；获准入库主体绑 `gene_ops`（按人/仓）；须 `flask reseed-builtin-roles`；MCP 另发含 `/api/v1/store-orders` 与 `/api/v1/restock/receive` 写路径并绑定操作者的经典 agent token；管理步骤见 `docs/runbooks/gene-order-ops-issuance.md` 与 `docs/runbooks/gene-inbound-issuance.md`。签发表单 `POST /admin/agent-tokens/create`（`blueprints/agent_tokens.py`）在写入前校验 `bound_actor_id`：活跃非管理员可绑，缺失/停用/管理员身份拒绝；路由覆盖见 `tests/test_agent_tokens_route.py`（亦满足受影响选测对 `blueprints/agent_tokens.py` 的映射；I 规则 import 排序与路由同文件维护）。
 
@@ -4005,8 +4010,10 @@ H13 的 CI 世界可写祖先不是产品缺陷：`render-preparation` 测试为
 词表。测试核对 Web 收到订单变更开关及私有只读导出挂载；MCP 默认只得到六个 WMS 名，
 显式 opt-in 时才得独立 MCP 投影（条件式父目录 `0700`/`0710`、单文件 `0440`、只读挂载）。
 `tests/test_relay_live_route.py` 另钉住首次启用（旧基线 Web-only）、后续已启用基线、
-以及两种回退下的 GID/挂载边界；候选绿始终跟随 opt-in。opt-in 真实进程夹具
-`test_live_route_real_proc_and_http` 使用独立 `verification_uid`、隔离绿库与批准 unit
+以及两种回退下的 GID/挂载边界；候选绿始终跟随 opt-in。同文件同时钉住
+`mcp_order_changes_releases` 按版本批准与发货 MCP 投影并存：未批准时 MCP 不带订单变更变量，
+批准 `head`/`runtime_base` 时绿 MCP 渲染注入并现场核验，且不因发货投影关闭既有订单变更。
+opt-in 真实进程夹具 `test_live_route_real_proc_and_http` 使用独立 `verification_uid`、隔离绿库与批准 unit
 字节观察 `candidate-standby`，并保留既有失败与回退断言。未知/重复/控制键、畸形与非 ASCII、非 LF/CRLF 分隔符、端口/长度边界及值诊断不泄漏均拒绝；真实 lower child
 观察（setpriv 在 macOS 移除）保留合成口令/URL 标点与空格，并确认 control env/fence FD
 不继承。该 fixture 只模拟文档化的 `${FOO}` 单参数展开，不证明 systemd 执行。

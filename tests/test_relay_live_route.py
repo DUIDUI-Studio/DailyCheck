@@ -167,6 +167,20 @@ def test_relay_preview_and_live_units_use_separate_database_and_access_log(tmp_p
             unit == port.UNITS["green"][1]
         )
 
+    head = "a" * 40
+    base = "b" * 40
+    pipeline.server.expected = {"head": head, "base": base}
+    pipeline.server.runtime_base = base
+    pipeline.server.profile = {"mcp_order_changes_releases": [head]}
+    monkeypatch.setattr(pipeline, "_candidate_routing_proof", lambda: None)
+    approved = dict(pipeline._candidate_units({}, promoted=True))
+    mcp_unit = approved[port.UNITS["green"][1]]
+    web_unit = approved[port.UNITS["green"][0]]
+    assert "DAILYCHECK_ORDER_CHANGES=true /usr/bin/setpriv" in mcp_unit
+    assert "DAILYCHECK_ORDER_CHANGES=true /usr/bin/setpriv" not in web_unit
+    assert f"BindReadOnlyPaths={SHIPMENT_EXPORT_MCP_SOURCE}:{SHIPMENT_EXPORT_MCP_PROFILE}" in mcp_unit
+    assert "--regid=990" in mcp_unit
+
 
 def test_runtime_observation_binds_candidate_and_promoted_stages_to_their_database(tmp_path):
     source, green = tmp_path / "live-source", tmp_path / "isolated-green"
@@ -257,6 +271,63 @@ def test_observe_mcp_projection_distinguishes_legacy_and_enabled_baselines(
     (units / port.UNITS["blue"][1]).write_text(incomplete)
     with pytest.raises(ValueError, match="incomplete"):
         port._protected_baseline_mcp_projection("blue", enabled, 1400, pipeline)
+
+
+def test_order_changes_and_shipment_projection_coexist_across_release_stages():
+    """Keep MCP order-change approval and shipment projection across first/next/rollback."""
+    head = "a641049fd1aadaee341e4bc0b2aceab1aa8f1d14"
+    base = "095b8a0d24c3764553fe99ac767a83be097f8101"
+    next_head = "c" * 40
+    enabled = {
+        SHIPMENT_EXPORT_PROFILE_KEY: str(SHIPMENT_EXPORT_WEB_PROFILE),
+        SHIPMENT_EXPORT_MCP_KEY: "true",
+        SHIPMENT_EXPORT_MCP_GID_KEY: "1402",
+        "DAILYCHECK_ORDER_CHANGES": "true",
+    }
+
+    # First enable: shipment env on / legacy baseline off; order-changes approved for head.
+    first = SimpleNamespace(
+        expected={"head": head, "base": base},
+        runtime_base=base,
+        profile={"mcp_order_changes_releases": [head]},
+    )
+    assert port._mcp_order_changes_enabled(first) is True
+    assert port._mcp_order_changes_enabled(first, head) is True
+    assert port._mcp_order_changes_enabled(first, base) is False
+    assert port._observe_mcp_projection("blue", enabled, baseline_mcp_projection=False) is False
+    assert port._observe_mcp_projection("green", enabled) is True
+    port._verify_mcp_order_changes([b"DAILYCHECK_ORDER_CHANGES=true"], True)
+    port._verify_mcp_order_changes([], False)
+
+    # Next release: both head and serving baseline stay on the approved table.
+    nxt = SimpleNamespace(
+        expected={"head": next_head, "base": head},
+        runtime_base=head,
+        profile={"mcp_order_changes_releases": [next_head, head]},
+    )
+    assert port._mcp_order_changes_enabled(nxt) is True
+    assert port._mcp_order_changes_enabled(nxt, head) is True
+    assert port._observe_mcp_projection(
+        "blue", enabled, baseline_mcp_projection=True) is True
+    assert port._observe_mcp_projection("candidate-standby", enabled) is True
+
+    # Rollback onto approved runtime_base keeps order-changes; shipment follows baseline.
+    rollback = SimpleNamespace(
+        expected={"head": next_head, "base": head},
+        runtime_base=head,
+        profile={"mcp_order_changes_releases": [head]},
+    )
+    assert port._mcp_order_changes_enabled(rollback, head) is True
+    assert port._mcp_order_changes_enabled(rollback, next_head) is False
+    assert port._observe_mcp_projection(
+        "previous", enabled, baseline_mcp_projection=True) is True
+    with pytest.raises(ValueError, match="runtime MCP order change input mismatch"):
+        port._verify_mcp_order_changes([], True)
+    with pytest.raises(ValueError, match="invalid protected MCP order change releases"):
+        port._mcp_order_changes_enabled(SimpleNamespace(
+            expected={"head": head, "base": base}, runtime_base=base,
+            profile={"mcp_order_changes_releases": ["d" * 40]},
+        ))
 
 
 def test_baseline_units_and_observer_agree_for_enabled_and_legacy_baselines(

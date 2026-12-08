@@ -89,6 +89,11 @@ class Server:
                 and binding.binding_sha256 == self.expected["source"], "source binding changed")
 
     @property
+    def runtime_base(self):
+        """SHA of the currently serving/installed baseline release."""
+        return self.expected["base"]
+
+    @property
     def marker(self):
         return {"version": 1, "relay": digest(self.expected)}
 
