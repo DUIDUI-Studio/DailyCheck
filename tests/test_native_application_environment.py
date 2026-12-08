@@ -303,6 +303,7 @@ def test_shipment_profile_requires_a_private_separate_web_group(
 @pytest.mark.parametrize(("parent_mode", "parent_gid", "allowed"), [
     (0o700, 0, True), (0o710, 988, True), (0o711, 988, False), (0o710, 987, False),
 ])
+@pytest.mark.skipif(os.geteuid() != 0, reason="requires real chown to separate groups")
 def test_mcp_projection_uses_only_the_exact_protected_directory_modes(
         monkeypatch, tmp_path, parent_mode, parent_gid, allowed):
     from scripts.prod_agent import native_pipeline
@@ -341,6 +342,7 @@ def test_mcp_projection_uses_only_the_exact_protected_directory_modes(
     assert projection.read_bytes() == source.read_bytes()
 
 
+@pytest.mark.skipif(os.geteuid() != 0, reason="requires real chown to separate groups")
 def test_mcp_projection_rejects_symlink_hardlink_and_unrelated_source(monkeypatch, tmp_path):
     from scripts.prod_agent import native_pipeline
 
@@ -509,6 +511,7 @@ def test_absent_optional_inputs_do_not_reach_the_child(monkeypatch, tmp_path):
 @pytest.mark.parametrize(("mount_mode", "projected_gid", "expected"), [
     ("ro", 990, True), ("rw", 990, False), ("ro", 989, False),
 ])
+@pytest.mark.skipif(os.geteuid() != 0, reason="requires real chown to separate groups")
 def test_relay_mcp_projection_is_digest_bound_and_group_isolated(
         monkeypatch, tmp_path, mount_mode, projected_gid, expected):
     from scripts.prod_agent import native_pipeline, relay_pipeline
