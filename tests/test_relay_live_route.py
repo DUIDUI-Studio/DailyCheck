@@ -5,6 +5,8 @@ import contextlib
 import http.client
 import http.server
 import os
+import pwd
+import shutil
 import socket
 import sqlite3
 import subprocess
@@ -35,8 +37,33 @@ from scripts.prod_agent.relay_git import git
 from scripts.prod_agent.relay_vps import Server, StageFailure
 
 UID, GID = 4001, 4002
+PREVIEW_UID = 4003
+PREVIEW_NAME = "dc-relay-verify"
 TOKEN = "synthetic_fixture_token_" + "a" * 32
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def _ensure_unix_user(name: str, uid: int, gid: int) -> None:
+    try:
+        grp = __import__("grp").getgrgid(gid)
+    except KeyError:
+        subprocess.check_call(["groupadd", "-f", "-g", str(gid), f"dc-relay-g{gid}"])
+        grp = __import__("grp").getgrgid(gid)
+    assert grp.gr_gid == gid
+    try:
+        account = pwd.getpwnam(name)
+        if account.pw_uid != uid or account.pw_gid != gid:
+            subprocess.check_call(["userdel", "-f", name])
+            raise KeyError(name)
+    except KeyError:
+        subprocess.check_call([
+            "useradd", "-u", str(uid), "-g", str(gid), "-M",
+            "-s", "/usr/sbin/nologin", name,
+        ])
+    account = pwd.getpwnam(name)
+    assert account.pw_uid == uid and account.pw_gid == gid
+    assert account.pw_shell == "/usr/sbin/nologin"
+    assert os.getgrouplist(name, gid) == [gid]
 
 
 def test_relay_write_paths_include_only_the_pinned_external_warehouse_parent(tmp_path):
@@ -355,6 +382,8 @@ def test_live_route_real_proc_and_http(monkeypatch):
 
 
 def exercise_live_route(monkeypatch, root):
+    _ensure_unix_user("dc-relay-app", UID, GID)
+    _ensure_unix_user(PREVIEW_NAME, PREVIEW_UID, GID)
     repo = root / "repo"
     repo.mkdir()
     git(repo, "init", "--template=")
@@ -389,6 +418,54 @@ def exercise_live_route(monkeypatch, root):
     link = db / "warehouses/store.db"
     link.symlink_to(external)
     registration = {link.name: str(external)}
+    green_db = root / "green-db"
+    shutil.copytree(db, green_db, symlinks=True)
+    green_link = green_db / "warehouses" / "store.db"
+    if green_link.is_symlink() or green_link.exists():
+        green_link.unlink()
+    shutil.copy2(external, green_link)
+    for path in [green_db, *green_db.rglob("*")]:
+        if path.is_symlink():
+            continue
+        os.chown(path, PREVIEW_UID, GID)
+        if path.is_dir():
+            path.chmod(0o700)
+        else:
+            path.chmod(0o600)
+    preview_audit = green_db / ".preview-admin-audit.log"
+    preview_audit.touch(mode=0o600)
+    os.chown(preview_audit, PREVIEW_UID, GID)
+    units_dir = root / "units"
+    units_dir.mkdir()
+    os.chown(units_dir, 0, 0)
+    units_dir.chmod(0o755)
+    preview_units = {
+        port.UNITS["green"][0]: "[Service]\n# approved preview web\n",
+        port.UNITS["green"][1]: "[Service]\n# approved preview mcp\n",
+    }
+    live_units = {
+        port.UNITS["green"][0]: "[Service]\n# approved live web\n",
+        port.UNITS["green"][1]: "[Service]\n# approved live mcp\n",
+    }
+
+    def install_units(mapping):
+        for name, content in mapping.items():
+            path = units_dir / name
+            path.write_text(content)
+            os.chown(path, 0, 0)
+            path.chmod(0o644)
+
+    class StubRelay:
+        def __init__(self, server):
+            self.server = server
+
+        def _owned(self, candidate=None):
+            return {}
+
+        def _candidate_units(self, candidate, *, promoted=False):
+            return (live_units if promoted else preview_units).items()
+
+    monkeypatch.setattr(port, "RelayPipeline", StubRelay)
     config = root / "nginx.conf"
     blue = (ROOT / "scripts/blue_green/nginx-site.conf").read_text()
     green = blue.replace("weight=100;", "TMP;").replace("down;", "weight=100;").replace("TMP;", "down;")
@@ -411,13 +488,16 @@ def exercise_live_route(monkeypatch, root):
     server.seed = repo
     server.authority = ROOT
     server.expected = {"head": head, "base": base, "tree": tree}
-    server.profile = {"control_python": "/usr/bin/python3", "app_uid": UID,
+    server.profile = {"control_python": sys.executable, "app_uid": UID,
+                      "verification_uid": PREVIEW_UID,
                       "baseline_blue": str(baseline), "baseline_green": str(baseline),
                       "release_root": str(release_root), "admin_audit_log": str(audit),
                       "source_db_identity": port.database_identity(db, registration),
                       "external_warehouse_dbs": registration,
-                      "pipeline": {"source_db": str(db), "app_gid": GID, "nginx_conf": str(config),
+                      "pipeline": {"source_db": str(db), "green_db": str(green_db),
+                                   "app_gid": GID, "nginx_conf": str(config),
                                    "app_environment_file": str(env),
+                                   "unit_directory": str(units_dir),
                                    "blue_access_log": str(log[port.UNITS["blue"][0]]),
                                    "green_access_log": str(log[port.UNITS["green"][0]])}}
     monkeypatch.setattr(port.Policy, "location", lambda self, key: repo if key == "repo" else release_root)
@@ -482,7 +562,7 @@ def exercise_live_route(monkeypatch, root):
         process.wait(timeout=5)
 
     def launch(color, role, cwd, *, user=UID, group=GID, dry="false", mode="production",
-               data=db, token=TOKEN, audit_path=audit):
+               data=db, token=TOKEN, audit_path=None):
         index = int(role == "mcp")
         unit = port.UNITS[color][index]
         if unit in processes:
@@ -493,7 +573,7 @@ def exercise_live_route(monkeypatch, root):
                 "--no-new-privs", sys.executable, "-I", "-B", "-c", APP,
                 str(number), role, str(log[unit])]
         env = {"DAILYCHECK_ENV": mode, "DRY_RUN": dry, "DAILYCHECK_DB_DIR": str(data), "TOKEN": token}
-        if color == "green" and role == "app" and cwd == release:
+        if color == "green" and role == "app" and cwd == release and audit_path is not None:
             env["DAILYCHECK_ADMIN_AUDIT_LOG"] = str(audit_path)
         child = subprocess.Popen(args, env=env, cwd=cwd)
         processes[unit] = child, cwd
@@ -506,10 +586,33 @@ def exercise_live_route(monkeypatch, root):
                 time.sleep(.05)
         pytest.fail(f"fixture process failed to listen on {number}")
 
+    def launch_preview_green():
+        install_units(preview_units)
+        for unit in port.UNITS["green"]:
+            os.chown(log[unit], PREVIEW_UID, GID)
+        launch("green", "app", release, user=PREVIEW_UID, dry="true", data=green_db,
+               audit_path=preview_audit)
+        launch("green", "mcp", release, user=PREVIEW_UID, dry="true", data=green_db)
+
+    def launch_live_green(**app_changes):
+        install_units(live_units)
+        for unit in port.UNITS["green"]:
+            os.chown(log[unit], UID, GID)
+        cwd = app_changes.pop("cwd", release)
+        opts = {"user": UID, "dry": "false", "data": db, "audit_path": audit}
+        opts.update(app_changes)
+        launch("green", "app", cwd, **opts)
+        if not any(key in app_changes for key in ("user", "dry", "data", "mode", "audit_path")):
+            launch("green", "mcp", release, user=UID, dry="false", data=db)
+
     with Endpoint(("127.0.0.1", 8080), Proxy) as endpoint:
         server_thread = threading.Thread(target=endpoint.serve_forever, daemon=True)
         server_thread.start()
         try:
+            install_units({
+                port.UNITS["blue"][0]: "[Service]\n# baseline blue web\n",
+                port.UNITS["blue"][1]: "[Service]\n# baseline blue mcp\n",
+            })
             launch("blue", "app", baseline)
             launch("blue", "mcp", baseline)
             launch("green", "app", baseline)
@@ -525,22 +628,19 @@ def exercise_live_route(monkeypatch, root):
             assert server.runtime("standby") == prior
             assert before == (ledger.read_bytes(), tuple(server.directory.iterdir()))
             config.write_text(blue)
-            launch("green", "app", release)
-            launch("green", "mcp", release)
+            launch_preview_green()
             standby = server.observe_green("candidate-standby")
             assert standby["sha"] == head and standby["route"] == "green"
-            audit.chmod(0o644)
+            preview_audit.chmod(0o644)
             with pytest.raises(ValueError, match="private application-owned admin audit"):
                 server.runtime("candidate-standby")
-            audit.chmod(0o600)
-            server.profile["admin_audit_log"] = str(release / audit.name)
-            with pytest.raises(ValueError, match="overlaps a protected or data domain"):
-                server.runtime("candidate-standby")
-            server.profile["admin_audit_log"] = str(audit)
+            preview_audit.chmod(0o600)
             real_statvfs = os.statvfs
 
             def readonly_external(path):
-                if str(path).startswith("/proc/") and path.name == external.name:
+                text = str(path)
+                markers = (str(external), str(external.parent))
+                if text in markers or any(text.endswith("/root" + marker) for marker in markers):
                     return SimpleNamespace(f_flag=os.ST_RDONLY)
                 return real_statvfs(path)
 
@@ -550,11 +650,18 @@ def exercise_live_route(monkeypatch, root):
                     server.observe_green("candidate-standby")
                 assert "external warehouse mount is read-only" in str(failure.value.__cause__)
                 assert port._route(config.read_text()) == "blue"
+            # Promoted green keeps the existing admin-audit overlap rejection.
+            launch_live_green()
             config.write_text(green)
+            server.profile["admin_audit_log"] = str(release / audit.name)
+            with pytest.raises(ValueError, match="overlaps a protected or data domain"):
+                server.runtime("green")
+            server.profile["admin_audit_log"] = str(audit)
             observed = server.observe_green()
             assert observed == server.observe_green()
-            assert observed == standby
-            assert observed["sha"] == head and observed["route"] == "green"
+            assert observed["sha"] == standby["sha"] == head
+            assert observed["route"] == standby["route"] == "green"
+            assert observed["identity"] != standby["identity"]
             green_unit = port.UNITS["green"][0]
             for fields, reason in (
                 ({"ActiveState": "inactive", "MainPID": 0}, "not running"),
@@ -575,10 +682,10 @@ def exercise_live_route(monkeypatch, root):
                 ({"data": root}, "approved write route"),
                 ({"audit_path": root / "wrong.log"}, "approved write route"),
             ):
-                launch("green", "app", **({"cwd": release} | changes))
+                launch_live_green(**changes)
                 with pytest.raises(ValueError, match=reason):
                     server.runtime("green")
-            launch("green", "app", release)
+            launch_live_green()
             with pytest.raises(ValueError, match="routes diverged"):
                 port._route(green.replace("5100 down;", "5100 weight=100;")
                             .replace("5101 weight=100;", "5101 down;"))

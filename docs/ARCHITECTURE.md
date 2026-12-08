@@ -4005,7 +4005,9 @@ H13 的 CI 世界可写祖先不是产品缺陷：`render-preparation` 测试为
 词表。测试核对 Web 收到订单变更开关及私有只读导出挂载；MCP 默认只得到六个 WMS 名，
 显式 opt-in 时才得独立 MCP 投影（条件式父目录 `0700`/`0710`、单文件 `0440`、只读挂载）。
 `tests/test_relay_live_route.py` 另钉住首次启用（旧基线 Web-only）、后续已启用基线、
-以及两种回退下的 GID/挂载边界；候选绿始终跟随 opt-in。未知/重复/控制键、畸形与非 ASCII、非 LF/CRLF 分隔符、端口/长度边界及值诊断不泄漏均拒绝；真实 lower child
+以及两种回退下的 GID/挂载边界；候选绿始终跟随 opt-in。opt-in 真实进程夹具
+`test_live_route_real_proc_and_http` 使用独立 `verification_uid`、隔离绿库与批准 unit
+字节观察 `candidate-standby`，并保留既有失败与回退断言。未知/重复/控制键、畸形与非 ASCII、非 LF/CRLF 分隔符、端口/长度边界及值诊断不泄漏均拒绝；真实 lower child
 观察（setpriv 在 macOS 移除）保留合成口令/URL 标点与空格，并确认 control env/fence FD
 不继承。该 fixture 只模拟文档化的 `${FOO}` 单参数展开，不证明 systemd 执行。
 
