@@ -1,0 +1,19 @@
+{
+  "from_installed_sha256": {
+    "native_pipeline.py": "0dcc6e86ac5b1eb1e49e2333b92a32fca0e1eb5fd395a9e38488d43dba9794e0",
+    "native_prepare.py": "3d7a17f86469621c127cbefdc932baccafff89913f7d4522c80f579d607c1901",
+    "relay_pipeline.py": "367a3ad202bd473800ec51b44aa0c1f583cf9e2ea9bbc870d0c297d76ac13e21"
+  },
+  "tested_overlay_sha256": {
+    "native_pipeline.py": "f93cc98b72c49c78eb0a75d7efc4f97bbad8cb18a916ac311622e53ce23f911e",
+    "native_prepare.py": "4e1a7dfd6864e2121ef7d31cd024a084e57a0d528ecaf85d19af2906c73e4b6e",
+    "relay_pipeline.py": "b45faa48162d825d40ce6f8add193f75895e67b256d8fad5e590d00d095303a5"
+  },
+  "preserved_installed_sha256": {
+    "relay_vps.py": "4e6534433dfc99bc6e1fd60108ce31c8c114c25dd93b6c42b0583988b1ab73d6",
+    "relay_git.py": "97d0f054bd45ed0338571146fcbc91cd86edd4420e86207c4504e558cdc3a5fe",
+    "relay_protocol.py": "d2e9284ed617feb28514cb65594519fda5dafb52ae6ec73ac03da49d0156c1ac",
+    "release_docs.py": "f1651cda9c987b6c8446ac0522b33d8697f803145f4f5488efe2b7bc0b3b5010",
+    "native_ports.py": "59917b418a7abbd52bde3f691624c400542811154dae1c6d89b65c830b4d9826"
+  }
+}

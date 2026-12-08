@@ -57,6 +57,28 @@ def make_store(path, seed=None):
     return path
 
 
+STOCKOUT_MIGRATION = "migrations/routing_stockout.py"
+
+
+def stockout_release(repo, sha, *, tree=None):
+    """Return True/False when ``sha`` is inspectable; None if the commit is absent.
+
+    When ``tree`` is set, require ``sha^{tree}`` to match before ls-tree. Damaged or
+    unreadable object evidence raises ValueError (caller maps to unavailable).
+    """
+    try:
+        git(repo, "cat-file", "-e", sha + "^{commit}")
+    except subprocess.CalledProcessError:
+        return None
+    try:
+        if tree is not None:
+            require(git(repo, "rev-parse", sha + "^{tree}").strip().decode() == tree,
+                    "candidate tree identity")
+        return bool(git(repo, "ls-tree", sha, "--", STOCKOUT_MIGRATION).strip())
+    except subprocess.CalledProcessError as exc:
+        raise ValueError("objects_unavailable") from exc
+
+
 def check_objects(repo, expected):
     base, head = expected["base"], expected["head"]
     require(git(repo, "cat-file", "-t", base).strip() == b"commit"

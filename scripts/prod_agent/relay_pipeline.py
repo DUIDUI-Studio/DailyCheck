@@ -571,8 +571,9 @@ class RelayPipeline(ProtectedPipeline):
                           "hosted_checks": ["test", "agent-framework-reports"]}, sort_keys=True))
 
     def _stockout_release(self, sha):
-        repo = self.policy.location("repo")
-        return bool(relay_git.git(repo, "ls-tree", sha, "--", "migrations/routing_stockout.py").strip())
+        present = relay_git.stockout_release(self.policy.location("repo"), sha)
+        require(present is not None, "stockout object lookup failed")
+        return present
 
     @contextmanager
     def _routing_switch_guard(self, stage):
@@ -1116,8 +1117,9 @@ def live_route(server, role):
     require(observer.observe(policy) == processes and _route(config.read_text()) == active,
             "runtime changed during observation")
     verify_data()
-    identity = {"tree": tree, "processes": processes, "database": db_identity,
-                "admin_audit": audit_id, "shipment_profile_sha256": shipment_digests}
+    identity = {"tree": tree, "processes": processes, "database": db_identity, "admin_audit": audit_id}
+    if mcp_enabled:
+        identity["shipment_profile_sha256"] = shipment_digests
     if routing_key is not None:
         identity["routing_proof"] = True
     return {"sha": sha, "route": color, "identity": digest(identity)}

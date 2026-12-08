@@ -1,0 +1,13 @@
+{
+  "active_stage": "settled",
+  "configured_target": {
+    "base": "a641049fd1aadaee341e4bc0b2aceab1aa8f1d14",
+    "generation": 55,
+    "head": "095b8a0d24c3764553fe99ac767a83be097f8101",
+    "pr": 85
+  },
+  "deployed": "a641049fd1aadaee341e4bc0b2aceab1aa8f1d14",
+  "generation": 54,
+  "live_runtime_base": "a641049fd1aadaee341e4bc0b2aceab1aa8f1d14",
+  "release_lock_present": false
+}

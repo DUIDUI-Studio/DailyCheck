@@ -13,6 +13,7 @@ import sys
 import time
 from pathlib import Path
 
+from routing_writer_fence import routing_writer_fence
 from scripts.blue_green import deploy_state as ds
 from scripts.blue_green.publication_authority import resolve_source_binding
 from scripts.hosting import HostingError, strict_json_loads
@@ -41,6 +42,7 @@ from scripts.prod_agent.relay_protocol import (
     target,
     verify,
 )
+from scripts.prod_agent.release_docs import verify_document_history
 
 ENTRY = "import runpy,sys;sys.path.insert(0,sys.argv.pop(1));runpy.run_module(sys.argv.pop(1),run_name='__main__')"
 MARKER = ds.NATIVE_GUARD_FILENAME
@@ -54,6 +56,7 @@ class Server:
         self.profile_path = Path(profile_path)
         self.profile, self.fixture = secure_profile(self.profile_path, fixture_root)
         self.expected = target(self.profile["target"])
+        require(hex_id(self.runtime_base, 40), "protected runtime base required")
         self.directory = self.path("state", private=True)
         self.seed = self.path("seed", private=True)
         self.authority = self.path("authority")
@@ -79,6 +82,14 @@ class Server:
         return protected_path(Path(self.profile[key]), os.geteuid(),
                               anchor=self.fixture, private=private)
 
+    @property
+    def runtime_base(self):
+        return self.profile.get("runtime_base", self.expected["base"])
+
+    def verify_runtime_base(self):
+        verify_document_history(self.seed, self.runtime_base, self.expected["base"],
+                                self.profile.get("ci_maintenance"))
+
     def state(self):
         return ds.load_state(self.directory, strict=True)
 
@@ -87,11 +98,6 @@ class Server:
         binding = resolve_source_binding(self.directory, self.expected["pr"])
         require(binding.source[0] == "github" and binding.issue_identities is not None
                 and binding.binding_sha256 == self.expected["source"], "source binding changed")
-
-    @property
-    def runtime_base(self):
-        """SHA of the currently serving/installed baseline release."""
-        return self.expected["base"]
 
     @property
     def marker(self):
@@ -140,7 +146,8 @@ class Server:
             from scripts.prod_agent.relay_pipeline import live_route
             value = live_route(self, role)
         require(isinstance(value, dict) and set(value) == {"sha", "route", "identity"}
-                and value["sha"] == self.expected["head" if role in {"green", "candidate-standby"} else "base"]
+                and value["sha"] == (self.expected["head"] if role in {"green", "candidate-standby"}
+                                     else self.runtime_base)
                 and value["route"] in ({"blue", "green"} if role == "previous" else
                                     {"blue"} if role == "standby" else
                                     {"green"} if role == "candidate-standby" else {role})
@@ -181,6 +188,7 @@ class Server:
                 and hex_id(envelope["bundle_sha256"], 64)
                 and hashlib.sha256(raw).hexdigest() == envelope["bundle_sha256"], "bundle framing")
         objects.bundle_header(raw, self.expected)
+        self.verify_runtime_base()
         with lock_file(self.directory, ds.ATTEMPT_LOCK_FILENAME) as owner:
             fd = owner.fileno()
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -190,7 +198,7 @@ class Server:
                 require(not ds.native_blocked(self.directory, state) and state.get("native_queue") is None
                         and state["lock"] is None
                         and self.expected["generation"] == state["generation"] + 1
-                        and previous.get("sha") == self.expected["base"]
+                        and previous.get("sha") == self.runtime_base
                         and positive(previous.get("generation"))
                         and previous["generation"] <= state["generation"]
                         and (state.get("last_evicted") is None
@@ -251,10 +259,29 @@ class Server:
         journal = prior.get("journal") or []
         stage = retry.get("failed_stage")
         decision = retry.get("recovery_decision")
-        allowed = {"verify": ["up", "verify"], "promote": ["up", "verify", "promote"]}
+        definitions = {"verify": ["up", "verify"], "promote": ["up", "verify", "promote"],
+                       "preflight": [*STAGES, "observe"]}
+        stages = definitions.get(stage)
+        if not stages or [entry["stage"] for entry in journal] != stages:
+            return False
+        if stage == "preflight":
+            # Signed abort from verified: no server write intent and no remote
+            # merge. The complete prior observation distinguishes this path
+            # from preflight rejection before deployment.
+            observed = prior.get("observed") or {}
+            if (prior.get("rejection") is not None or observed.get("sha") != expected["head"]
+                    or observed.get("route") != "green" or not hex_id(observed.get("identity"), 64)
+                    or not isinstance(prior.get("observation_seconds"), int)
+                    or prior["observation_seconds"] < MINIMUM
+                    or not isinstance(prior.get("samples"), int) or prior["samples"] < 2):
+                return False
+            completed = journal
+        else:
+            if "completed_at" in journal[-1]:
+                return False
+            completed = journal[:-1]
         return (
             isinstance(decision, str) and decision.startswith("A-") and hex_id(decision[2:], 32)
-            and stage in allowed
             and retry == {"previous_attempt": previous, "previous_receipt": prior.get("receipt"),
                           "failed_stage": stage, "ci_sha256": ci, "recovery_decision": decision}
             and type(number) is int and number == state["generation"] == expected["generation"] - 1
@@ -262,10 +289,8 @@ class Server:
             and old == {**expected, "generation": number, "attempt": previous}
             and prior.get("ci") == ci and prior.get("phase") == "rolled_back"
             and prior.get("failed_stage") == stage and "intent" not in prior
-            and [entry["stage"] for entry in journal] == allowed[stage]
             and all(type(entry.get("completed_at")) is int
-                    and entry["completed_at"] >= entry["started_at"] for entry in journal[:-1])
-            and "completed_at" not in journal[-1]
+                    and entry["completed_at"] >= entry["started_at"] for entry in completed)
             and previous == last.get("outcome_id") and last.get("result") == "failed"
             and state["outcomes"][previous]["public_receipt"] == prior.get("receipt")
             and publication.get("state") == "linked" and positive(publication.get("comment_id"))
@@ -303,6 +328,9 @@ class Server:
         self._set(stage_pid=os.getpid(), stage_started_at=ds.now_epoch())
         try:
             repo = self._select_objects(row["bundle"])
+            require(row["previous_deployed"]["sha"] == self.runtime_base,
+                    "protected runtime base changed")
+            self.verify_runtime_base()
             previous = self.runtime("previous")
             rollback_route = self.runtime("standby")
             self.stage_preflight(repo)
@@ -405,6 +433,59 @@ class Server:
             if phase == "rejected":
                 (self.directory / MARKER).unlink()
                 sync_dir(self.directory)
+
+    def _stockout_at(self, repo, sha, *, tree=None):
+        return objects.stockout_release(repo, sha, tree=tree)
+
+    def _head_stockout_presence(self):
+        """Prove H stockout from protected local seed objects only.
+
+        Pin H against the configured tree before trusting ls-tree. This read-only
+        probe stays inside Lucy's ~8s caller bound: it never starts an anonymous
+        Git fetch (start/prepare keep their own fetch deadlines unchanged).
+        Missing or unverifiable local H returns None → objects_unavailable.
+        """
+        return self._stockout_at(self.seed, self.expected["head"],
+                                 tree=self.expected["tree"])
+
+    def _dispatch_readiness_applicability(self):
+        try:
+            base = self._stockout_at(self.seed, self.expected["base"])
+            if base is None:
+                return "unavailable", "objects_unavailable"
+            if base:
+                return "applicable", None
+            head = self._head_stockout_presence()
+        except ValueError:
+            return "unavailable", "objects_unavailable"
+        if head is None:
+            return "unavailable", "objects_unavailable"
+        if head:
+            return "applicable", None
+        return "not_applicable", None
+
+    def dispatch_readiness(self):
+        """Point-in-time writer-fence probe; never admits, stages, or locks an attempt."""
+        self.source()
+        # Full expected target binds the SSH receipt; the Worker projects the public
+        # subset from its already-verified identity and must not trust a separate
+        # binding field.
+        result = {"target": self.expected}
+        applicability, reason = self._dispatch_readiness_applicability()
+        if applicability == "unavailable":
+            result.update(readiness="unavailable", reason=reason)
+            return result
+        if applicability == "not_applicable":
+            result["readiness"] = "not_applicable"
+            return result
+        try:
+            with routing_writer_fence(switching=True):
+                pass
+        except OSError:
+            result.update(readiness="blocked", reason="writer_unfenced")
+            return result
+        result["readiness"] = "ready"
+        return result
 
     def status(self):
         with ds.state_transaction(self.directory):
@@ -535,7 +616,7 @@ class Server:
             verify(envelope, signers, self.directory)
         if op == "start":
             return self.admit(envelope, raw)
-        fields = {"status": set(), "arm": {"observation", "ci"},
+        fields = {"status": set(), "dispatch_readiness": set(), "arm": {"observation", "ci"},
                   "abort": {"observation", "remote"},
                   "reject": {"observation", "intent", "reason", "remote"},
                   "settle": {"observation", "intent", "remote"},
@@ -545,6 +626,8 @@ class Server:
                 "unsupported relay operation")
         if op == "status":
             return self.status()
+        if op == "dispatch_readiness":
+            return self.dispatch_readiness()
         if op.startswith("report_"):
             return self.publication(envelope)
         return self.action(envelope)

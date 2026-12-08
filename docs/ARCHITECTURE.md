@@ -1639,6 +1639,13 @@ MCP token 必须等于 protected health token 且不同于 GitHub read token。�
 `server.runtime_base`）按版本批准后，在绿 MCP 候选 unit 的 `ExecStart` 内注入
 `DAILYCHECK_ORDER_CHANGES=true`，并在预演/`live_route` 现场核验进程环境与批准 SHA 一致；
 未列入批准表时 MCP 不得带该变量。发货独立只读投影与该按版本订单变更许可并存，互不覆盖。
+发货 MCP 投影对在服控制面的可安装增量仅限 `native_pipeline.py` /
+`native_prepare.py` / `relay_pipeline.py` 三文件（现场哈希基线 + overlay）；
+`relay_vps.py`（含 `dispatch_readiness`、写入围栏与独立 `runtime_base`）、
+`relay_git.stockout_release` 缺对象拒绝、以及未启用投影时不含
+`shipment_profile_sha256` 的旧基线运行身份摘要必须保留在服字节，不得用缺能力的
+Git 树版本整文件覆盖。安装集合与逐文件 SHA 见维护树
+`outputs/DailyCheck-发货单原件-76896203/review-0944466/INSTALL_SET.md`。
 Web 从 root 所有、单链接、`0440` 的原配置读取；父目录只接受 root `0700`，或 root 所有且
 应用组所有、`0710` 的既有目录模式。MCP 启用时，受保护启动阶段将原配置原子复制到
 `/etc/dailycheck-application/shipment_export_profile.mcp.json`，核对内容 SHA256 后设置为

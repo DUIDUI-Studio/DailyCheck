@@ -1,0 +1,32 @@
+# W2-261207-76896203｜0944466 在服三文件安装集合
+
+权威哈希见同目录 `shipment-installed-authority-sha256.json`。
+
+## 可安装（仅此三文件）
+
+以现场已装哈希为基线，叠加 `shipment-installed-authority-overlay.patch` 后的审阅结果：
+
+| 文件 | 角色 | SHA-256 |
+|---|---|---|
+| `scripts/prod_agent/native_pipeline.py` | overlay | `f93cc98b72c49c78eb0a75d7efc4f97bbad8cb18a916ac311622e53ce23f911e` |
+| `scripts/prod_agent/native_prepare.py` | overlay | `4e1a7dfd6864e2121ef7d31cd024a084e57a0d528ecaf85d19af2906c73e4b6e` |
+| `scripts/prod_agent/relay_pipeline.py` | overlay | `b45faa48162d825d40ce6f8add193f75895e67b256d8fad5e590d00d095303a5` |
+
+## 禁止用 Git 覆盖（保留在服字节）
+
+| 文件 | SHA-256 |
+|---|---|
+| `scripts/prod_agent/relay_vps.py` | `4e6534433dfc99bc6e1fd60108ce31c8c114c25dd93b6c42b0583988b1ab73d6` |
+| `scripts/prod_agent/relay_git.py` | `97d0f054bd45ed0338571146fcbc91cd86edd4420e86207c4504e558cdc3a5fe` |
+| `scripts/prod_agent/relay_protocol.py` | `d2e9284ed617feb28514cb65594519fda5dafb52ae6ec73ac03da49d0156c1ac` |
+| `scripts/prod_agent/release_docs.py` | `f1651cda9c987b6c8446ac0522b33d8697f803145f4f5488efe2b7bc0b3b5010` |
+| `scripts/prod_agent/native_ports.py` | `59917b418a7abbd52bde3f691624c400542811154dae1c6d89b65c830b4d9826` |
+
+在服 `relay_vps` 含 `dispatch_readiness`、写入围栏与独立 `runtime_base`（profile / 文档历史核验）。不得用缺少这些能力的 Git 树版本覆盖主机。
+
+## 回退核对要点
+
+- 旧基线观察身份摘要：未开 MCP 发货投影时，`live_route` 身份**不含** `shipment_profile_sha256`。
+- stockout：对象不可读时 `_stockout_release` 失败关闭（`stockout object lookup failed`），不用裸 `ls-tree` 假阴性。
+- 订单变更：继续按 `mcp_order_changes_releases` ∩ `{head, runtime_base}` 批准；回退到已批准的 `runtime_base` 时 MCP 订单变更许可仍可保留。
+- 现网只读态（`production-release-state-readonly.json`）：`deployed` / `live_runtime_base` = `a641049…`，配置 `head` = `095b8a0…`。
