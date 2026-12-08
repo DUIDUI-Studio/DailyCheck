@@ -74,7 +74,7 @@ flowchart TB
     subgraph MCPProc["MCP 进程 (uvicorn)"]
         AuthMW["AuthMiddleware<br/>Bearer → agent_tokens"]
         Streamable["StreamableHTTP / SSE"]
-        Tools["54 个 MCP 工具<br/>(items_list / outbound_create / ... / store_order_receive / purchase_receive)"]
+        Tools["55 个 MCP 工具<br/>(items_list / outbound_create / ... / store_order_shipment_export / purchase_receive)"]
     end
 
     subgraph Storage["SQLite 文件 (bind mount)"]
@@ -984,7 +984,7 @@ ctx-bar 的「反馈」原先是整页跳转，用户在填单途中点它，**�
 | `list_orders` | 订单在 `master.db` 的 `store_orders`，原来没接。返回带 `{BASE}/store-ordering/orders/<id>` 链接——群里只给订单号等于没给 |
 | `get_project_help` | 「你能干什么」由模型自由发挥时格式每次都不一样。改成固定文案（`bot/help_text.py`）原样转发 |
 
-> **口径提醒（Issue #78）**：上表是 **bot 已实现的读取函数**（dispatch 10 项，其中 `get_price` 不在 LLM schema、保持隐藏）。LLM 实际 schema 是 9 项（`bot/tool_schema.py`）；展示层由实时 MCP 注册 49 项 + 五自有 = 54 主行构成（含 Gene 订单写工具展示行；Bot 批准池仍不执行这些写），四个旧名作为子条目挂在父 MCP 行下，**展示不等于执行**。批准边界、九项故障回退与三写限定例外见 [`docs/integrations/dailycheck-bot-runtime-contract.md`](integrations/dailycheck-bot-runtime-contract.md)。
+> **口径提醒（Issue #78）**：上表是 **bot 已实现的读取函数**（dispatch 10 项，其中 `get_price` 不在 LLM schema、保持隐藏）。LLM 实际 schema 是 9 项（`bot/tool_schema.py`）；展示层由实时 MCP 注册 50 项 + 五自有 = 55 主行构成（含 Gene 订单写工具展示行；Bot 批准池仍不执行这些写），四个旧名作为子条目挂在父 MCP 行下，**展示不等于执行**。批准边界、九项故障回退与三写限定例外见 [`docs/integrations/dailycheck-bot-runtime-contract.md`](integrations/dailycheck-bot-runtime-contract.md)。
 
 两个数据侧的坑写在这里，免得下次又踩：
 
@@ -1023,7 +1023,7 @@ ctx-bar 的「反馈」原先是整页跳转，用户在填单途中点它，**�
 
 - 入口 `/admin/bot-agent`（GET）与 `/admin/bot-agent/save`（POST），均 `@require_platform_admin`；保留 Flask-WTF 默认 CSRF；审计复用 `blueprints/audit_pure.append_admin_audit`。
 - 配置落 `master.db.bot_agent_config(key TEXT PRIMARY KEY, value TEXT, updated_at, updated_by)`，键为 `tool.<name>` / `llm.reasoning_effort` / `write.allowed_userids`；迁移 v3 注册，`init_master_db()` 同步幂等建表（新库与存量库都覆盖）。
-- 展示集合 `D = get_tools()` 实时 49 项 + bot 五自有 = **54 主行**；四个旧名（`list_warehouses` / `list_warehouse_items` / `get_item_detail` / `get_item_consumption`）作为兼容子条目，`get_price` 单列诊断（D1=A / D6=A）。行集合**不复制静态清单**：新增注册项会自动出现并标「待确认」；已在 `MCP_TOOL_META` 登记的订单写、品项生命周期写与 Gene 入库写（`purchase_receive` / `store_order_receive`）展示为 Owner 排除（本轮禁止 Bot 执行）。
+- 展示集合 `D = get_tools()` 实时 50 项 + bot 五自有 = **55 主行**；四个旧名（`list_warehouses` / `list_warehouse_items` / `get_item_detail` / `get_item_consumption`）作为兼容子条目，`get_price` 单列诊断（D1=A / D6=A）。行集合**不复制静态清单**：新增注册项会自动出现并标「待确认」；已在 `MCP_TOOL_META` 登记的订单写、品项生命周期写与 Gene 入库写（`purchase_receive` / `store_order_receive`）展示为 Owner 排除（本轮禁止 Bot 执行）。
 - PR2 执行池为批准 MCP 22 + 旧九项；原 14 与旧九项正常配置默认 on，八读默认 off/逐项显式启用。四旧名须同时满足子/父开关；UI 保留独立子偏好和计数。PR1 保存的旧九项键继续生效；新键缺省遵循 PR2 默认，不迁移/覆盖旧配置。
 - `bot/agent.py:answer_stream()` **每条消息只调用一次** `load_effective_config()`；同一快照用于 `tools` 数组、`_run_tool` 过滤与 `reasoning_effort`。主答与数字校正辅助调用都在请求体**顶层**携带 `reasoning_effort`。
 - 回退：缺表 / 锁库 / 读取异常 / 非法配置值 → 现有 9 项全开 + `medium`；回退绝不启用新写能力。
@@ -1041,7 +1041,7 @@ ctx-bar 的「反馈」原先是整页跳转，用户在填单途中点它，**�
 
 **测试**（`tests/bot/`，99 用例）：工具层（只读边界拒绝三种写 / 仓名容错 / 跨仓汇总 / 售价缺失语义 / 停用品项不可见 / 主数据停用不可见）、数字对账（多精度变体容差 / 阈值边界 / 年份与百分数排除 / 顺序去重）、结果裁剪（保持合法 JSON / 砍不动时明确报错）、凭证装载与 @ 前缀剥离。
 
-**运行契约（Issue #78 / #88，2026-10-30 起）**：Owner 按 [comment 714](http://hub01:3000/eric/dailycheck/issues/78#issuecomment-714) 采纳 D1–D7。展示集合 `D(t)=get_tools()∪五自有` 动态计算（当前 54 主行），四旧名挂父 MCP 子条目；执行集合仍是已实现 schema ∩ 消息配置快照 ∩ 身份/范围。七项 canonical 写与门店订单写只展示、默认 off、不可执行；D4 仅批准 `restock_create` / `outbound_create` / `outbound_rollback` 三写作有条件例外：PR1 不可执行，#80 PR2 接入上述独立护栏通道，生产启写仍需真实身份与范围策略核实；查询连接仍 `mode=ro`。八读由 #80 接入并逐项验收，`replenishment_board` 由 #81 承接。完整契约见 [`docs/integrations/dailycheck-bot-runtime-contract.md`](integrations/dailycheck-bot-runtime-contract.md)。
+**运行契约（Issue #78 / #88，2026-10-30 起）**：Owner 按 [comment 714](http://hub01:3000/eric/dailycheck/issues/78#issuecomment-714) 采纳 D1–D7。展示集合 `D(t)=get_tools()∪五自有` 动态计算（当前 55 主行），四旧名挂父 MCP 子条目；执行集合仍是已实现 schema ∩ 消息配置快照 ∩ 身份/范围。七项 canonical 写与门店订单写只展示、默认 off、不可执行；D4 仅批准 `restock_create` / `outbound_create` / `outbound_rollback` 三写作有条件例外：PR1 不可执行，#80 PR2 接入上述独立护栏通道，生产启写仍需真实身份与范围策略核实；查询连接仍 `mode=ro`。八读由 #80 接入并逐项验收，`replenishment_board` 由 #81 承接。完整契约见 [`docs/integrations/dailycheck-bot-runtime-contract.md`](integrations/dailycheck-bot-runtime-contract.md)。
 
 ---
 
@@ -2916,16 +2916,16 @@ flowchart LR
     Data --> Config["config.py (root)<br/>共享路径常量"]
 ```
 
-### 9.2 54 个 MCP 工具
+### 9.2 55 个 MCP 工具
 
-**Bot PR2 调用接线**：22 个批准 handler 接受可选的显式 `ctx`，原 HTTP/stdio 未传时保留原鉴权链。bot 永远显式传入，读上下文携带 `read_only=True`，三写仅在护栏通过后构造最小权限上下文。MCP 普通工具现为 49 项（另有 5 项仅策略工具，合计 54）；bot 仍不对七个 canonical 写接线，也不批准订单写工具、品项生命周期写与 Gene 入库写工具（`purchase_receive` / `store_order_receive`）。`AuthContext.warehouse_base_dir` 仅是受信数据根，bot 一律设为 `db_dir().parent`；共享 `warehouse_paths` 供旧工具、UoW、采购和 canonical bindings 使用，解决独立代码/CWD 下相对元数据路径的歧义。消费 handler 自身执行既有路径 ACL（Issue #103），bot adapter 的固定路径矩阵仍保留；采购 hub 聚合前按仓范围过滤。只读连接、采购无缓存 adapter、canonical bindings 无迁移模式的参数均保留主站/MCP 的既有默认行为。
+**Bot PR2 调用接线**：22 个批准 handler 接受可选的显式 `ctx`，原 HTTP/stdio 未传时保留原鉴权链。bot 永远显式传入，读上下文携带 `read_only=True`，三写仅在护栏通过后构造最小权限上下文。MCP 普通工具现为 50 项（另有 5 项仅策略工具，合计 55）；bot 仍不对七个 canonical 写接线，也不批准订单写工具、品项生命周期写与 Gene 入库写工具（`purchase_receive` / `store_order_receive`）。`AuthContext.warehouse_base_dir` 仅是受信数据根，bot 一律设为 `db_dir().parent`；共享 `warehouse_paths` 供旧工具、UoW、采购和 canonical bindings 使用，解决独立代码/CWD 下相对元数据路径的歧义。消费 handler 自身执行既有路径 ACL（Issue #103），bot adapter 的固定路径矩阵仍保留；采购 hub 聚合前按仓范围过滤。只读连接、采购无缓存 adapter、canonical bindings 无迁移模式的参数均保留主站/MCP 的既有默认行为。
 
 **统一登记（Issue #104）**：`mcp_server/protocol/registry.py::REGISTRY` 是唯一工具登记，
 每项包含原始 `Tool` 声明、真实 callable handler、业务域、读写意图、路径/范围的**实际执行位置**、
 内部可验证输出 JSON shape、外部子集/Bot批准状态及回归引用。`tools.get_tools()` 深复制声明，
 `server._tool_map` 从登记派生；启动时拒绝重名/无效handler，检查命令另扫描全部工具模块，
 拒绝漏注册实现、漏实现和错误绑定。Bot 的显式批准白名单仍由 `bot/tool_contract.py` 独立持有，
-仅做一致性核对，不从动态发现授予权限。54 项登记含 49 项普通工具和 5 项仅策略工具；
+仅做一致性核对，不从动态发现授予权限。55 项登记含 50 项普通工具和 5 项仅策略工具；
 外部集成子集 19 项、Bot 批准 22 项。
 
 完整清单由 [`integrations/dailycheck-mcp/registry.md`](integrations/dailycheck-mcp/registry.md)
@@ -2945,7 +2945,7 @@ fanout目标无token仓过滤等现状均显式注明，不把元数据当成新
 主站蓝绿成功不证明Bot已加载新版本。Prod按标准流程核实Bot实际加载版本/依赖及代表性授权读，
 七canonical写排除和三写护栏保持原样；writer不接触生产。
 
-**门店订单只读域（Issue #73）**：`store_order_list` / `store_order_detail` 只读 `master.db` 的门店订单五张表（`store_orders` / `store_order_items` / `store_order_deliveries` / `store_order_receipts` / `store_order_status_history`），无迁移、无写语义、无删除语义。策略来源复用 `blueprints/store_ordering_pure.list_orders` / `.get_order_detail`（与 `service/canonical.py` 复用 `canonical_pure` 同一先例），`mcp_server/service/store_order.py` 只负责 ACL 翻译与返回形状整理。
+**门店订单只读域（Issue #73 / #87）**：`store_order_list` / `store_order_detail` 只读 `master.db` 的门店订单五张表（`store_orders` / `store_order_items` / `store_order_deliveries` / `store_order_receipts` / `store_order_status_history`），无迁移、无写语义、无删除语义。策略来源复用 `blueprints/store_ordering_pure.list_orders` / `.get_order_detail`（与 `service/canonical.py` 复用 `canonical_pure` 同一先例），`mcp_server/service/store_order.py` 只负责 ACL 翻译与返回形状整理。Issue #87 另增 `store_order_shipment_export`：只读复用 Web `shipment_export` 渲染已发批次 XLSX（base64），路径 `GET /api/v1/store-orders/<id>/deliveries/<batch_id>/export`，仓/主体闸与 MCP 发货同为显式 `order.ship`。
 
 **门店订单写域（Gene order-ops，Issue #83）**：提议方沿用经典 token 的仓和路径 ACL，复用 Web 订单变更纯函数。订货方的方案接受与拒绝在 Web 完成。
 
@@ -3692,15 +3692,25 @@ summary 全局一次，仓维度各计一次（同单多行不翻倍、跨仓单
 
 ### 10.3.5 配送中心门店订货单 Excel
 
-普通门店订货单通过审批并提交发货批次后，发货配送中心的员工可在「订单详情 → 发货历史」下载订货单。
-`GET /store-ordering/orders/<id>/deliveries/<batch_id>/export.xlsx` 同时校验当前仓类型、仓库角色、订单 ID、
-审批记录及实际发货仓，并复用发货的账号启用及租户检查。平台管理员也需切到本批发货仓。
-权限矩阵将下载路由登记为配送中心 `staff` 及以上。
-调货单、人工出库和缺少批次明细的历史记录无导出入口。
+普通门店订货单通过审批并提交发货批次后，发货配送中心可在「订单详情 → 发货历史」下载订货单。
+`GET /store-ordering/orders/<id>/deliveries/<batch_id>/export.xlsx` 要求登录并切到发货 DC；
+域内复用 `assert_ship_permission`（历史 staff/manager/admin 阶梯，或显式 `order.ship`，
+含 `order_ops` / `gene_ops`），并校验订单 ID、审批记录、实际发货仓、账号启用与租户。
+平台管理员也需切到本批发货仓。权限矩阵登记为配送中心 `login`（不再用 `role:staff`，
+以免旁支 `rank=NULL` 在守卫层被误拒）。调货单、人工出库和缺少批次明细的历史记录无导出入口。
+
+同一工作簿渲染由 `blueprints/shipment_export.py` 提供；MCP 只读工具
+`store_order_shipment_export`（`GET /api/v1/store-orders/<id>/deliveries/<batch_id>/export`）
+复用该模块，返回 base64 原件、原始文件名（含「资料待补」标记）与 `complete`。
+MCP 侧发货仓须在 token 范围，且绑定非管理员主体持有显式 `order.ship`（与 MCP 发货同闸，
+不走 Web staff 阶梯）。配置文件仍由 `DAILYCHECK_SHIPMENT_EXPORT_PROFILE_PATH` 读取；
+生产若要 MCP 与 Web 得到相同外部映射字段，须使 MCP 进程也能读到该配置（现行原生部署
+默认仅挂给 Web，见 §3）。
 
 下载请求从已提交的 `store_order_delivery_items` 读取本批实发明细，生成单工作表「门店订货单模板」及原有 A:R 表头。
 分批发货时每批各有一个下载，来源单号填配送单号，订货单号填系统订单号，订货数量列填本批实发数。
 下载不参与发货事务，也不生成额外库存流水或保存工作簿副本。
+合成验收入口：`scripts/shipment_export_isolate_up.py`（同提交、双 DC 批次、`order_ops` 仅绑一仓）。
 
 生产如需输出外部门店编码、品牌、收货信息及外部品项编码和规格，可将
 `DAILYCHECK_SHIPMENT_EXPORT_PROFILE_PATH` 指向应用进程可读的私有 JSON 文件，按发货仓配置。示例使用测试值：

@@ -2,7 +2,7 @@
 
 Source: `mcp_server/protocol/registry.py`. Regenerate with `python -m scripts.mcp_contracts --write`; verify in CI with `python -m scripts.mcp_contracts --check`.
 
-Runtime: **54** tools; external integration subset: **19**; Bot approved: **22**; business writes: **25**.
+Runtime: **55** tools; external integration subset: **19**; Bot approved: **22**; business writes: **25**.
 
 `registry.json` contains every input declaration, handler, minimum output JSON shape, ACL enforcement/scope, test reference and compatibility status. `tools.json` intentionally publishes only the external integration subset. Neither file grants permissions.
 
@@ -40,6 +40,7 @@ Read/write classifies business intent; legacy HTTP/stdio reads may run migration
 | `canonical_set_binding_active` | canonical | write | `POST /api/v1/canonical/binding-active` | handler | warehouse_code checked in service | no | no |
 | `store_order_list` | store_order | read | `GET /api/v1/store-orders` | handler; exact path or path plus slash | any participating warehouse grants full order visibility, including other warehouses; optional warehouse filter | yes | yes |
 | `store_order_detail` | store_order | read | `GET /api/v1/store-orders/<id>` | handler; exact path or path plus slash | any participating warehouse grants full order visibility, including other warehouses | yes | yes |
+| `store_order_shipment_export` | store_order | read | `GET /api/v1/store-orders/<id>/deliveries/<batch_id>/export` | handler | shipping DC in token scope; bound actor holds explicit order.ship | no | no |
 | `store_order_review` | store_order | write | `POST /api/v1/store-orders/<id>/review` | handler | token must cover all participating warehouses; actor audited | no | no |
 | `store_order_ship` | store_order | write | `POST /api/v1/store-orders/<id>/ship` | handler | operator warehouse must be in token scope and own the shipped lines | no | no |
 | `store_order_receive` | store_order | write | `POST /api/v1/store-orders/<id>/receive` | handler | receiving warehouse must be in token scope; actor holds order.receive | no | no |

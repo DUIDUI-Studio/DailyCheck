@@ -374,7 +374,7 @@
 | `store_ordering.review_order_route` | POST | `/orders/<int:order_id>/review` | 配送中心 | perm:order.approve |
 | `store_ordering.set_dc_item_multiple` | POST | `/dc/items/multiple` | 配送中心 | role:manager |
 | `store_ordering.ship_order_route` | POST | `/orders/<int:order_id>/ship` | 配送中心 | role:staff |
-| `store_ordering.shipment_export_download` | GET | `/orders/<int:order_id>/deliveries/<int:batch_id>/export.xlsx` | 配送中心 | role:staff |
+| `store_ordering.shipment_export_download` | GET | `/orders/<int:order_id>/deliveries/<int:batch_id>/export.xlsx` | 配送中心 | login |
 | `store_ordering.shipment_list` | GET | `/shipments` | 配送中心 | role:staff |
 | `store_ordering.store_orders_list` | GET | `/orders` | 登录 |  |
 | `store_ordering.submit_order_route` | GET,POST | `/cart/submit` | 权限点 | order.create |
@@ -444,7 +444,7 @@
 | `procurement` | 2 |
 | `production_consumption` | 1 |
 | `routing` | 3 |
-| `store_order` | 10 |
+| `store_order` | 11 |
 | `wms` | 4 |
 
 ## 5. 未装配 / 未登记（死代码与漏网）

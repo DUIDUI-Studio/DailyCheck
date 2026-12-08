@@ -110,6 +110,16 @@ def _export_quantity(line: sqlite3.Row, item: dict) -> tuple[str, Decimal]:
     return export_unit, converted
 
 
+def workbook_filename(batch: sqlite3.Row | dict, *, complete: bool) -> str:
+    """Stable download name shared by Web and MCP (includes 资料待补 marker)."""
+    shipped_at = batch["shipped_at"]
+    shipment_date = str(shipped_at)[:10].replace("-", "")
+    suffix = "" if complete else "-资料待补"
+    return (
+        f"门店订货单{shipment_date}-{batch['order_no']}-{batch['delivery_no']}{suffix}.xlsx"
+    )
+
+
 def make_workbook(batch: sqlite3.Row, lines: list[sqlite3.Row], profile: dict) -> tuple[BytesIO, bool]:
     workbook = Workbook()
     sheet = workbook.active

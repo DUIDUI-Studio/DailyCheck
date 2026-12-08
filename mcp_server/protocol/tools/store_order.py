@@ -3,6 +3,7 @@
 读路径 ACL（token ``allowed_read_paths``）：
   - ``GET /api/v1/store-orders``
   - ``GET /api/v1/store-orders/<id>``
+  - ``GET /api/v1/store-orders/<id>/deliveries/<batch_id>/export``
   - ``GET /api/v1/store-orders/<id>/changes/preview``
   - ``GET /api/v1/store-orders/<id>/changes/<proposal_id>``
 
@@ -15,13 +16,17 @@
   - ``POST /api/v1/store-orders/<id>/changes/<proposal_id>/withdraw``
 
 仓库级：读 = 任一参与仓可见全单；写按动作收紧（全参与仓审批、行来源仓发货、
-收货仓收货等）。不开放取消、变更接受；写服务拒绝未限定仓库白名单的 token。
+收货仓收货等）。发货批次导出另需发货仓在范围且绑定主体持有显式 order.ship。
+不开放取消、变更接受；写服务拒绝未限定仓库白名单的 token。
 """
 from __future__ import annotations
 
 from mcp_server.infra.errors import ForbiddenError, ValidationError
 from mcp_server.service.auth import check_path, resolve_ctx
 from mcp_server.service.store_order import DEFAULT_LIMIT
+from mcp_server.service.store_order import (
+    export_store_order_shipment as svc_export_store_order_shipment,
+)
 from mcp_server.service.store_order import (
     get_store_order_detail as svc_get_store_order_detail,
 )
@@ -55,6 +60,7 @@ from mcp_server.service.store_order_writes import (
 
 LIST_PATH = "/api/v1/store-orders"
 DETAIL_PATH = "/api/v1/store-orders/<id>"
+EXPORT_PATH = "/api/v1/store-orders/<id>/deliveries/<batch_id>/export"
 CREATE_PATH = "/api/v1/store-orders"
 REVIEW_PATH = "/api/v1/store-orders/<id>/review"
 SHIP_PATH = "/api/v1/store-orders/<id>/ship"
@@ -102,6 +108,20 @@ def store_order_detail_impl(args: dict, *, ctx=None) -> dict:
     if order_id is None:
         raise ValidationError("order_id required")
     return svc_get_store_order_detail(ctx, order_id)
+
+
+def store_order_shipment_export_impl(args: dict, *, ctx=None) -> dict:
+    """取得已发批次的系统订货单 XLSX（base64）；与 Web 同源渲染。"""
+    ctx = ctx if ctx is not None else _ctx()
+    if not _check_read_path(ctx, EXPORT_PATH):
+        raise ForbiddenError("forbidden_path")
+    return svc_export_store_order_shipment(
+        ctx,
+        order_id=args.get("order_id"),
+        batch_id=args.get("batch_id"),
+        operator_warehouse_code=args.get("operator_warehouse_code"),
+        actor_id=args.get("actor_id"),
+    )
 
 
 def store_order_review_impl(args: dict, *, ctx=None) -> dict:

@@ -2,14 +2,14 @@
 
 <!-- Legacy CI metadata. The pinned MCP contract verifier matches this exact block.
 The rendered scope below reflects the registry's actual access modes.
-> 当前工具范围：实时 54 项（基础 31 项 + 订单只读 10 项 + canonical 主数据 13 项）；外部 tools.json 仅为 19 项子集，不代表授权。
+> 当前工具范围：实时 55 项（基础 31 项 + 订单只读 11 项 + canonical 主数据 13 项）；外部 tools.json 仅为 19 项子集，不代表授权。
 > 本文说明基础工具的计算口径；所有名称、输入/实际输出形状和 ACL 范围以[完整工具台账](./registry.md)为准。
-> 订单读取：`store_order_list` / `store_order_detail` / `store_order_review` / `store_order_ship` / `store_order_receive` / `store_order_create` / `store_order_change_submit` / `store_order_change_preview` / `store_order_change_detail` / `store_order_change_withdraw` 只读，按参与仓可见全单（含其他仓明细与金额）；详见[订单读取契约](./README.md)。
+> 订单读取：`store_order_list` / `store_order_detail` / `store_order_shipment_export` / `store_order_review` / `store_order_ship` / `store_order_receive` / `store_order_create` / `store_order_change_submit` / `store_order_change_preview` / `store_order_change_detail` / `store_order_change_withdraw` 只读，按参与仓可见全单（含其他仓明细与金额）；详见[订单读取契约](./README.md)。
 -->
 
 > 生成日期：2026-07-21
-> 当前工具共 54 项，包括基础 31 项、门店订单 10 项和 canonical 主数据 13 项。外部 `tools.json` 列出 19 项集成工具，调用权限由 token 决定。
-> **订单读取**包括 `store_order_list`、`store_order_detail`、`store_order_change_preview`、`store_order_change_detail`。预览还要求绑定操作者在全部所需来源仓持有 `order.approve`。
+> 当前工具共 55 项，包括基础 31 项、门店订单 11 项和 canonical 主数据 13 项。外部 `tools.json` 列出 19 项集成工具，调用权限由 token 决定。
+> **订单读取**包括 `store_order_list`、`store_order_detail`、`store_order_shipment_export`、`store_order_change_preview`、`store_order_change_detail`。
 > **订单写入**包括 `store_order_review`、`store_order_ship`、`store_order_receive`、`store_order_create`、`store_order_change_submit`、`store_order_change_withdraw`。
 > 输入、输出和 ACL 见[完整工具台账](./registry.md)。调用步骤见 [Gene 订单签发手册](../../runbooks/gene-order-ops-issuance.md)和 [Gene 入库签发手册](../../runbooks/gene-inbound-issuance.md)。
 

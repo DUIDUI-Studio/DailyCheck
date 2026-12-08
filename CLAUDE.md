@@ -134,11 +134,11 @@ docs/
   superpowers/             # 开发计划文档
 ```
 
-## MCP 服务器（54 个工具）
+## MCP 服务器（55 个工具）
 
 权威登记：`mcp_server/protocol/registry.py`；完整生成台账与实调输出契约见
 [`registry.md`](docs/integrations/dailycheck-mcp/registry.md) / `registry.json`。
-`python -m scripts.mcp_contracts --check` 校验54项与实现/生成文档，外部 `tools.json`
+`python -m scripts.mcp_contracts --check` 校验55项与实现/生成文档，外部 `tools.json`
 明确仅19项；Bot批准池仍22项，七项canonical写、品项生命周期写与 Gene 入库写禁止Bot执行。
 
 通过 Model Context Protocol 提供 AI Agent 数据访问能力。支持两种传输模式：
@@ -177,6 +177,7 @@ docs/
 | `canonical_set_binding_active` | 按仓启停 items 绑定行 |
 | `store_order_list` | 列门店订单（只读；可按仓库/状态/分页过滤） |
 | `store_order_detail` | 单张门店订单详情（只读；头 + 明细 + 发货 + 收货 + 状态历史） |
+| `store_order_shipment_export` | 已发批次订货单 Excel 原件（base64；显式 order.ship；与 Web 同源） |
 | `store_order_review` | 审核门店订单（批准/拒绝；须覆盖全部参与仓） |
 | `store_order_ship` | 按行来源仓发货（op_no 幂等） |
 | `store_order_receive` | 按行收货入账（收货仓 order.receive；op_no 幂等） |
