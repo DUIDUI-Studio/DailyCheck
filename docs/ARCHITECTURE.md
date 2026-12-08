@@ -1316,6 +1316,10 @@ Gitea 既有各入口的凭据兼容路径继续保留，不能用 GitHub 配置
 `deploy_merge.py` 在缺省 shadow lane 明确拒绝 GitHub finalization；ordinary opt-in 见上，
 不引入 merge queue / group delivery。
 
+正式 relay 的常规发布和回切校验发布锁、在服回退基线、实际数据库物理身份及运行路由。
+停订数据与审计由业务路径维护。发布步骤不读取停订数量和停订表结构，也不更改业务写入开关。
+发布 Worker 以机器结算、同版读回和关联回执为交付条件。业务工单约定的实际验收由责任人办理。
+
 **Local Worker release relay（#41，手动入口）**。Worker 绑定同仓 PR 身份、H、B、ref、
 树、source digest 和新一代 attempt，复用 exact-H Actions 证据及已装 ordinary 的
 classic protection 和 review 约束。阶段凭据由本地受保护的 authority 签发，在
