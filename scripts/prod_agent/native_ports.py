@@ -345,12 +345,20 @@ def observe_processes(policy, observer, sha_value: str) -> list[dict]:
             read_protected(Path(pipeline["app_environment_file"]), policy.owner,
                            anchor=policy.anchor, private=True))
         app_gid = pipeline["app_gid"]
+        state = deploy_state.load_state(policy.location("directory"))
+        active = (state.get("native_queue") or {}).get("active")
+        # Only the executing candidate green for this sha follows approved opt-in.
+        # Serving old green/blue (and rollbacks onto installed units) use the
+        # protected unit fingerprint, so first-enable may leave env opt-in on
+        # while the live green pair still has --clear-groups.
+        executing_candidate_green = bool(
+            active and active.get("candidate", {}).get("manifest", {}).get("group_sha")
+            == sha_value and set(units) == set(UNITS["green"]))
         expected_groups = {unit: frozenset() for unit in units}
         for color, pair in UNITS.items():
-            if list(pair) != list(units) and set(pair) != set(units):
+            if set(pair) != set(units):
                 continue
-            if color == "green":
-                # Green native observation follows approved opt-in (candidate/enabled).
+            if executing_candidate_green and color == "green":
                 mcp_on = shipment_export_mcp_enabled(app_env)
             else:
                 mcp_on = _protected_baseline_mcp_projection(

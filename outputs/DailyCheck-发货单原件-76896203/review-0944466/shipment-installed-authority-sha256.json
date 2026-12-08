@@ -24,5 +24,8 @@
   "observer_groups_overlay_sha256": {
     "native_ports.py": "ae42101a5faf2c4b910dee96a6c659c561dd54e0e4bdc9f1f149fc7eee0e99aa",
     "relay_pipeline.py": "bea4b1b3d9cf926cc232de76ef1ce6f276aeba5055bca211b0bb6a53b42aeb65"
+  },
+  "green_first_enable_overlay_sha256": {
+    "native_ports.py": "9b6c1934f4c022bbb9ff59aade46aa6d860d4a0af73ab937a6672f59398eccd0"
   }
 }

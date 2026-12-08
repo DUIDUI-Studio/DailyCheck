@@ -1,0 +1,1 @@
+{"baseline_serving_route": "green", "baseline_runtime": "a641049fd1aadaee341e4bc0b2aceab1aa8f1d14", "existing_observer_read_two_processes": true, "candidate_observer_with_projected_config": "runtime supplementary groups mismatch", "simulated_env_only": true, "production_unchanged": true}

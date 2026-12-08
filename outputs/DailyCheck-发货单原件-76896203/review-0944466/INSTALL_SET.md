@@ -60,3 +60,11 @@ MCP 发货投影启用后主组仍为独立 MCP GID，但 setpriv 使用既有�
 | `relay_pipeline.py` | `bea4b1b3d9cf926cc232de76ef1ce6f276aeba5055bca211b0bb6a53b42aeb65` |
 
 `native_pipeline.py` / `native_prepare.py` 仍用上一轮锁并存 SHA（主组+`--groups` 渲染未改）。默认 Web/未启用 MCP 仍要求空附加组。
+
+## 首次启用在服绿组（本轮）
+
+`observe_processes` 区分承流旧绿与执行中候选绿。可装：
+
+| 文件 | SHA-256 |
+|---|---|
+| `native_ports.py` | `9b6c1934f4c022bbb9ff59aade46aa6d860d4a0af73ab937a6672f59398eccd0` |
