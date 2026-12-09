@@ -30,13 +30,15 @@
   </label>
   <label>编码 <input name="code" required maxlength="64" placeholder="SUP-001"></label>
   <label>名称 <input name="name" required maxlength="200" placeholder="核准供应商全称"></label>
+  <label>来源引用 <input name="source_ref" required maxlength="200"
+         placeholder="如 decision:242 / consult:T001"></label>
   <button type="submit">登记</button>
 </form>
 
 <h3>已登记</h3>
 <table>
   <thead>
-    <tr><th>仓</th><th>编码</th><th>名称</th><th>状态</th><th>登记</th><th>操作</th></tr>
+    <tr><th>仓</th><th>编码</th><th>名称</th><th>来源引用</th><th>状态</th><th>登记</th><th>操作</th></tr>
   </thead>
   <tbody>
   {% for r in rows %}
@@ -44,6 +46,7 @@
       <td>{{ r.warehouse_code }}</td>
       <td>{{ r.code }}</td>
       <td>{{ r.name }}</td>
+      <td>{{ r.source_ref }}</td>
       <td>{% if r.is_active %}启用{% else %}停用{% endif %}</td>
       <td>{{ r.created_by }} @ {{ r.created_at }}</td>
       <td>
@@ -61,7 +64,7 @@
       </td>
     </tr>
   {% else %}
-    <tr><td colspan="6" class="muted">本筛选下暂无供应商（空目录：须先登记才能建采购单）</td></tr>
+    <tr><td colspan="7" class="muted">本筛选下暂无供应商（空目录：须先登记才能建采购单）</td></tr>
   {% endfor %}
   </tbody>
 </table>

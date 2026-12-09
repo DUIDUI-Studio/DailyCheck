@@ -70,6 +70,7 @@ def register():
             warehouse_code=request.form.get("warehouse_code"),
             code=request.form.get("code"),
             name=request.form.get("name"),
+            source_ref=request.form.get("source_ref"),
             actor_id=_actor_id(),
             now=_now(),
         )
@@ -81,6 +82,7 @@ def register():
     append_admin_audit(
         g.user["username"] if g.user else None,
         f"supplier.register wh={row['warehouse_code']} code={row['code']} "
+        f"name={row['name']} source_ref={row['source_ref']} "
         f"id={row['id']} applied={result['applied']} replayed={result['replayed']}",
     )
     if result["replayed"]:

@@ -104,6 +104,7 @@ def ensure_supplier(
     name: object,
     now: str,
     actor_id: int = 1,
+    source_ref: object = "synth:ensure_supplier",
 ) -> dict:
     """Compat wrapper: register/replay an active per-warehouse supplier."""
     from blueprints.supplier_pure import register_supplier
@@ -114,6 +115,7 @@ def ensure_supplier(
         warehouse_code=warehouse_code,
         code=code,
         name=name,
+        source_ref=source_ref,
         actor_id=actor_id,
         now=now,
     )
@@ -124,6 +126,7 @@ def ensure_supplier(
         "name": row["name"],
         "tenant_id": row["tenant_id"],
         "warehouse_code": row["warehouse_code"],
+        "source_ref": row["source_ref"],
     }
 
 

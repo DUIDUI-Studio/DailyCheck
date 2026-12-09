@@ -742,6 +742,7 @@ CREATE TABLE IF NOT EXISTS suppliers (
     warehouse_code  TEXT NOT NULL,
     code            TEXT NOT NULL,
     name            TEXT NOT NULL,
+    source_ref      TEXT NOT NULL,           -- 核准来源引用（咨询/决定号等；禁止空）
     is_active       INTEGER NOT NULL DEFAULT 1,
     created_by      INTEGER,
     created_at      TEXT NOT NULL,
@@ -1552,6 +1553,7 @@ def init_master_db() -> None:
                             warehouse_code  TEXT NOT NULL,
                             code            TEXT NOT NULL,
                             name            TEXT NOT NULL,
+                            source_ref      TEXT NOT NULL,
                             is_active       INTEGER NOT NULL DEFAULT 1,
                             created_by      INTEGER,
                             created_at      TEXT NOT NULL,
@@ -1560,10 +1562,11 @@ def init_master_db() -> None:
                             UNIQUE (tenant_id, warehouse_code, code)
                         );
                         INSERT INTO suppliers__wh
-                            (id, tenant_id, warehouse_code, code, name, is_active,
-                             created_by, created_at, updated_by, updated_at)
-                        SELECT id, tenant_id, '', code, name, is_active,
-                               NULL, created_at, NULL, NULL
+                            (id, tenant_id, warehouse_code, code, name, source_ref,
+                             is_active, created_by, created_at, updated_by, updated_at)
+                        SELECT id, tenant_id, '', code, name,
+                               'legacy:pre-wh-migrate',
+                               is_active, NULL, created_at, NULL, NULL
                           FROM suppliers;
                         DROP TABLE suppliers;
                         ALTER TABLE suppliers__wh RENAME TO suppliers;
@@ -1579,6 +1582,7 @@ def init_master_db() -> None:
                         ("created_by", "INTEGER"),
                         ("updated_by", "INTEGER"),
                         ("updated_at", "TEXT"),
+                        ("source_ref", "TEXT"),
                     ):
                         if col not in {
                             r[1] for r in conn.execute(
@@ -1588,6 +1592,16 @@ def init_master_db() -> None:
                             conn.execute(
                                 f"ALTER TABLE suppliers ADD COLUMN {col} {decl}"
                             )
+                    # source_ref 存量空值填占位，满足 NOT NULL 语义（新登记仍强制显式引用）。
+                    if "source_ref" in {
+                        r[1] for r in conn.execute(
+                            "PRAGMA table_info(suppliers)"
+                        ).fetchall()
+                    }:
+                        conn.execute(
+                            "UPDATE suppliers SET source_ref='legacy:missing-source-ref' "
+                            "WHERE source_ref IS NULL OR TRIM(source_ref)=''"
+                        )
                 if "warehouse_code" in {
                     r[1] for r in conn.execute("PRAGMA table_info(suppliers)").fetchall()
                 }:

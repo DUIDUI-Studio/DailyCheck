@@ -77,16 +77,22 @@ def test_admin_register_enable_and_audit(admin_sup_env):
         "warehouse_code": DC,
         "code": "SUP-1",
         "name": "核准甲",
+        "source_ref": "decision:242",
     }, follow_redirects=True)
     assert resp.status_code == 200
     row = admin_sup_env["master"].execute(
-        "SELECT warehouse_code, code, name, is_active FROM suppliers WHERE code='SUP-1'"
+        "SELECT warehouse_code, code, name, source_ref, is_active "
+        "FROM suppliers WHERE code='SUP-1'"
     ).fetchone()
     assert row is not None
     assert row["warehouse_code"] == DC
+    assert row["name"] == "核准甲"
+    assert row["source_ref"] == "decision:242"
     assert int(row["is_active"]) == 1
     audit = admin_sup_env["audit_log"].read_text(encoding="utf-8")
     assert "supplier.register" in audit
+    assert "source_ref=decision:242" in audit
+    assert "核准甲" in audit or "name=核准甲" in audit
 
     sid = admin_sup_env["master"].execute(
         "SELECT id FROM suppliers WHERE code='SUP-1'"

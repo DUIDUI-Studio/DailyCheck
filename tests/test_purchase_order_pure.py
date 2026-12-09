@@ -27,8 +27,8 @@ def _master(tmp_path):
         CREATE TABLE suppliers (
           id INTEGER PRIMARY KEY AUTOINCREMENT, tenant_id INTEGER,
           warehouse_code TEXT NOT NULL, code TEXT, name TEXT,
-          is_active INTEGER, created_by INTEGER, created_at TEXT,
-          updated_by INTEGER, updated_at TEXT,
+          source_ref TEXT NOT NULL, is_active INTEGER, created_by INTEGER,
+          created_at TEXT, updated_by INTEGER, updated_at TEXT,
           UNIQUE(tenant_id, warehouse_code, code)
         );
         CREATE TABLE purchase_orders (

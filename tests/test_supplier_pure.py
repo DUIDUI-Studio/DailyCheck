@@ -21,8 +21,8 @@ def _master(tmp_path):
         CREATE TABLE suppliers (
           id INTEGER PRIMARY KEY AUTOINCREMENT, tenant_id INTEGER,
           warehouse_code TEXT NOT NULL, code TEXT, name TEXT,
-          is_active INTEGER, created_by INTEGER, created_at TEXT,
-          updated_by INTEGER, updated_at TEXT,
+          source_ref TEXT NOT NULL, is_active INTEGER, created_by INTEGER,
+          created_at TEXT, updated_by INTEGER, updated_at TEXT,
           UNIQUE(tenant_id, warehouse_code, code)
         );
         CREATE TABLE purchase_orders (
@@ -46,12 +46,13 @@ def test_register_list_and_idempotent(tmp_path):
     m = _master(tmp_path)
     first = register_supplier(
         m, tenant_id=1, warehouse_code="dc_a", code="S1", name="甲",
-        actor_id=1, now="2026-12-09 12:00:00",
+        source_ref="decision:242", actor_id=1, now="2026-12-09 12:00:00",
     )
     assert first["applied"] is True
+    assert first["row"]["source_ref"] == "decision:242"
     replay = register_supplier(
         m, tenant_id=1, warehouse_code="dc_a", code="S1", name="甲",
-        actor_id=1, now="2026-12-09 12:01:00",
+        source_ref="decision:242", actor_id=1, now="2026-12-09 12:01:00",
     )
     assert replay["replayed"] is True
     assert list_suppliers(m, tenant_id=1, warehouse_code="dc_a")[0]["code"] == "S1"
@@ -64,17 +65,23 @@ def test_missing_fields_and_name_conflict(tmp_path):
     with pytest.raises(PurchaseOrderError) as exc:
         register_supplier(
             m, tenant_id=1, warehouse_code="", code="S1", name="甲",
-            actor_id=1, now="2026-12-09 12:00:00",
+            source_ref="decision:242", actor_id=1, now="2026-12-09 12:00:00",
         )
     assert exc.value.code == "missing_field"
+    with pytest.raises(PurchaseOrderError) as missing_ref:
+        register_supplier(
+            m, tenant_id=1, warehouse_code="dc_a", code="S1", name="甲",
+            source_ref="", actor_id=1, now="2026-12-09 12:00:00",
+        )
+    assert missing_ref.value.code == "missing_field"
     register_supplier(
         m, tenant_id=1, warehouse_code="dc_a", code="S1", name="甲",
-        actor_id=1, now="2026-12-09 12:00:00",
+        source_ref="decision:242", actor_id=1, now="2026-12-09 12:00:00",
     )
     with pytest.raises(PurchaseOrderError) as conflict:
         register_supplier(
             m, tenant_id=1, warehouse_code="dc_a", code="S1", name="乙",
-            actor_id=1, now="2026-12-09 12:01:00",
+            source_ref="decision:242", actor_id=1, now="2026-12-09 12:01:00",
         )
     assert conflict.value.code == "supplier_register_conflict"
     m.close()
@@ -84,7 +91,7 @@ def test_cross_warehouse_activate_and_po_denied(tmp_path):
     m = _master(tmp_path)
     row = register_supplier(
         m, tenant_id=1, warehouse_code="dc_a", code="S1", name="甲",
-        actor_id=1, now="2026-12-09 12:00:00",
+        source_ref="decision:242", actor_id=1, now="2026-12-09 12:00:00",
     )["row"]
     with pytest.raises(PurchaseOrderError) as mismatch:
         set_supplier_active(

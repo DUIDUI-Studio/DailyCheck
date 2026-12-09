@@ -16,6 +16,7 @@ def _row(row: Any) -> dict:
         "warehouse_code": row["warehouse_code"],
         "code": row["code"],
         "name": row["name"],
+        "source_ref": row["source_ref"] if "source_ref" in row.keys() else None,
         "is_active": int(row["is_active"]),
         "created_by": None if row["created_by"] is None else int(row["created_by"]),
         "created_at": row["created_at"],
@@ -31,6 +32,7 @@ def register_supplier(
     warehouse_code: object,
     code: object,
     name: object,
+    source_ref: object,
     actor_id: int,
     now: str,
 ) -> dict:
@@ -38,7 +40,8 @@ def register_supplier(
     wh = _norm_text(warehouse_code, "warehouse_code", limit=64)
     scode = _norm_text(code, "supplier_code", limit=64)
     sname = _norm_text(name, "supplier_name", limit=200)
-    assert wh is not None and scode is not None and sname is not None
+    sref = _norm_text(source_ref, "source_ref", limit=200)
+    assert wh is not None and scode is not None and sname is not None and sref is not None
     if actor_id <= 0:
         raise PurchaseOrderError("invalid_actor", "invalid_actor")
     wh_row = master.execute(
@@ -55,16 +58,18 @@ def register_supplier(
         prev = _row(existing)
         if prev["name"] != sname:
             raise PurchaseOrderError("supplier_register_conflict", "supplier_name_mismatch")
+        if (prev.get("source_ref") or "") != sref:
+            raise PurchaseOrderError("supplier_register_conflict", "supplier_source_ref_mismatch")
         if prev["is_active"] != 1:
             raise PurchaseOrderError("supplier_inactive", "supplier_inactive")
         return {"applied": False, "replayed": True, "row": prev}
 
     master.execute(
         """INSERT INTO suppliers
-           (tenant_id, warehouse_code, code, name, is_active,
+           (tenant_id, warehouse_code, code, name, source_ref, is_active,
             created_by, created_at, updated_by, updated_at)
-           VALUES (?, ?, ?, ?, 1, ?, ?, NULL, NULL)""",
-        (tenant_id, wh, scode, sname, actor_id, now),
+           VALUES (?, ?, ?, ?, ?, 1, ?, ?, NULL, NULL)""",
+        (tenant_id, wh, scode, sname, sref, actor_id, now),
     )
     row = master.execute(
         "SELECT * FROM suppliers WHERE tenant_id=? AND warehouse_code=? AND code=?",

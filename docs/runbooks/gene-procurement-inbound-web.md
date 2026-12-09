@@ -3,6 +3,7 @@
 原子单 W2-261209-28D297E5。在 Issue #71 MCP `purchase_receive` 之上，为非管理员提供日常 Web 入口。
 **不含**审批与支付；**不含** `stock.restock` 通用补货；管理员更正/跳过核验仍仅 `/admin/inbound-sources`。
 **禁止虚构默认供应商**：空目录须由平台管理员在 `/admin/suppliers` 按仓登记并启用后，Gene 才能建单。
+登记须填正式名称、编号与**来源引用**（`source_ref`，如 `decision:242`）；审计回读可核对。决定 #242：真实启用仅一仓一家、既有管理员办理；生产启用另须同版 CI + Gene 验收 + 独立发布授权。
 
 ## 角色与权限（按动作 / 仓启用）
 
@@ -25,7 +26,7 @@
 
 | 路径 | 权限点 | 动作 |
 |---|---|---|
-| `/admin/suppliers` | 平台超管 | 按仓登记/启停供应商；审计 `supplier.register` / `supplier.set_active` |
+| `/admin/suppliers` | 平台超管 | 按仓登记（name/code/`source_ref`）/启停；审计 `supplier.register` / `supplier.set_active`；Gene 403 |
 | `/procurement/orders` | `procurement.po.manage` | 须选本仓已启用供应商；draft→submit/void |
 | `/procurement/sources` | `procurement.source.register` | WMS 绑定核实 qty/unit/ref；纸单须显式凭证号 |
 | `/procurement/inbound` | `stock.purchase_receive` | 按来源单/行入账；同键重提幂等 |

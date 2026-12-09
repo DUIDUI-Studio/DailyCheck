@@ -223,9 +223,15 @@ def _run_flask_client(db_dir: Path) -> dict:
         "warehouse_code": "dc_synth",
         "code": "SUP-ACC",
         "name": "验收核准供应商",
+        "source_ref": "decision:242",
     }, follow_redirects=True)
     assert reg.status_code == 200
     supplier_id = _lookup_supplier(seed["master"])
+    row = sqlite3.connect(str(seed["master"])).execute(
+        "SELECT code, name, source_ref, is_active FROM suppliers WHERE id=?",
+        (supplier_id,),
+    ).fetchone()
+    assert row == ("SUP-ACC", "验收核准供应商", "decision:242", 1)
 
     login(seed["gene_id"])
     land = client.get("/land")
@@ -350,11 +356,23 @@ def run_playwright(base_url: str, *, admin_user: str, admin_pass: str,
         reg.locator('select[name="warehouse_code"]').select_option("dc_synth")
         reg.locator('input[name="code"]').fill("SUP-ACC")
         reg.locator('input[name="name"]').fill("验收核准供应商")
+        reg.locator('input[name="source_ref"]').fill("decision:242")
         reg.locator('button[type="submit"]').click()
         page.wait_for_load_state("networkidle")
-        assert "SUP-ACC" in page.inner_text("body")
+        body_admin = page.inner_text("body")
+        assert "SUP-ACC" in body_admin
+        assert "验收核准供应商" in body_admin
+        assert "decision:242" in body_admin
         supplier_id = _lookup_supplier(master)
+        row = sqlite3.connect(str(master)).execute(
+            "SELECT code, name, source_ref, is_active FROM suppliers WHERE id=?",
+            (supplier_id,),
+        ).fetchone()
+        assert row == ("SUP-ACC", "验收核准供应商", "decision:242", 1)
         observed["supplier_id"] = supplier_id
+        observed["supplier_readback"] = {
+            "code": row[0], "name": row[1], "source_ref": row[2], "is_active": row[3],
+        }
 
         # Gene 全流程
         _login(page, base, gene_user, gene_pass)
