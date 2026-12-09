@@ -2,10 +2,8 @@
 from __future__ import annotations
 
 import importlib.util
-import os
 import sys
 from pathlib import Path
-
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "gene_procurement_accept_headless.py"
@@ -24,6 +22,5 @@ def _load():
 
 def test_accept_headless_script_runs(tmp_path, monkeypatch):
     monkeypatch.setenv("ACCEPT_HEAD", "deadbeef")
-    # Keep secrets/db under tmp via the script's own TemporaryDirectory.
     mod = _load()
     assert mod.main() == 0
