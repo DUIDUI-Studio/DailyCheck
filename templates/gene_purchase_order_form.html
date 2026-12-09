@@ -2,18 +2,17 @@
 {% block title %}新建采购单{% endblock %}
 {% block content %}
 <h2>新建供应商采购单</h2>
+<p class="muted">须选择已核准供应商；禁止默认合成供应商。</p>
 <form method="post" action="{{ url_for('gene_procurement.po_create') }}">
   <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-  <label>已有供应商
-    <select name="supplier_id">
-      <option value="">— 或下方新建 —</option>
+  <label>供应商
+    <select name="supplier_id" required>
+      <option value="">— 请选择 —</option>
       {% for s in suppliers %}
       <option value="{{ s.id }}">{{ s.code }} · {{ s.name }}</option>
       {% endfor %}
     </select>
   </label>
-  <label>新供应商编码 <input name="supplier_code" placeholder="SYN-SUP"></label>
-  <label>新供应商名称 <input name="supplier_name" placeholder="合成供应商"></label>
   <label>备注 <input name="note"></label>
   <h3>明细行</h3>
   <label>行号 <input name="line_no" value="01"></label>
@@ -30,7 +29,7 @@
   {% if can_cost %}
   <label>采购成本 <input name="unit_cost" type="number" step="any"></label>
   {% else %}
-  <p class="muted">无采购成本权限：不可填 unit_cost</p>
+  <p class="muted">无 procurement.cost.view：不可填 unit_cost</p>
   {% endif %}
   <label>行备注 <input name="line_note"></label>
   <button type="submit">创建草稿</button>

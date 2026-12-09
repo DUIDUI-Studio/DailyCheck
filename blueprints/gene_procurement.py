@@ -31,7 +31,6 @@ from blueprints.inbound_source_pure import (
 from blueprints.purchase_order_pure import (
     PurchaseOrderError,
     create_purchase_order,
-    ensure_supplier,
     get_purchase_order,
     list_purchase_orders,
     list_suppliers,
@@ -65,14 +64,8 @@ def _warehouse_code() -> str:
 
 
 def _allow_unit_cost() -> bool:
-    return has_permission("item.price.view")
-
-
-def _require_non_admin() -> None:
-    if g.user and g.user["is_admin"]:
-        # 平台超管可用 MCP/管理员入口；本日常入口面向非管理员 Gene。
-        # 仍允许超管在合成验收时操作（与 require_permission 超管旁路一致）。
-        return
+    """采购成本仅认 procurement.cost.view，不借用 item.price.view（售价/成本混权）。"""
+    return has_permission("procurement.cost.view")
 
 
 def _item_sku(warehouse_code: str, item_id: int) -> str | None:
@@ -137,19 +130,12 @@ def po_new():
 @require_permission("procurement.po.manage")
 def po_create():
     master = get_master_db()
-    _require_non_admin()
     allow_cost = _allow_unit_cost()
     try:
-        supplier_id = request.form.get("supplier_id")
-        if not supplier_id:
-            supplier = ensure_supplier(
-                master,
-                tenant_id=_tenant_id(),
-                code=request.form.get("supplier_code") or "SYN-SUP",
-                name=request.form.get("supplier_name") or "合成供应商",
-                now=_now(),
-            )
-            supplier_id = supplier["id"]
+        supplier_raw = (request.form.get("supplier_id") or "").strip()
+        if not supplier_raw:
+            flash("创建失败：supplier_required")
+            return redirect(url_for("gene_procurement.po_new"))
         lines = [{
             "line_no": request.form.get("line_no") or "01",
             "item_id": request.form.get("item_id"),
@@ -163,7 +149,7 @@ def po_create():
             master,
             tenant_id=_tenant_id(),
             warehouse_code=_warehouse_code(),
-            supplier_id=supplier_id,
+            supplier_id=supplier_raw,
             actor_id=_actor_id(),
             now=_now(),
             note=request.form.get("note"),
@@ -318,21 +304,45 @@ def source_register():
 
     try:
         if kind == SOURCE_EXTERNAL:
+            if not doc_no or not str(doc_no).strip():
+                flash("登记失败：doc_no_required")
+                return redirect(url_for("gene_procurement.source_list"))
             verified = verify_inbound_source_line(
-                doc_no=str(doc_no or "").strip(),
+                doc_no=str(doc_no).strip(),
                 line_no=str(line_no or "").strip(),
                 warehouse_code=warehouse_code,
                 item_id=item_id,
                 item_sku=_item_sku(warehouse_code, item_id),
             )
-            source_qty = verified.get("source_qty") if source_qty in (None, "") else source_qty
-            source_unit = verified.get("source_unit") if not source_unit else source_unit
-            source_ref = verified.get("source_ref") if not source_ref else source_ref
-            if expected_qty in (None, "") and verified.get("source_qty") is not None:
-                expected_qty = verified["source_qty"]
+            # 外仓数量/单位/引用强制绑定已核实证据；表单冲突一律拒绝。
+            form_qty = None if source_qty in (None, "") else source_qty
+            form_unit = (source_unit or "").strip() or None
+            form_ref = (source_ref or "").strip() or None
+            v_qty = verified.get("source_qty")
+            v_unit = verified.get("source_unit")
+            v_ref = verified.get("source_ref")
+            if form_qty is not None and v_qty is not None and float(form_qty) != float(v_qty):
+                flash("来源核实失败：source_qty_conflict")
+                return redirect(url_for("gene_procurement.source_list"))
+            if form_unit is not None and v_unit is not None and form_unit != v_unit:
+                flash("来源核实失败：source_unit_conflict")
+                return redirect(url_for("gene_procurement.source_list"))
+            if form_ref is not None and v_ref is not None and form_ref != v_ref:
+                flash("来源核实失败：source_ref_conflict")
+                return redirect(url_for("gene_procurement.source_list"))
+            if expected_qty not in (None, "") and v_qty is not None and float(expected_qty) != float(v_qty):
+                flash("来源核实失败：expected_qty_conflict")
+                return redirect(url_for("gene_procurement.source_list"))
+            source_qty = v_qty
+            source_unit = v_unit
+            source_ref = v_ref
+            expected_qty = v_qty if expected_qty in (None, "") else expected_qty
         elif kind == SOURCE_PAPER:
+            # 纸单必须显式凭证号，禁止同人同日自动并单。
             if not doc_no or not str(doc_no).strip():
-                doc_no = f"PAPER-{_now()[:10].replace('-', '')}-{_actor_id()}"
+                flash("登记失败：paper_voucher_id_required")
+                return redirect(url_for("gene_procurement.source_list"))
+            doc_no = str(doc_no).strip()
         else:
             flash("来源类型无效")
             return redirect(url_for("gene_procurement.source_list"))

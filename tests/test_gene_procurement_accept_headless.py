@@ -22,5 +22,7 @@ def _load():
 
 def test_accept_headless_script_runs(tmp_path, monkeypatch):
     monkeypatch.setenv("ACCEPT_HEAD", "deadbeef")
+    # CI stem：flask_client 冒烟；正式无头回执须 ACCEPT_MODE=playwright（默认）。
+    monkeypatch.setenv("ACCEPT_MODE", "flask_client")
     mod = _load()
     assert mod.main() == 0

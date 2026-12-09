@@ -83,12 +83,19 @@
     </nav>
     {% endif %}
 
-    {% if is_admin or (g.role and g.role['role'] == 'gene_ops') %}
+    {% set show_gene_po = has_permission('procurement.po.manage') %}
+    {% set show_gene_source = has_permission('procurement.source.register') %}
+    {% set show_gene_inbound = has_permission('stock.purchase_receive') %}
+    {% if is_admin or show_gene_po or show_gene_source or show_gene_inbound %}
     <nav class="nav-group">
       <p class="nav-group-title">采购</p>
-      {% if g.role and g.role['role'] == 'gene_ops' %}
+      {% if show_gene_po %}
       <a href="{{ url_for('gene_procurement.po_list') }}">供应商采购单</a>
+      {% endif %}
+      {% if show_gene_source %}
       <a href="{{ url_for('gene_procurement.source_list') }}">来源登记</a>
+      {% endif %}
+      {% if show_gene_inbound %}
       <a href="{{ url_for('gene_procurement.inbound_form') }}">普通入库</a>
       {% endif %}
       {% if is_admin %}

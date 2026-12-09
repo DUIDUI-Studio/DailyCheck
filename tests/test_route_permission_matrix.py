@@ -284,13 +284,16 @@ def _binding_role_of(wh_path, uid, wh_id):
         ("finance", 7),
         ("order_ops", 8),
         ("gene_ops", 9),
+        ("gene_po", 13),
+        ("gene_source", 14),
+        ("gene_procurement", 15),
         ("item_ops", 10),
         ("rd_research", 11),
         ("rd_approver", 12),
     ],
 )
 def test_bind_accepts_side_branch_roles(rbac_env, monkeypatch, role, uid):
-    """平台管理员必须能把用户绑定到全部旁支角色（含 gene_ops / item_ops / RD）。"""
+    """平台管理员必须能把用户绑定到全部旁支角色（含 gene_* / item_ops / RD）。"""
     app, client, wh_path = rbac_env
     import blueprints.audit_pure as audit_pure
     monkeypatch.setattr(
@@ -441,7 +444,8 @@ def test_builtin_package_sizes():
     assert actual == BUILTIN_PACKAGE_SIZES
     assert BUILTIN_PACKAGE_SIZES == {
         "staff": 10, "manager": 18, "admin": 19, "viewer": 3, "finance": 4,
-        "order_ops": 4, "gene_ops": 9, "item_ops": 4, "rd_research": 1, "rd_approver": 1,
+        "order_ops": 4, "gene_ops": 6, "gene_po": 8, "gene_source": 7,
+        "gene_procurement": 9, "item_ops": 4, "rd_research": 1, "rd_approver": 1,
     }
 
 

@@ -1,17 +1,22 @@
 #!/usr/bin/env python3
 """同版合成验收：Gene 三步（采购单 → 来源 → 入库）+ 越权/防重。
 
-优先无头 Playwright；若未安装则回退 Flask test_client（仍跑完全部断言）。
+默认：真实无头 Playwright 对 live Web（本机 ephemeral Flask 或 ACCEPT_BASE_URL）。
+ACCEPT_MODE=flask_client 仅供 CI stem 冒烟，不算正式无头回执。
 不写生产、不碰真实订单。公开输出不含凭据。
 """
 from __future__ import annotations
 
 import json
 import os
+import re
+import socket
 import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
+import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -26,17 +31,36 @@ def _git_head() -> str:
         return os.environ.get("ACCEPT_HEAD", "unknown")
 
 
-def _run_flask_client(db_dir: Path) -> dict:
+def _free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+def _wait_http(url: str, timeout: float = 20.0) -> None:
+    deadline = time.time() + timeout
+    last: Exception | None = None
+    while time.time() < deadline:
+        try:
+            urllib.request.urlopen(url, timeout=1.0)
+            return
+        except Exception as exc:  # noqa: BLE001
+            last = exc
+            time.sleep(0.2)
+    raise RuntimeError(f"server_not_ready:{url}:{last}")
+
+
+def seed_synth_db(db_dir: Path) -> dict:
+    """Seed isolated DB: gene_procurement + gene_ops + staff + approved supplier."""
     sys.path.insert(0, str(ROOT))
     os.environ["DAILYCHECK_DB_DIR"] = str(db_dir)
-    os.environ["DAILYCHECK_SECRET_KEY"] = "accept-synth"
+    os.environ.setdefault("DAILYCHECK_SECRET_KEY", "accept-synth")
     os.environ["DAILYCHECK_INBOUND_SOURCE_VERIFY"] = "synthetic"
 
     from werkzeug.security import generate_password_hash
 
     import config as config_module
     import db as db_module
-    from app import create_app
     from db import init_master_db, init_warehouse_db
 
     master = db_dir / "master.db"
@@ -52,33 +76,57 @@ def _run_flask_client(db_dir: Path) -> dict:
     init_warehouse_db(dc)
 
     ts = "2026-12-09 12:00:00"
+    gene_pass = os.environ.get("ACCEPT_GENE_PASS", "gene-accept-x")
+    staff_pass = os.environ.get("ACCEPT_STAFF_PASS", "staff-accept-x")
     m = sqlite3.connect(str(master))
     m.execute(
         "INSERT INTO users (username, password_hash, is_admin, is_active, tenant_id, created_at) "
         "VALUES ('gene_accept', ?, 0, 1, 1, ?)",
-        (generate_password_hash("x"), ts),
+        (generate_password_hash(gene_pass), ts),
+    )
+    m.execute(
+        "INSERT INTO users (username, password_hash, is_admin, is_active, tenant_id, created_at) "
+        "VALUES ('gene_ops_only', ?, 0, 1, 1, ?)",
+        (generate_password_hash(gene_pass), ts),
     )
     m.execute(
         "INSERT INTO users (username, password_hash, is_admin, is_active, tenant_id, created_at) "
         "VALUES ('staff_accept', ?, 0, 1, 1, ?)",
-        (generate_password_hash("x"), ts),
+        (generate_password_hash(staff_pass), ts),
+    )
+    # Portable registration so Docker mount (/acceptance/db) and host share the same row.
+    from warehouse_paths import warehouse_registration_path
+
+    reg_path = warehouse_registration_path(
+        dc, base_dir=config_module.BASE_DIR, db_dir=db_dir,
     )
     m.execute(
         "INSERT INTO warehouses (code, name, db_path, warehouse_type, tenant_id, created_at) "
         "VALUES ('dc_synth', '合成仓', ?, 'distribution_center', 1, ?)",
-        (str(dc), ts),
+        (reg_path, ts),
     )
     gene_id = m.execute("SELECT id FROM users WHERE username='gene_accept'").fetchone()[0]
+    gene_ops_id = m.execute("SELECT id FROM users WHERE username='gene_ops_only'").fetchone()[0]
     staff_id = m.execute("SELECT id FROM users WHERE username='staff_accept'").fetchone()[0]
     dc_id = m.execute("SELECT id FROM warehouses WHERE code='dc_synth'").fetchone()[0]
     m.execute(
-        "INSERT INTO warehouse_users (user_id, warehouse_id, role) VALUES (?, ?, 'gene_ops')",
+        "INSERT INTO warehouse_users (user_id, warehouse_id, role) VALUES (?, ?, 'gene_procurement')",
         (gene_id, dc_id),
+    )
+    m.execute(
+        "INSERT INTO warehouse_users (user_id, warehouse_id, role) VALUES (?, ?, 'gene_ops')",
+        (gene_ops_id, dc_id),
     )
     m.execute(
         "INSERT INTO warehouse_users (user_id, warehouse_id, role) VALUES (?, ?, 'staff')",
         (staff_id, dc_id),
     )
+    m.execute(
+        "INSERT INTO suppliers (tenant_id, code, name, is_active, created_at) "
+        "VALUES (1, 'SUP-ACC', '验收核准供应商', 1, ?)",
+        (ts,),
+    )
+    supplier_id = m.execute("SELECT id FROM suppliers WHERE code='SUP-ACC'").fetchone()[0]
     m.commit()
     m.close()
 
@@ -101,6 +149,28 @@ def _run_flask_client(db_dir: Path) -> dict:
     }]), encoding="utf-8")
     os.environ["DAILYCHECK_INBOUND_SOURCE_FIXTURE"] = str(fixture)
 
+    return {
+        "master": master,
+        "dc": dc,
+        "dc_id": dc_id,
+        "gene_id": gene_id,
+        "gene_ops_id": gene_ops_id,
+        "staff_id": staff_id,
+        "item_id": item_id,
+        "supplier_id": supplier_id,
+        "gene_user": "gene_accept",
+        "gene_pass": gene_pass,
+        "staff_user": "staff_accept",
+        "staff_pass": staff_pass,
+        "fixture": str(fixture),
+    }
+
+
+def _run_flask_client(db_dir: Path) -> dict:
+    """CI stem only — not a formal headless receipt."""
+    seed = seed_synth_db(db_dir)
+    from app import create_app
+
     app = create_app()
     app.config["TESTING"] = True
     app.config["WTF_CSRF_ENABLED"] = False
@@ -109,70 +179,69 @@ def _run_flask_client(db_dir: Path) -> dict:
     def login(uid: int):
         with client.session_transaction() as s:
             s["user_id"] = uid
-            s["warehouse_id"] = dc_id
+            s["warehouse_id"] = seed["dc_id"]
 
-    # 越权
-    login(staff_id)
+    login(seed["staff_id"])
     assert client.get("/procurement/orders").status_code == 403
+    login(seed["gene_ops_id"])
+    assert client.get("/procurement/orders").status_code == 403
+    assert client.get("/procurement/inbound").status_code == 200
 
-    # 1) 采购单
-    login(gene_id)
+    login(seed["gene_id"])
     land = client.get("/land")
     assert land.status_code == 200
     assert "/procurement/orders" in land.data.decode("utf-8")
     r = client.post("/procurement/orders/new", data={
-        "supplier_code": "SUP-ACC", "supplier_name": "验收供应商",
-        "item_id": str(item_id), "quantity": "4", "unit": "件",
+        "supplier_id": str(seed["supplier_id"]),
+        "item_id": str(seed["item_id"]), "quantity": "4", "unit": "件",
         "factor": "1", "unit_cost": "1.2", "line_no": "01",
     }, follow_redirects=True)
     assert r.status_code == 200 and b"draft" in r.data
-    po_id = sqlite3.connect(str(master)).execute(
+    po_id = sqlite3.connect(str(seed["master"])).execute(
         "SELECT id FROM purchase_orders ORDER BY id DESC LIMIT 1"
     ).fetchone()[0]
     client.post(f"/procurement/orders/{po_id}/revise", data={
-        "item_id": str(item_id), "quantity": "5", "unit": "件",
+        "item_id": str(seed["item_id"]), "quantity": "5", "unit": "件",
         "factor": "1", "unit_cost": "1.2", "line_no": "01",
     }, follow_redirects=True)
     client.post(f"/procurement/orders/{po_id}/submit", follow_redirects=True)
-    status = sqlite3.connect(str(master)).execute(
+    status = sqlite3.connect(str(seed["master"])).execute(
         "SELECT status FROM purchase_orders WHERE id=?", (po_id,)
     ).fetchone()[0]
     assert status == "submitted"
 
-    # 2) 来源：WMS + 纸单
     client.post("/procurement/sources/register", data={
         "source_kind": "external_mirror", "doc_no": "WMS-ACC-1",
-        "line_no": "01", "item_id": str(item_id),
+        "line_no": "01", "item_id": str(seed["item_id"]),
     }, follow_redirects=True)
     client.post("/procurement/sources/register", data={
         "source_kind": "paper_voucher", "doc_no": "PAPER-ACC-1",
-        "line_no": "01", "item_id": str(item_id), "expected_qty": "3",
+        "line_no": "01", "item_id": str(seed["item_id"]), "expected_qty": "3",
     }, follow_redirects=True)
     kinds = {
-        r[0] for r in sqlite3.connect(str(master)).execute(
+        r[0] for r in sqlite3.connect(str(seed["master"])).execute(
             "SELECT source_kind FROM inbound_source_lines"
         )
     }
     assert kinds == {"external_mirror", "paper_voucher"}
 
-    # 3) 入库 + 防重
     client.post("/procurement/inbound", data={
-        "doc_no": "WMS-ACC-1", "line_no": "01", "item_id": str(item_id),
+        "doc_no": "WMS-ACC-1", "line_no": "01", "item_id": str(seed["item_id"]),
         "quantity": "2", "factor": "1", "batch_code": "LOT-ACC",
     }, follow_redirects=True)
-    qty1 = sqlite3.connect(str(dc)).execute(
-        "SELECT quantity FROM items WHERE id=?", (item_id,)
+    qty1 = sqlite3.connect(str(seed["dc"])).execute(
+        "SELECT quantity FROM items WHERE id=?", (seed["item_id"],)
     ).fetchone()[0]
     client.post("/procurement/inbound", data={
-        "doc_no": "WMS-ACC-1", "line_no": "01", "item_id": str(item_id),
+        "doc_no": "WMS-ACC-1", "line_no": "01", "item_id": str(seed["item_id"]),
         "quantity": "2", "factor": "1", "batch_code": "LOT-ACC",
     }, follow_redirects=True)
-    qty2 = sqlite3.connect(str(dc)).execute(
-        "SELECT quantity FROM items WHERE id=?", (item_id,)
+    qty2 = sqlite3.connect(str(seed["dc"])).execute(
+        "SELECT quantity FROM items WHERE id=?", (seed["item_id"],)
     ).fetchone()[0]
     assert float(qty1) == float(qty2)
-    moves = sqlite3.connect(str(dc)).execute(
-        "SELECT COUNT(*) FROM stock_movements WHERE item_id=?", (item_id,)
+    moves = sqlite3.connect(str(seed["dc"])).execute(
+        "SELECT COUNT(*) FROM stock_movements WHERE item_id=?", (seed["item_id"],)
     ).fetchone()[0]
     assert moves == 1
 
@@ -183,23 +252,228 @@ def _run_flask_client(db_dir: Path) -> dict:
         "item_qty": float(qty2),
         "movements": moves,
         "source_kinds": sorted(kinds),
+        "note": "stem_only_not_formal_headless",
     }
+
+
+def _login(page, base: str, username: str, password: str) -> None:
+    page.goto(f"{base}/login", wait_until="networkidle")
+    page.fill('input[name="username"]', username)
+    page.fill('input[name="password"]', password)
+    page.click('button[type="submit"], input[type="submit"]')
+    page.wait_for_load_state("networkidle")
+    if "/warehouses" in page.url or "选择仓库" in page.content():
+        if page.locator('option[value="dc_synth"]').count():
+            page.select_option("select", "dc_synth")
+            page.click('button[type="submit"], input[type="submit"]')
+        else:
+            page.locator("a,button").filter(has_text=re.compile("合成")).first.click()
+        page.wait_for_load_state("networkidle")
+
+
+def run_playwright(base_url: str, *, gene_user: str, gene_pass: str,
+                   staff_user: str, staff_pass: str, supplier_id: int,
+                   item_id: int, master: Path, dc: Path) -> dict:
+    from playwright.sync_api import sync_playwright
+
+    base = base_url.rstrip("/")
+    observed: dict = {"http_status": {}}
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        page = browser.new_page(viewport={"width": 1280, "height": 900})
+
+        # 越权 staff
+        _login(page, base, staff_user, staff_pass)
+        resp = page.goto(f"{base}/procurement/orders", wait_until="networkidle")
+        status = resp.status if resp else page.evaluate("() => 0")
+        observed["http_status"]["staff_po"] = status
+        assert status == 403, f"staff_po_expected_403_got_{status}"
+
+        # Gene 全流程
+        _login(page, base, gene_user, gene_pass)
+        land = page.goto(f"{base}/land", wait_until="networkidle")
+        observed["http_status"]["land"] = land.status if land else None
+        body = page.inner_text("body")
+        assert "供应商采购单" in body or "/procurement/orders" in page.content()
+
+        # 1) 采购单
+        page.goto(f"{base}/procurement/orders/new", wait_until="networkidle")
+        page.select_option('select[name="supplier_id"]', str(supplier_id))
+        page.select_option('select[name="item_id"]', str(item_id))
+        page.fill('input[name="quantity"]', "4")
+        page.fill('input[name="unit"]', "件")
+        page.fill('input[name="factor"]', "1")
+        if page.locator('input[name="unit_cost"]').count():
+            page.fill('input[name="unit_cost"]', "1.2")
+        page.click('button[type="submit"]')
+        page.wait_for_load_state("networkidle")
+        assert "draft" in page.inner_text("body").lower() or "PO-" in page.inner_text("body")
+        po_id = sqlite3.connect(str(master)).execute(
+            "SELECT id FROM purchase_orders ORDER BY id DESC LIMIT 1"
+        ).fetchone()[0]
+        page.goto(f"{base}/procurement/orders/{po_id}", wait_until="networkidle")
+        if page.locator(f'form[action*="/submit"]').count():
+            page.locator(f'form[action*="/submit"] button[type="submit"]').click()
+            page.wait_for_load_state("networkidle")
+        status_po = sqlite3.connect(str(master)).execute(
+            "SELECT status FROM purchase_orders WHERE id=?", (po_id,)
+        ).fetchone()[0]
+        assert status_po == "submitted", status_po
+        observed["po_id"] = po_id
+
+        # 2) 来源 WMS + 纸单
+        page.goto(f"{base}/procurement/sources", wait_until="networkidle")
+        page.select_option('select[name="source_kind"]', "external_mirror")
+        page.fill('input[name="doc_no"]', "WMS-ACC-1")
+        page.fill('input[name="line_no"]', "01")
+        page.select_option('select[name="item_id"]', str(item_id))
+        page.click('button[type="submit"]')
+        page.wait_for_load_state("networkidle")
+
+        page.select_option('select[name="source_kind"]', "paper_voucher")
+        page.fill('input[name="doc_no"]', "PAPER-ACC-1")
+        page.fill('input[name="line_no"]', "01")
+        page.select_option('select[name="item_id"]', str(item_id))
+        page.fill('input[name="expected_qty"]', "3")
+        page.click('button[type="submit"]')
+        page.wait_for_load_state("networkidle")
+        kinds = {
+            r[0] for r in sqlite3.connect(str(master)).execute(
+                "SELECT source_kind FROM inbound_source_lines"
+            )
+        }
+        assert kinds == {"external_mirror", "paper_voucher"}, kinds
+        observed["source_kinds"] = sorted(kinds)
+
+        # 3) 入库 + 防重
+        page.goto(f"{base}/procurement/inbound", wait_until="networkidle")
+        page.fill('input[name="doc_no"]', "WMS-ACC-1")
+        page.fill('input[name="line_no"]', "01")
+        page.select_option('select[name="item_id"]', str(item_id))
+        page.fill('input[name="quantity"]', "2")
+        page.fill('input[name="factor"]', "1")
+        page.fill('input[name="batch_code"]', "LOT-ACC")
+        page.click('button[type="submit"]')
+        page.wait_for_load_state("networkidle")
+        qty1 = sqlite3.connect(str(dc)).execute(
+            "SELECT quantity FROM items WHERE id=?", (item_id,)
+        ).fetchone()[0]
+        page.fill('input[name="doc_no"]', "WMS-ACC-1")
+        page.fill('input[name="line_no"]', "01")
+        page.select_option('select[name="item_id"]', str(item_id))
+        page.fill('input[name="quantity"]', "2")
+        page.fill('input[name="factor"]', "1")
+        page.fill('input[name="batch_code"]', "LOT-ACC")
+        page.click('button[type="submit"]')
+        page.wait_for_load_state("networkidle")
+        assert "重复" in page.inner_text("body") or "原入库" in page.inner_text("body")
+        qty2 = sqlite3.connect(str(dc)).execute(
+            "SELECT quantity FROM items WHERE id=?", (item_id,)
+        ).fetchone()[0]
+        assert float(qty1) == float(qty2)
+        moves = sqlite3.connect(str(dc)).execute(
+            "SELECT COUNT(*) FROM stock_movements WHERE item_id=?", (item_id,)
+        ).fetchone()[0]
+        assert moves == 1
+        observed["item_qty"] = float(qty2)
+        observed["movements"] = moves
+
+        browser.close()
+
+    observed["mode"] = "playwright_chromium"
+    observed["base_url"] = base
+    observed["head"] = _git_head()
+    return observed
+
+
+def _spawn_local_flask(db_dir: Path, port: int, fixture: str) -> subprocess.Popen:
+    env = os.environ.copy()
+    env["DAILYCHECK_DB_DIR"] = str(db_dir)
+    env["DAILYCHECK_SECRET_KEY"] = env.get("DAILYCHECK_SECRET_KEY", "accept-synth")
+    env["DAILYCHECK_INBOUND_SOURCE_VERIFY"] = "synthetic"
+    env["DAILYCHECK_INBOUND_SOURCE_FIXTURE"] = fixture
+    env["FLASK_APP"] = "app"
+    env["PYTHONUNBUFFERED"] = "1"
+    log = db_dir / "flask-accept.log"
+    return subprocess.Popen(
+        [
+            sys.executable, "-m", "flask", "--app", "app",
+            "run", "--host", "127.0.0.1", "--port", str(port), "--no-reload",
+        ],
+        cwd=str(ROOT),
+        env=env,
+        stdout=log.open("w"),
+        stderr=subprocess.STDOUT,
+    )
 
 
 def main() -> int:
     head = _git_head()
-    with tempfile.TemporaryDirectory(prefix="gene-proc-accept-") as tmp:
-        result = _run_flask_client(Path(tmp) / "db")
-    try:
-        import playwright  # noqa: F401
+    mode = (os.environ.get("ACCEPT_MODE") or "playwright").strip().lower()
+    base_url = (os.environ.get("ACCEPT_BASE_URL") or "").strip()
 
-        result["playwright"] = "import_ok_optional_ui_skipped"
-    except Exception:
-        result["playwright"] = "not_installed_fallback_flask_client"
-    result["ok"] = True
-    print(json.dumps(result, ensure_ascii=False, indent=2))
-    print(f"ACCEPT_HEAD={head}", file=sys.stderr)
-    return 0
+    if mode == "flask_client":
+        with tempfile.TemporaryDirectory(prefix="gene-proc-accept-") as tmp:
+            result = _run_flask_client(Path(tmp) / "db")
+        result["ok"] = True
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        print(f"ACCEPT_HEAD={head}", file=sys.stderr)
+        return 0
+
+    proc = None
+    try:
+        if base_url:
+            # Docker / external same-SHA instance
+            gene_user = os.environ["ACCEPT_GENE_USER"]
+            gene_pass = os.environ["ACCEPT_GENE_PASS"]
+            staff_user = os.environ["ACCEPT_STAFF_USER"]
+            staff_pass = os.environ["ACCEPT_STAFF_PASS"]
+            supplier_id = int(os.environ["ACCEPT_SUPPLIER_ID"])
+            item_id = int(os.environ["ACCEPT_ITEM_ID"])
+            master = Path(os.environ["ACCEPT_MASTER_DB"])
+            dc = Path(os.environ["ACCEPT_DC_DB"])
+            result = run_playwright(
+                base_url,
+                gene_user=gene_user,
+                gene_pass=gene_pass,
+                staff_user=staff_user,
+                staff_pass=staff_pass,
+                supplier_id=supplier_id,
+                item_id=item_id,
+                master=master,
+                dc=dc,
+            )
+        else:
+            with tempfile.TemporaryDirectory(prefix="gene-proc-accept-") as tmp:
+                db_dir = Path(tmp) / "db"
+                seed = seed_synth_db(db_dir)
+                port = _free_port()
+                proc = _spawn_local_flask(db_dir, port, seed["fixture"])
+                url = f"http://127.0.0.1:{port}"
+                _wait_http(f"{url}/login")
+                result = run_playwright(
+                    url,
+                    gene_user=seed["gene_user"],
+                    gene_pass=seed["gene_pass"],
+                    staff_user=seed["staff_user"],
+                    staff_pass=seed["staff_pass"],
+                    supplier_id=seed["supplier_id"],
+                    item_id=seed["item_id"],
+                    master=seed["master"],
+                    dc=seed["dc"],
+                )
+                result["server"] = "ephemeral_flask"
+        result["ok"] = True
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        print(f"ACCEPT_HEAD={head}", file=sys.stderr)
+        return 0
+    finally:
+        if proc is not None and proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
 
 
 if __name__ == "__main__":

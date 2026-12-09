@@ -8,7 +8,8 @@
 | 包 | 权限点 | Web 通用补货 (`stock.restock`) | MCP 采购到货 | MCP 调拨收货 |
 |---|---|---|---|---|
 | `order_ops`（仅订单） | create/approve/ship/transfer.create | **否** | **否** | **否** |
-| `gene_ops`（获准入库） | 上表四点 + `order.receive` + `stock.purchase_receive` + `procurement.po.manage` + `procurement.source.register` + `item.price.view` | **否**（刻意不含 `stock.restock`） | **是** | **是** |
+| `gene_ops`（获准入库） | 上表四点 + `order.receive` + `stock.purchase_receive` | **否**（刻意不含 `stock.restock`） | **是** | **是** |
+| `gene_po` / `gene_source` / `gene_procurement` | 见 `gene-procurement-inbound-web.md`（按动作启用采购单/来源/成本） | **否** | **是**（含基线收货） | **是** |
 | `staff`/`manager`/`admin` | 既有阶梯包 | 按原包 | 非本单目标 | Web 收货仍受 manager/admin 硬编码约束 |
 
 同仓只能绑一个 builtin 包：获准主体绑 `gene_ops`；既有仅订单主体保持 `order_ops`，**本单不得对其整包扩权**。部署后执行一次 `flask reseed-builtin-roles`。

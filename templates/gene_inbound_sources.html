@@ -2,7 +2,7 @@
 {% block title %}采购来源登记{% endblock %}
 {% block content %}
 <h2>采购来源登记</h2>
-<p class="muted">WMS 外部镜像与纸质内部凭证分型登记。更正 / 跳过核验仅管理员（/admin/inbound-sources）。</p>
+<p class="muted">WMS 外部镜像与纸质内部凭证分型登记。更正 / 跳过核验仅管理员（/admin/inbound-sources）。纸单须填可区分凭证号。</p>
 
 <form method="post" action="{{ url_for('gene_procurement.source_register') }}">
   <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
@@ -12,7 +12,7 @@
       <option value="paper_voucher">paper_voucher（纸单）</option>
     </select>
   </label>
-  <label>单号 doc_no <input name="doc_no" placeholder="WMS 或留空自动 PAPER-…"></label>
+  <label>单号 / 纸单凭证号 doc_no <input name="doc_no" required placeholder="WMS 单号或 PAPER-唯一凭证"></label>
   <label>行号 <input name="line_no" value="01"></label>
   <label>品项
     <select name="item_id" required>
@@ -21,10 +21,10 @@
       {% endfor %}
     </select>
   </label>
-  <label>可收上限 expected_qty <input name="expected_qty" type="number" step="any"></label>
-  <label>原单数量 <input name="source_qty" type="number" step="any"></label>
-  <label>原单单位 <input name="source_unit"></label>
-  <label>引用 source_ref <input name="source_ref"></label>
+  <label>可收上限 expected_qty <input name="expected_qty" type="number" step="any" placeholder="WMS 留空则用核实数量"></label>
+  <label>原单数量（WMS 冲突拒） <input name="source_qty" type="number" step="any"></label>
+  <label>原单单位（WMS 冲突拒） <input name="source_unit"></label>
+  <label>引用 source_ref（WMS 冲突拒） <input name="source_ref"></label>
   <label>备注 <input name="note"></label>
   <button type="submit">登记</button>
 </form>

@@ -88,14 +88,21 @@
   </section>
   {% endif %}
 
-  {% if is_admin or (g.role and g.role['role'] == 'gene_ops') %}
+  {% set show_gene_po = has_permission('procurement.po.manage') %}
+  {% set show_gene_source = has_permission('procurement.source.register') %}
+  {% set show_gene_inbound = has_permission('stock.purchase_receive') %}
+  {% if is_admin or show_gene_po or show_gene_source or show_gene_inbound %}
   <section class="land-card">
     <h3>采购</h3>
-    <p>{% if g.role and g.role['role'] == 'gene_ops' %}供应商采购单 / 来源登记 / 普通入库{% else %}采购建议 / 预测看板，缺什么补什么{% endif %}</p>
+    <p>{% if show_gene_po or show_gene_source or show_gene_inbound %}供应商采购单 / 来源登记 / 普通入库（按权限点启用）{% else %}采购建议 / 预测看板，缺什么补什么{% endif %}</p>
     <ul class="land-links">
-      {% if g.role and g.role['role'] == 'gene_ops' %}
+      {% if show_gene_po %}
       <li><a href="{{ url_for('gene_procurement.po_list') }}">供应商采购单</a></li>
+      {% endif %}
+      {% if show_gene_source %}
       <li><a href="{{ url_for('gene_procurement.source_list') }}">来源登记</a></li>
+      {% endif %}
+      {% if show_gene_inbound %}
       <li><a href="{{ url_for('gene_procurement.inbound_form') }}">普通入库</a></li>
       {% endif %}
       {% if is_admin %}

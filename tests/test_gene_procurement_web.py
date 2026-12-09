@@ -41,6 +41,10 @@ def gene_web_env(tmp_path, monkeypatch):
     )
     m.execute(
         "INSERT INTO users (username, password_hash, is_admin, is_active, tenant_id, created_at) "
+        "VALUES ('gene_base', 'x', 0, 1, 1, ?)", (ts,),
+    )
+    m.execute(
+        "INSERT INTO users (username, password_hash, is_admin, is_active, tenant_id, created_at) "
         "VALUES ('staffy', 'x', 0, 1, 1, ?)", (ts,),
     )
     m.execute(
@@ -49,16 +53,28 @@ def gene_web_env(tmp_path, monkeypatch):
         (str(dc), ts),
     )
     gene_id = m.execute("SELECT id FROM users WHERE username='gene'").fetchone()[0]
+    gene_base_id = m.execute("SELECT id FROM users WHERE username='gene_base'").fetchone()[0]
     staff_id = m.execute("SELECT id FROM users WHERE username='staffy'").fetchone()[0]
     dc_id = m.execute("SELECT id FROM warehouses WHERE code='dc_synth'").fetchone()[0]
+    # 全流程经办：gene_procurement；既有 gene_ops 不自动获新动作
+    m.execute(
+        "INSERT INTO warehouse_users (user_id, warehouse_id, role) VALUES (?, ?, 'gene_procurement')",
+        (gene_id, dc_id),
+    )
     m.execute(
         "INSERT INTO warehouse_users (user_id, warehouse_id, role) VALUES (?, ?, 'gene_ops')",
-        (gene_id, dc_id),
+        (gene_base_id, dc_id),
     )
     m.execute(
         "INSERT INTO warehouse_users (user_id, warehouse_id, role) VALUES (?, ?, 'staff')",
         (staff_id, dc_id),
     )
+    m.execute(
+        "INSERT INTO suppliers (tenant_id, code, name, is_active, created_at) "
+        "VALUES (1, 'SUP-A', '核准供应商A', 1, ?)",
+        (ts,),
+    )
+    supplier_id = m.execute("SELECT id FROM suppliers WHERE code='SUP-A'").fetchone()[0]
     m.commit()
     m.close()
 
@@ -101,31 +117,70 @@ def gene_web_env(tmp_path, monkeypatch):
         "client": client,
         "login": login,
         "gene_id": gene_id,
+        "gene_base_id": gene_base_id,
         "staff_id": staff_id,
         "item_id": item_id,
+        "supplier_id": supplier_id,
         "master": master,
         "dc": dc,
         "dc_id": dc_id,
     }
 
 
-def test_gene_ops_package_includes_procurement_points():
-    assert ROLE_PACKAGES["gene_ops"] >= frozenset({
-        "procurement.po.manage",
-        "procurement.source.register",
-        "stock.purchase_receive",
-        "item.price.view",
+def test_gene_ops_stays_without_new_procurement_actions():
+    assert ROLE_PACKAGES["gene_ops"] == frozenset({
+        "order.create", "order.approve", "order.ship", "transfer.create",
+        "order.receive", "stock.purchase_receive",
     })
-    assert BUILTIN_PACKAGE_SIZES["gene_ops"] == 9
+    assert BUILTIN_PACKAGE_SIZES["gene_ops"] == 6
+    assert "procurement.po.manage" not in ROLE_PACKAGES["gene_ops"]
+    assert "procurement.source.register" not in ROLE_PACKAGES["gene_ops"]
+    assert "procurement.cost.view" not in ROLE_PACKAGES["gene_ops"]
+    assert "item.price.view" not in ROLE_PACKAGES["gene_ops"]
     assert "stock.restock" not in ROLE_PACKAGES["gene_ops"]
+
+
+def test_gene_procurement_packages_enable_by_action():
+    assert ROLE_PACKAGES["gene_po"] >= frozenset({
+        "procurement.po.manage", "procurement.cost.view", "stock.purchase_receive",
+    })
+    assert "procurement.source.register" not in ROLE_PACKAGES["gene_po"]
+    assert ROLE_PACKAGES["gene_source"] >= frozenset({
+        "procurement.source.register", "stock.purchase_receive",
+    })
+    assert "procurement.po.manage" not in ROLE_PACKAGES["gene_source"]
+    assert ROLE_PACKAGES["gene_procurement"] >= frozenset({
+        "procurement.po.manage", "procurement.source.register", "procurement.cost.view",
+    })
+    assert "item.price.view" not in ROLE_PACKAGES["gene_procurement"]
+    assert BUILTIN_PACKAGE_SIZES["gene_po"] == 8
+    assert BUILTIN_PACKAGE_SIZES["gene_source"] == 7
+    assert BUILTIN_PACKAGE_SIZES["gene_procurement"] == 9
+
+
+def test_existing_gene_ops_denied_po_and_source(gene_web_env):
+    env = gene_web_env
+    env["login"](env["gene_base_id"])
+    assert env["client"].get("/procurement/orders").status_code == 403
+    assert env["client"].get("/procurement/sources").status_code == 403
+    assert env["client"].get("/procurement/inbound").status_code == 200
 
 
 def test_gene_po_create_revise_submit(gene_web_env):
     env = gene_web_env
     env["login"](env["gene_id"])
+    # 缺供应商拒
+    denied = env["client"].post("/procurement/orders/new", data={
+        "item_id": str(env["item_id"]),
+        "quantity": "10",
+        "unit": "件",
+        "factor": "1",
+        "line_no": "01",
+    }, follow_redirects=True)
+    assert "supplier_required" in denied.data.decode("utf-8")
+
     r = env["client"].post("/procurement/orders/new", data={
-        "supplier_code": "SUP-A",
-        "supplier_name": "合成供应商A",
+        "supplier_id": str(env["supplier_id"]),
         "item_id": str(env["item_id"]),
         "quantity": "10",
         "unit": "件",
@@ -169,7 +224,7 @@ def test_staff_denied_po_and_source(gene_web_env):
 
 
 def test_gene_ops_denied_generic_restock_submit(gene_web_env):
-    """gene_ops 不含 stock.restock：Web 通用补货提交仍拒。"""
+    """gene_procurement / gene_ops 均不含 stock.restock：Web 通用补货提交仍拒。"""
     env = gene_web_env
     env["login"](env["gene_id"])
     assert env["client"].post("/restock/submit", data={
@@ -190,6 +245,28 @@ def test_gene_cannot_correct_source(gene_web_env):
         "correction_reason": "should-fail",
     }, follow_redirects=True)
     assert "未授权" in r.data.decode("utf-8")
+
+
+def test_paper_requires_voucher_and_wms_rejects_conflict(gene_web_env):
+    env = gene_web_env
+    env["login"](env["gene_id"])
+    missing = env["client"].post("/procurement/sources/register", data={
+        "source_kind": "paper_voucher",
+        "doc_no": "",
+        "line_no": "01",
+        "item_id": str(env["item_id"]),
+        "expected_qty": "2",
+    }, follow_redirects=True)
+    assert "paper_voucher_id_required" in missing.data.decode("utf-8")
+
+    conflict = env["client"].post("/procurement/sources/register", data={
+        "source_kind": "external_mirror",
+        "doc_no": "WMS-IN-G1",
+        "line_no": "01",
+        "item_id": str(env["item_id"]),
+        "source_qty": "99",
+    }, follow_redirects=True)
+    assert "source_qty_conflict" in conflict.data.decode("utf-8")
 
 
 def test_paper_and_wms_source_then_inbound_idempotent(gene_web_env):
