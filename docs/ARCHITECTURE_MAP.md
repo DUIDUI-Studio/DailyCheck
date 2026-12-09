@@ -12,9 +12,9 @@
 
 ## 0. 一览
 
-- 蓝图 27 个（已装配 26 / 未装配 1）
-- 路由 **225** 条（按鉴权强度：平台超管 62 · 登录 58 · 权限点 55 · 角色 29 · 配送中心 11 · 公开 6 · Agent 令牌 3 · 任一权限 1）
-- 数据表 **76** 张，`WAREHOUSE_SCHEMA_VERSION = 9`
+- 蓝图 28 个（已装配 27 / 未装配 1）
+- 路由 **228** 条（按鉴权强度：平台超管 65 · 登录 58 · 权限点 55 · 角色 29 · 配送中心 11 · 公开 6 · Agent 令牌 3 · 任一权限 1）
+- 数据表 **77** 张，`WAREHOUSE_SCHEMA_VERSION = 9`
 - MCP 工具域 12 个
 - ⚠️ 静态解析到但矩阵未登记的路由 5 条（见 §5）
 
@@ -42,6 +42,7 @@
 | `import_items` | `import_items.py` | 4 | 在役 |
 | `item_routing` | `item_routing.py` | 4 | 在役 |
 | `procurement` | `procurement.py` | 4 | 在役 |
+| `admin_suppliers` | `admin_suppliers.py` | 3 | 在役 |
 | `agent_tokens` | `agent_tokens.py` | 3 | 在役 |
 | `notifications` | `notifications.py` | 3 | 在役 |
 | `bot_admin` | `bot_admin.py` | 2 | 在役 |
@@ -51,6 +52,14 @@
 | `ops` | `ops.py` | 1 | 在役 |
 
 ## 2. 路由 × 鉴权（唯一事实来源：`permissions_manifest.ROUTE_MATRIX`）
+
+### `admin_suppliers`
+
+| endpoint | 方法 | 规则 | 鉴权 | 明细 |
+|---|---|---|---|---|
+| `admin_suppliers.index` | GET | `/admin/suppliers` | 平台超管 |  |
+| `admin_suppliers.register` | POST | `/admin/suppliers/register` | 平台超管 |  |
+| `admin_suppliers.set_active` | POST | `/admin/suppliers/<int:supplier_id>/set-active` | 平台超管 |  |
 
 ### `agent_tokens`
 
@@ -425,7 +434,7 @@
 ## 3. 数据层
 
 - `WAREHOUSE_SCHEMA_VERSION = 9`（改 ALTER 块须 bump，见 ARCHITECTURE.md §4）
-- 表 76 张：
+- 表 77 张：
 
 - `adjustment_requests` · `agent_tokens` · `approval_policies` · `audit_log`
 - `bot_agent_config` · `canonical_categories` · `canonical_claim_requests` · `canonical_conflicts`
@@ -445,7 +454,8 @@
 - `stocktakes` · `store_inspection_feedback` · `store_order_cart_items` · `store_order_carts`
 - `store_order_deliveries` · `store_order_items` · `store_order_payment_proofs` · `store_order_receipts`
 - `store_order_status_history` · `store_orders` · `store_recipe_adoptions` · `suppliers`
-- `tenants` · `users` · `warehouse_users` · `warehouses`
+- `suppliers__wh` · `tenants` · `users` · `warehouse_users`
+- `warehouses`
 
 ## 4. MCP 工具域
 

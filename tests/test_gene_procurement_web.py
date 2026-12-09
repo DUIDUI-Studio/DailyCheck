@@ -70,8 +70,9 @@ def gene_web_env(tmp_path, monkeypatch):
         (staff_id, dc_id),
     )
     m.execute(
-        "INSERT INTO suppliers (tenant_id, code, name, is_active, created_at) "
-        "VALUES (1, 'SUP-A', '核准供应商A', 1, ?)",
+        "INSERT INTO suppliers "
+        "(tenant_id, warehouse_code, code, name, is_active, created_by, created_at) "
+        "VALUES (1, 'dc_synth', 'SUP-A', '核准供应商A', 1, 1, ?)",
         (ts,),
     )
     supplier_id = m.execute("SELECT id FROM suppliers WHERE code='SUP-A'").fetchone()[0]

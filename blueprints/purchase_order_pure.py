@@ -1,7 +1,8 @@
 """供应商采购单纯函数：draft 修订 / submit / void；不含审批与支付。
 
 采购建议（/procurement/store）语义不变。unit_cost 写入须调用方已确认
-具备采购成本读权（item.price.view）；本模块只在 allow_unit_cost=False 时拒写成本。
+具备采购成本读权（procurement.cost.view）；本模块只在 allow_unit_cost=False 时拒写成本。
+供应商须按仓登记启用；禁止虚构默认供应商。
 """
 from __future__ import annotations
 
@@ -98,64 +99,49 @@ def ensure_supplier(
     master,
     *,
     tenant_id: int,
+    warehouse_code: object,
     code: object,
     name: object,
     now: str,
+    actor_id: int = 1,
 ) -> dict:
-    """Insert or return an active supplier by tenant+code."""
-    scode = _norm_text(code, "supplier_code", limit=64)
-    sname = _norm_text(name, "supplier_name", limit=200)
-    assert scode is not None and sname is not None
-    existing = master.execute(
-        "SELECT * FROM suppliers WHERE tenant_id=? AND code=?",
-        (tenant_id, scode),
-    ).fetchone()
-    if existing is not None:
-        if int(existing["is_active"]) != 1:
-            raise PurchaseOrderError("supplier_inactive", "supplier_inactive")
-        return {
-            "id": int(existing["id"]),
-            "code": existing["code"],
-            "name": existing["name"],
-            "tenant_id": int(existing["tenant_id"]),
-        }
-    master.execute(
-        """INSERT INTO suppliers (tenant_id, code, name, is_active, created_at)
-           VALUES (?, ?, ?, 1, ?)""",
-        (tenant_id, scode, sname, now),
+    """Compat wrapper: register/replay an active per-warehouse supplier."""
+    from blueprints.supplier_pure import register_supplier
+
+    result = register_supplier(
+        master,
+        tenant_id=tenant_id,
+        warehouse_code=warehouse_code,
+        code=code,
+        name=name,
+        actor_id=actor_id,
+        now=now,
     )
-    row = master.execute(
-        "SELECT * FROM suppliers WHERE tenant_id=? AND code=?",
-        (tenant_id, scode),
-    ).fetchone()
+    row = result["row"]
     return {
-        "id": int(row["id"]),
+        "id": row["id"],
         "code": row["code"],
         "name": row["name"],
-        "tenant_id": int(row["tenant_id"]),
+        "tenant_id": row["tenant_id"],
+        "warehouse_code": row["warehouse_code"],
     }
 
 
-def list_suppliers(master, *, tenant_id: int, active_only: bool = True) -> list[dict]:
-    if active_only:
-        rows = master.execute(
-            "SELECT * FROM suppliers WHERE tenant_id=? AND is_active=1 ORDER BY code",
-            (tenant_id,),
-        ).fetchall()
-    else:
-        rows = master.execute(
-            "SELECT * FROM suppliers WHERE tenant_id=? ORDER BY code",
-            (tenant_id,),
-        ).fetchall()
-    return [
-        {
-            "id": int(r["id"]),
-            "code": r["code"],
-            "name": r["name"],
-            "is_active": int(r["is_active"]),
-        }
-        for r in rows
-    ]
+def list_suppliers(
+    master,
+    *,
+    tenant_id: int,
+    warehouse_code: object | None = None,
+    active_only: bool = True,
+) -> list[dict]:
+    from blueprints.supplier_pure import list_suppliers as _list
+
+    return _list(
+        master,
+        tenant_id=tenant_id,
+        warehouse_code=warehouse_code,
+        active_only=active_only,
+    )
 
 
 def _next_po_no(master, *, now_date: str) -> str:
@@ -199,8 +185,8 @@ def create_purchase_order(
     except (TypeError, ValueError) as exc:
         raise PurchaseOrderError("invalid_supplier", "invalid_supplier") from exc
     supplier = master.execute(
-        "SELECT * FROM suppliers WHERE id=? AND tenant_id=?",
-        (sid, tenant_id),
+        "SELECT * FROM suppliers WHERE id=? AND tenant_id=? AND warehouse_code=?",
+        (sid, tenant_id, wh),
     ).fetchone()
     if supplier is None or int(supplier["is_active"]) != 1:
         raise PurchaseOrderError("supplier_not_found", "supplier_not_found")

@@ -208,6 +208,9 @@ ROUTE_MATRIX: dict[str, str] = {
     "agent_tokens.revoke_token": PLATFORM,
     "inbound_sources.index": PLATFORM,
     "inbound_sources.register": PLATFORM,
+    "admin_suppliers.index": PLATFORM,
+    "admin_suppliers.register": PLATFORM,
+    "admin_suppliers.set_active": PLATFORM,
     # ---- gene procurement（供应商采购单 / 来源 / 普通入库）----
     "gene_procurement.po_list": perm("procurement.po.manage"),
     "gene_procurement.po_new": perm("procurement.po.manage"),

@@ -2,6 +2,7 @@
 
 原子单 W2-261209-28D297E5。在 Issue #71 MCP `purchase_receive` 之上，为非管理员提供日常 Web 入口。
 **不含**审批与支付；**不含** `stock.restock` 通用补货；管理员更正/跳过核验仍仅 `/admin/inbound-sources`。
+**禁止虚构默认供应商**：空目录须由平台管理员在 `/admin/suppliers` 按仓登记并启用后，Gene 才能建单。
 
 ## 角色与权限（按动作 / 仓启用）
 
@@ -14,7 +15,7 @@
 | `gene_source`（7） | 上表 + `procurement.source.register` | 仅来源登记 |
 | `gene_procurement`（9） | 上表 + 采购单 + 来源 + `procurement.cost.view` | 全流程经办 |
 | `order_ops` | 无上述采购点 | 不得采购单/来源/入库 |
-| 平台管理员 | `/admin/inbound-sources` 更正与 `skip_verify` | Gene 提交这两项被拒 |
+| 平台管理员 | `/admin/suppliers` 按仓登记/启停（审计）；`/admin/inbound-sources` 更正与 `skip_verify` | Gene 提交这两项被拒 |
 
 部署后：`flask reseed-builtin-roles`；按仓改绑目标旁支（不要整包扩写既有 `gene_ops`）。
 
@@ -24,7 +25,8 @@
 
 | 路径 | 权限点 | 动作 |
 |---|---|---|
-| `/procurement/orders` | `procurement.po.manage` | 须选已核准供应商；draft→submit/void |
+| `/admin/suppliers` | 平台超管 | 按仓登记/启停供应商；审计 `supplier.register` / `supplier.set_active` |
+| `/procurement/orders` | `procurement.po.manage` | 须选本仓已启用供应商；draft→submit/void |
 | `/procurement/sources` | `procurement.source.register` | WMS 绑定核实 qty/unit/ref；纸单须显式凭证号 |
 | `/procurement/inbound` | `stock.purchase_receive` | 按来源单/行入账；同键重提幂等 |
 
@@ -32,8 +34,11 @@
 
 ## 同版 Docker + 无头三步
 
+验收路径：**空供应商目录 → 管理员真实 UI 建档 → Gene 采购单/来源/入库**。合成库不预插供应商。
+
 ```bash
 # 1) 起同版隔离 Docker（合成库 + 等效非管理员；凭据仅 private）
+# 若曾用旧 seed（预插供应商），先删 BASE/docker-acceptance/db 再 up
 bash scripts/gene_procurement_docker_up.sh
 # 公开：~/.local/share/dailycheck-dev/W2-261209-28D297E5-gene-procurement/public-meta.json
 # 私密：.../private/secrets.json
@@ -46,11 +51,12 @@ p=Path.home()/".local/share/dailycheck-dev/W2-261209-28D297E5-gene-procurement/p
 m=Path.home()/".local/share/dailycheck-dev/W2-261209-28D297E5-gene-procurement/public-meta.json"
 s=json.loads(p.read_text()); meta=json.loads(m.read_text())
 print(f"ACCEPT_BASE_URL={meta['url']}")
+print(f"ACCEPT_ADMIN_USER={s['admin_user']}")
+print(f"ACCEPT_ADMIN_PASS={s['admin_pass']}")
 print(f"ACCEPT_GENE_USER={s['gene_user']}")
 print(f"ACCEPT_GENE_PASS={s['gene_pass']}")
 print(f"ACCEPT_STAFF_USER={s['staff_user']}")
 print(f"ACCEPT_STAFF_PASS={s['staff_pass']}")
-print(f"ACCEPT_SUPPLIER_ID={s['supplier_id']}")
 print(f"ACCEPT_ITEM_ID={s['item_id']}")
 print(f"ACCEPT_MASTER_DB={s['master']}")
 print(f"ACCEPT_DC_DB={s['dc']}")
@@ -65,5 +71,5 @@ python3 scripts/gene_procurement_accept_headless.py
 ACCEPT_MODE=flask_client pytest tests/test_gene_procurement_accept_headless.py -q
 ```
 
-核对：staff / 既有 `gene_ops` 对采购单 403；纸单与 WMS 分型；WMS 冲突拒；重复入库库存只加一次；观测 HTTP 与 Playwright 一致；候选 SHA = 工作树 HEAD。
+核对：staff / 既有 `gene_ops` 对采购单与 `/admin/suppliers` 403；空目录建单页提示；管理员登记后 Gene 可选本仓供应商；纸单与 WMS 分型；WMS 冲突拒；重复入库库存只加一次；观测 HTTP 与 Playwright 一致；候选 SHA = 工作树 HEAD。
 生产真实单另授权；本 runbook 仅工程与合成。

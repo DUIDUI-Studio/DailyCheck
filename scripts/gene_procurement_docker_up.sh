@@ -54,15 +54,17 @@ assert spec and spec.loader
 spec.loader.exec_module(mod)
 seed = mod.seed_synth_db(base / "docker-acceptance" / "db")
 priv = {
+    "admin_user": seed["admin_user"],
+    "admin_pass": seed["admin_pass"],
     "gene_user": seed["gene_user"],
     "gene_pass": seed["gene_pass"],
     "staff_user": seed["staff_user"],
     "staff_pass": seed["staff_pass"],
-    "supplier_id": seed["supplier_id"],
     "item_id": seed["item_id"],
     "master": str(seed["master"]),
     "dc": str(seed["dc"]),
     "fixture": seed["fixture"],
+    "note": "empty_suppliers_register_via_admin_ui",
 }
 path = base / "private" / "secrets.json"
 path.write_text(json.dumps(priv, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")

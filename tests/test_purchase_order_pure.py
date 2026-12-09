@@ -25,8 +25,11 @@ def _master(tmp_path):
           id INTEGER PRIMARY KEY, code TEXT, name TEXT, tenant_id INTEGER, db_path TEXT
         );
         CREATE TABLE suppliers (
-          id INTEGER PRIMARY KEY AUTOINCREMENT, tenant_id INTEGER, code TEXT, name TEXT,
-          is_active INTEGER, created_at TEXT, UNIQUE(tenant_id, code)
+          id INTEGER PRIMARY KEY AUTOINCREMENT, tenant_id INTEGER,
+          warehouse_code TEXT NOT NULL, code TEXT, name TEXT,
+          is_active INTEGER, created_by INTEGER, created_at TEXT,
+          updated_by INTEGER, updated_at TEXT,
+          UNIQUE(tenant_id, warehouse_code, code)
         );
         CREATE TABLE purchase_orders (
           id INTEGER PRIMARY KEY AUTOINCREMENT, po_no TEXT UNIQUE, supplier_id INTEGER,
@@ -47,7 +50,8 @@ def _master(tmp_path):
 def test_po_create_revise_submit_void(tmp_path):
     m = _master(tmp_path)
     supplier = ensure_supplier(
-        m, tenant_id=1, code="S1", name="供应商甲", now="2026-12-09 10:00:00",
+        m, tenant_id=1, warehouse_code="dc_synth", code="S1",
+        name="供应商甲", now="2026-12-09 10:00:00",
     )
     order = create_purchase_order(
         m,
@@ -93,7 +97,8 @@ def test_po_create_revise_submit_void(tmp_path):
 def test_unit_cost_rejected_without_permission(tmp_path):
     m = _master(tmp_path)
     supplier = ensure_supplier(
-        m, tenant_id=1, code="S1", name="甲", now="2026-12-09 10:00:00",
+        m, tenant_id=1, warehouse_code="dc_synth", code="S1",
+        name="甲", now="2026-12-09 10:00:00",
     )
     with pytest.raises(PurchaseOrderError) as exc:
         create_purchase_order(

@@ -119,7 +119,12 @@ def po_new():
     master = get_master_db()
     return render_template(
         "gene_purchase_order_form.html",
-        suppliers=list_suppliers(master, tenant_id=_tenant_id()),
+        suppliers=list_suppliers(
+            master,
+            tenant_id=_tenant_id(),
+            warehouse_code=_warehouse_code(),
+            active_only=True,
+        ),
         items=_warehouse_items(),
         order=None,
         can_cost=_allow_unit_cost(),

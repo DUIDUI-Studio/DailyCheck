@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""同版合成验收：Gene 三步（采购单 → 来源 → 入库）+ 越权/防重。
+"""同版合成验收：空供应商目录 → 管理员 UI 建档 → Gene 三步 + 越权/防重。
 
 默认：真实无头 Playwright 对 live Web（本机 ephemeral Flask 或 ACCEPT_BASE_URL）。
 ACCEPT_MODE=flask_client 仅供 CI stem 冒烟，不算正式无头回执。
-不写生产、不碰真实订单。公开输出不含凭据。
+不写生产、不碰真实订单。公开输出不含凭据。禁止虚构默认供应商。
 """
 from __future__ import annotations
 
@@ -51,7 +51,7 @@ def _wait_http(url: str, timeout: float = 20.0) -> None:
 
 
 def seed_synth_db(db_dir: Path) -> dict:
-    """Seed isolated DB: gene_procurement + gene_ops + staff + approved supplier."""
+    """Seed isolated DB: empty suppliers + admin + gene_procurement + gene_ops + staff."""
     sys.path.insert(0, str(ROOT))
     os.environ["DAILYCHECK_DB_DIR"] = str(db_dir)
     os.environ.setdefault("DAILYCHECK_SECRET_KEY", "accept-synth")
@@ -78,7 +78,13 @@ def seed_synth_db(db_dir: Path) -> dict:
     ts = "2026-12-09 12:00:00"
     gene_pass = os.environ.get("ACCEPT_GENE_PASS", "gene-accept-x")
     staff_pass = os.environ.get("ACCEPT_STAFF_PASS", "staff-accept-x")
+    admin_pass = os.environ.get("ACCEPT_ADMIN_PASS", "admin-accept-x")
     m = sqlite3.connect(str(master))
+    m.execute(
+        "INSERT INTO users (username, password_hash, is_admin, is_active, tenant_id, created_at) "
+        "VALUES ('admin_accept', ?, 1, 1, 1, ?)",
+        (generate_password_hash(admin_pass), ts),
+    )
     m.execute(
         "INSERT INTO users (username, password_hash, is_admin, is_active, tenant_id, created_at) "
         "VALUES ('gene_accept', ?, 0, 1, 1, ?)",
@@ -94,7 +100,6 @@ def seed_synth_db(db_dir: Path) -> dict:
         "VALUES ('staff_accept', ?, 0, 1, 1, ?)",
         (generate_password_hash(staff_pass), ts),
     )
-    # Portable registration so Docker mount (/acceptance/db) and host share the same row.
     from warehouse_paths import warehouse_registration_path
 
     reg_path = warehouse_registration_path(
@@ -105,10 +110,15 @@ def seed_synth_db(db_dir: Path) -> dict:
         "VALUES ('dc_synth', '合成仓', ?, 'distribution_center', 1, ?)",
         (reg_path, ts),
     )
+    admin_id = m.execute("SELECT id FROM users WHERE username='admin_accept'").fetchone()[0]
     gene_id = m.execute("SELECT id FROM users WHERE username='gene_accept'").fetchone()[0]
     gene_ops_id = m.execute("SELECT id FROM users WHERE username='gene_ops_only'").fetchone()[0]
     staff_id = m.execute("SELECT id FROM users WHERE username='staff_accept'").fetchone()[0]
     dc_id = m.execute("SELECT id FROM warehouses WHERE code='dc_synth'").fetchone()[0]
+    m.execute(
+        "INSERT INTO warehouse_users (user_id, warehouse_id, role) VALUES (?, ?, 'admin')",
+        (admin_id, dc_id),
+    )
     m.execute(
         "INSERT INTO warehouse_users (user_id, warehouse_id, role) VALUES (?, ?, 'gene_procurement')",
         (gene_id, dc_id),
@@ -121,12 +131,9 @@ def seed_synth_db(db_dir: Path) -> dict:
         "INSERT INTO warehouse_users (user_id, warehouse_id, role) VALUES (?, ?, 'staff')",
         (staff_id, dc_id),
     )
-    m.execute(
-        "INSERT INTO suppliers (tenant_id, code, name, is_active, created_at) "
-        "VALUES (1, 'SUP-ACC', '验收核准供应商', 1, ?)",
-        (ts,),
-    )
-    supplier_id = m.execute("SELECT id FROM suppliers WHERE code='SUP-ACC'").fetchone()[0]
+    # 空目录：不预插供应商；验收必须经 /admin/suppliers 真实建档。
+    empty = m.execute("SELECT COUNT(*) FROM suppliers").fetchone()[0]
+    assert empty == 0
     m.commit()
     m.close()
 
@@ -153,17 +160,30 @@ def seed_synth_db(db_dir: Path) -> dict:
         "master": master,
         "dc": dc,
         "dc_id": dc_id,
+        "admin_id": admin_id,
         "gene_id": gene_id,
         "gene_ops_id": gene_ops_id,
         "staff_id": staff_id,
         "item_id": item_id,
-        "supplier_id": supplier_id,
+        "supplier_id": None,
+        "admin_user": "admin_accept",
+        "admin_pass": admin_pass,
         "gene_user": "gene_accept",
         "gene_pass": gene_pass,
         "staff_user": "staff_accept",
         "staff_pass": staff_pass,
         "fixture": str(fixture),
     }
+
+
+def _lookup_supplier(master: Path, code: str = "SUP-ACC") -> int:
+    row = sqlite3.connect(str(master)).execute(
+        "SELECT id FROM suppliers WHERE warehouse_code='dc_synth' AND code=?",
+        (code,),
+    ).fetchone()
+    if row is None:
+        raise RuntimeError("supplier_not_registered_via_admin_ui")
+    return int(row[0])
 
 
 def _run_flask_client(db_dir: Path) -> dict:
@@ -183,16 +203,36 @@ def _run_flask_client(db_dir: Path) -> dict:
 
     login(seed["staff_id"])
     assert client.get("/procurement/orders").status_code == 403
+    assert client.get("/admin/suppliers").status_code == 403
     login(seed["gene_ops_id"])
     assert client.get("/procurement/orders").status_code == 403
     assert client.get("/procurement/inbound").status_code == 200
+
+    # 空目录：Gene 建单页无可选供应商
+    login(seed["gene_id"])
+    empty_form = client.get("/procurement/orders/new")
+    assert empty_form.status_code == 200
+    assert "目录为空".encode("utf-8") in empty_form.data
+
+    # 管理员真实 UI 登记
+    login(seed["admin_id"])
+    admin_page = client.get("/admin/suppliers")
+    assert admin_page.status_code == 200
+    assert "暂无供应商".encode("utf-8") in admin_page.data
+    reg = client.post("/admin/suppliers/register", data={
+        "warehouse_code": "dc_synth",
+        "code": "SUP-ACC",
+        "name": "验收核准供应商",
+    }, follow_redirects=True)
+    assert reg.status_code == 200
+    supplier_id = _lookup_supplier(seed["master"])
 
     login(seed["gene_id"])
     land = client.get("/land")
     assert land.status_code == 200
     assert "/procurement/orders" in land.data.decode("utf-8")
     r = client.post("/procurement/orders/new", data={
-        "supplier_id": str(seed["supplier_id"]),
+        "supplier_id": str(supplier_id),
         "item_id": str(seed["item_id"]), "quantity": "4", "unit": "件",
         "factor": "1", "unit_cost": "1.2", "line_no": "01",
     }, follow_redirects=True)
@@ -249,6 +289,8 @@ def _run_flask_client(db_dir: Path) -> dict:
         "mode": "flask_test_client",
         "head": _git_head(),
         "po_id": po_id,
+        "supplier_id": supplier_id,
+        "empty_catalog_then_admin_ui": True,
         "item_qty": float(qty2),
         "movements": moves,
         "source_kinds": sorted(kinds),
@@ -271,13 +313,14 @@ def _login(page, base: str, username: str, password: str) -> None:
         page.wait_for_load_state("networkidle")
 
 
-def run_playwright(base_url: str, *, gene_user: str, gene_pass: str,
-                   staff_user: str, staff_pass: str, supplier_id: int,
+def run_playwright(base_url: str, *, admin_user: str, admin_pass: str,
+                   gene_user: str, gene_pass: str,
+                   staff_user: str, staff_pass: str,
                    item_id: int, master: Path, dc: Path) -> dict:
     from playwright.sync_api import sync_playwright
 
     base = base_url.rstrip("/")
-    observed: dict = {"http_status": {}}
+    observed: dict = {"http_status": {}, "empty_catalog_then_admin_ui": True}
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
         page = browser.new_page(viewport={"width": 1280, "height": 900})
@@ -288,6 +331,30 @@ def run_playwright(base_url: str, *, gene_user: str, gene_pass: str,
         status = resp.status if resp else page.evaluate("() => 0")
         observed["http_status"]["staff_po"] = status
         assert status == 403, f"staff_po_expected_403_got_{status}"
+        resp_admin = page.goto(f"{base}/admin/suppliers", wait_until="networkidle")
+        observed["http_status"]["staff_admin_suppliers"] = (
+            resp_admin.status if resp_admin else None
+        )
+        assert (resp_admin.status if resp_admin else 0) == 403
+
+        # 0) 空目录可见
+        _login(page, base, gene_user, gene_pass)
+        page.goto(f"{base}/procurement/orders/new", wait_until="networkidle")
+        assert "目录为空" in page.inner_text("body")
+
+        # 1) 管理员经真实 UI 建档
+        _login(page, base, admin_user, admin_pass)
+        page.goto(f"{base}/admin/suppliers", wait_until="networkidle")
+        assert "暂无供应商" in page.inner_text("body") or "供应商登记" in page.inner_text("body")
+        reg = page.locator('form[action*="/admin/suppliers/register"]')
+        reg.locator('select[name="warehouse_code"]').select_option("dc_synth")
+        reg.locator('input[name="code"]').fill("SUP-ACC")
+        reg.locator('input[name="name"]').fill("验收核准供应商")
+        reg.locator('button[type="submit"]').click()
+        page.wait_for_load_state("networkidle")
+        assert "SUP-ACC" in page.inner_text("body")
+        supplier_id = _lookup_supplier(master)
+        observed["supplier_id"] = supplier_id
 
         # Gene 全流程
         _login(page, base, gene_user, gene_pass)
@@ -296,7 +363,6 @@ def run_playwright(base_url: str, *, gene_user: str, gene_pass: str,
         body = page.inner_text("body")
         assert "供应商采购单" in body or "/procurement/orders" in page.content()
 
-        # 1) 采购单
         page.goto(f"{base}/procurement/orders/new", wait_until="networkidle")
         page.select_option('select[name="supplier_id"]', str(supplier_id))
         page.select_option('select[name="item_id"]', str(item_id))
@@ -321,7 +387,6 @@ def run_playwright(base_url: str, *, gene_user: str, gene_pass: str,
         assert status_po == "submitted", status_po
         observed["po_id"] = po_id
 
-        # 2) 来源 WMS + 纸单
         page.goto(f"{base}/procurement/sources", wait_until="networkidle")
         page.select_option('select[name="source_kind"]', "external_mirror")
         page.fill('input[name="doc_no"]', "WMS-ACC-1")
@@ -345,7 +410,6 @@ def run_playwright(base_url: str, *, gene_user: str, gene_pass: str,
         assert kinds == {"external_mirror", "paper_voucher"}, kinds
         observed["source_kinds"] = sorted(kinds)
 
-        # 3) 入库 + 防重
         page.goto(f"{base}/procurement/inbound", wait_until="networkidle")
         page.fill('input[name="doc_no"]', "WMS-ACC-1")
         page.fill('input[name="line_no"]', "01")
@@ -423,22 +487,23 @@ def main() -> int:
     proc = None
     try:
         if base_url:
-            # Docker / external same-SHA instance
+            admin_user = os.environ["ACCEPT_ADMIN_USER"]
+            admin_pass = os.environ["ACCEPT_ADMIN_PASS"]
             gene_user = os.environ["ACCEPT_GENE_USER"]
             gene_pass = os.environ["ACCEPT_GENE_PASS"]
             staff_user = os.environ["ACCEPT_STAFF_USER"]
             staff_pass = os.environ["ACCEPT_STAFF_PASS"]
-            supplier_id = int(os.environ["ACCEPT_SUPPLIER_ID"])
             item_id = int(os.environ["ACCEPT_ITEM_ID"])
             master = Path(os.environ["ACCEPT_MASTER_DB"])
             dc = Path(os.environ["ACCEPT_DC_DB"])
             result = run_playwright(
                 base_url,
+                admin_user=admin_user,
+                admin_pass=admin_pass,
                 gene_user=gene_user,
                 gene_pass=gene_pass,
                 staff_user=staff_user,
                 staff_pass=staff_pass,
-                supplier_id=supplier_id,
                 item_id=item_id,
                 master=master,
                 dc=dc,
@@ -453,11 +518,12 @@ def main() -> int:
                 _wait_http(f"{url}/login")
                 result = run_playwright(
                     url,
+                    admin_user=seed["admin_user"],
+                    admin_pass=seed["admin_pass"],
                     gene_user=seed["gene_user"],
                     gene_pass=seed["gene_pass"],
                     staff_user=seed["staff_user"],
                     staff_pass=seed["staff_pass"],
-                    supplier_id=seed["supplier_id"],
                     item_id=seed["item_id"],
                     master=seed["master"],
                     dc=seed["dc"],

@@ -103,6 +103,7 @@ def create_app() -> Flask:
     from blueprints.core import bp as core_bp
     from blueprints.dc_transfer import bp as dc_transfer_bp
     from blueprints.feedback import bp as feedback_bp
+    from blueprints.admin_suppliers import bp as admin_suppliers_bp
     from blueprints.forecast import _start_scheduler
     from blueprints.forecast import bp as forecast_bp
     from blueprints.gene_procurement import bp as gene_procurement_bp
@@ -142,6 +143,7 @@ def create_app() -> Flask:
     app.register_blueprint(notifications_bp)
     app.register_blueprint(agent_tokens_bp)
     app.register_blueprint(inbound_sources_bp)
+    app.register_blueprint(admin_suppliers_bp)
     app.register_blueprint(gene_procurement_bp)
     app.register_blueprint(bot_admin_bp)
     app.register_blueprint(canonical_bp)

@@ -735,15 +735,22 @@ CREATE INDEX IF NOT EXISTS idx_inbound_source_lines_wh
     ON inbound_source_lines(warehouse_code, doc_no);
 
 -- 供应商与采购单（Gene 日常商业单据；不含审批/支付授权）。
+-- 供应商按仓登记启用：UNIQUE(tenant_id, warehouse_code, code)；禁止虚构默认供应商。
 CREATE TABLE IF NOT EXISTS suppliers (
-    id          INTEGER PRIMARY KEY AUTOINCREMENT,
-    tenant_id   INTEGER NOT NULL DEFAULT 1,
-    code        TEXT NOT NULL,
-    name        TEXT NOT NULL,
-    is_active   INTEGER NOT NULL DEFAULT 1,
-    created_at  TEXT NOT NULL,
-    UNIQUE (tenant_id, code)
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    tenant_id       INTEGER NOT NULL DEFAULT 1,
+    warehouse_code  TEXT NOT NULL,
+    code            TEXT NOT NULL,
+    name            TEXT NOT NULL,
+    is_active       INTEGER NOT NULL DEFAULT 1,
+    created_by      INTEGER,
+    created_at      TEXT NOT NULL,
+    updated_by      INTEGER,
+    updated_at      TEXT,
+    UNIQUE (tenant_id, warehouse_code, code)
 );
+-- idx_suppliers_wh_active 在 init_master_db 迁移段创建：存量无 warehouse_code
+-- 的旧表上，MASTER_SCHEMA 里立刻建索引会在重建前炸（CREATE TABLE IF NOT EXISTS 是空操作）。
 CREATE TABLE IF NOT EXISTS purchase_orders (
     id              INTEGER PRIMARY KEY AUTOINCREMENT,
     po_no           TEXT NOT NULL UNIQUE,
@@ -1529,6 +1536,65 @@ def init_master_db() -> None:
                             conn.execute(
                                 f"ALTER TABLE inbound_source_lines ADD COLUMN {col} {decl}"
                             )
+
+                # Gene 采购：suppliers 按仓登记（warehouse_code + 审计列）。
+                # 旧 UNIQUE(tenant_id, code) 无仓列时重建表；空表可直接迁。
+                # 索引不得放进 MASTER_SCHEMA 首段：旧表尚无列时 CREATE INDEX 会失败。
+                sup_cols = {
+                    r[1] for r in conn.execute("PRAGMA table_info(suppliers)").fetchall()
+                }
+                if "id" in sup_cols and "warehouse_code" not in sup_cols:
+                    conn.executescript(
+                        """
+                        CREATE TABLE suppliers__wh (
+                            id              INTEGER PRIMARY KEY AUTOINCREMENT,
+                            tenant_id       INTEGER NOT NULL DEFAULT 1,
+                            warehouse_code  TEXT NOT NULL,
+                            code            TEXT NOT NULL,
+                            name            TEXT NOT NULL,
+                            is_active       INTEGER NOT NULL DEFAULT 1,
+                            created_by      INTEGER,
+                            created_at      TEXT NOT NULL,
+                            updated_by      INTEGER,
+                            updated_at      TEXT,
+                            UNIQUE (tenant_id, warehouse_code, code)
+                        );
+                        INSERT INTO suppliers__wh
+                            (id, tenant_id, warehouse_code, code, name, is_active,
+                             created_by, created_at, updated_by, updated_at)
+                        SELECT id, tenant_id, '', code, name, is_active,
+                               NULL, created_at, NULL, NULL
+                          FROM suppliers;
+                        DROP TABLE suppliers;
+                        ALTER TABLE suppliers__wh RENAME TO suppliers;
+                        """
+                    )
+                    sup_cols = {
+                        r[1] for r in conn.execute(
+                            "PRAGMA table_info(suppliers)"
+                        ).fetchall()
+                    }
+                if "id" in sup_cols:
+                    for col, decl in (
+                        ("created_by", "INTEGER"),
+                        ("updated_by", "INTEGER"),
+                        ("updated_at", "TEXT"),
+                    ):
+                        if col not in {
+                            r[1] for r in conn.execute(
+                                "PRAGMA table_info(suppliers)"
+                            ).fetchall()
+                        }:
+                            conn.execute(
+                                f"ALTER TABLE suppliers ADD COLUMN {col} {decl}"
+                            )
+                if "warehouse_code" in {
+                    r[1] for r in conn.execute("PRAGMA table_info(suppliers)").fetchall()
+                }:
+                    conn.execute(
+                        "CREATE INDEX IF NOT EXISTS idx_suppliers_wh_active "
+                        "ON suppliers(warehouse_code, is_active, code)"
+                    )
 
                 # 2026-10-25 反馈二审制：feedback_tickets 补分析 / 草稿列。
                 # 全部可空且无默认值 —— 存量单子自然处于「没分析过」，
