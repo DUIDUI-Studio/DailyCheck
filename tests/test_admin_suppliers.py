@@ -7,7 +7,6 @@ import pytest
 
 from db import init_master_db, init_warehouse_db
 
-
 TS = "2026-12-09 13:00:00"
 DC = "dc_sup"
 
@@ -72,7 +71,7 @@ def test_admin_register_enable_and_audit(admin_sup_env):
         sess["warehouse_id"] = 1
     page = client.get("/admin/suppliers")
     assert page.status_code == 200
-    assert "暂无供应商".encode("utf-8") in page.data or b"supplier" in page.data.lower()
+    assert "暂无供应商".encode() in page.data or b"supplier" in page.data.lower()
 
     resp = client.post("/admin/suppliers/register", data={
         "warehouse_code": DC,

@@ -4,7 +4,7 @@
 <h2>新建供应商采购单</h2>
 <p class="muted">须选择本仓已启用供应商；禁止默认合成供应商。空目录时由平台管理员在「供应商登记」建档。</p>
 {% if not suppliers %}
-<p class="flash">本仓供应商目录为空，无法建单。请管理员先在 /admin/suppliers 按仓登记并启用。</p>
+<p class="muted"><strong>本仓供应商目录为空，无法建单。</strong>请管理员先在 /admin/suppliers 按仓登记并启用。</p>
 {% endif %}
 <form method="post" action="{{ url_for('gene_procurement.po_create') }}">
   <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">

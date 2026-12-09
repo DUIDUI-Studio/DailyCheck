@@ -212,13 +212,13 @@ def _run_flask_client(db_dir: Path) -> dict:
     login(seed["gene_id"])
     empty_form = client.get("/procurement/orders/new")
     assert empty_form.status_code == 200
-    assert "目录为空".encode("utf-8") in empty_form.data
+    assert "目录为空".encode() in empty_form.data
 
     # 管理员真实 UI 登记
     login(seed["admin_id"])
     admin_page = client.get("/admin/suppliers")
     assert admin_page.status_code == 200
-    assert "暂无供应商".encode("utf-8") in admin_page.data
+    assert "暂无供应商".encode() in admin_page.data
     reg = client.post("/admin/suppliers/register", data={
         "warehouse_code": "dc_synth",
         "code": "SUP-ACC",
