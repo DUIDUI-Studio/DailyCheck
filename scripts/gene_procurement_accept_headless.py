@@ -312,8 +312,8 @@ def run_playwright(base_url: str, *, gene_user: str, gene_pass: str,
             "SELECT id FROM purchase_orders ORDER BY id DESC LIMIT 1"
         ).fetchone()[0]
         page.goto(f"{base}/procurement/orders/{po_id}", wait_until="networkidle")
-        if page.locator(f'form[action*="/submit"]').count():
-            page.locator(f'form[action*="/submit"] button[type="submit"]').click()
+        if page.locator('form[action*="/submit"]').count():
+            page.locator('form[action*="/submit"] button[type="submit"]').click()
             page.wait_for_load_state("networkidle")
         status_po = sqlite3.connect(str(master)).execute(
             "SELECT status FROM purchase_orders WHERE id=?", (po_id,)
