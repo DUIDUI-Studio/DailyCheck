@@ -12,9 +12,9 @@
 
 ## 0. 一览
 
-- 蓝图 26 个（已装配 25 / 未装配 1）
-- 路由 **214** 条（按鉴权强度：平台超管 62 · 登录 58 · 权限点 44 · 角色 29 · 配送中心 11 · 公开 6 · Agent 令牌 3 · 任一权限 1）
-- 数据表 **73** 张，`WAREHOUSE_SCHEMA_VERSION = 9`
+- 蓝图 27 个（已装配 26 / 未装配 1）
+- 路由 **225** 条（按鉴权强度：平台超管 62 · 登录 58 · 权限点 55 · 角色 29 · 配送中心 11 · 公开 6 · Agent 令牌 3 · 任一权限 1）
+- 数据表 **76** 张，`WAREHOUSE_SCHEMA_VERSION = 9`
 - MCP 工具域 12 个
 - ⚠️ 静态解析到但矩阵未登记的路由 5 条（见 §5）
 
@@ -29,6 +29,7 @@
 | `stocktake` | `stocktake.py` | 12 | 在役 |
 | `users` | `users.py` | 12 | 在役 |
 | `feedback` | `feedback.py` | 11 | 在役 |
+| `gene_procurement` | `gene_procurement.py` | 11 | 在役 |
 | `items` | `items.py` | 11 | 在役 |
 | `forecast` | `forecast.py` | 7 | 在役 |
 | `reports` | `reports.py` | 7 | 在役 |
@@ -142,6 +143,22 @@
 | `forecast.forecast_item` | GET | `/forecast/item/<int:item_id>` | 角色 | manager |
 | `forecast.forecast_product` | GET | `/forecast/product/<int:product_id>` | 角色 | manager |
 | `forecast.forecast_recompute` | POST | `/forecast/recompute` | 角色 | manager |
+
+### `gene_procurement`
+
+| endpoint | 方法 | 规则 | 鉴权 | 明细 |
+|---|---|---|---|---|
+| `gene_procurement.inbound_form` | GET | `/procurement/inbound` | 权限点 | stock.purchase_receive |
+| `gene_procurement.inbound_submit` | POST | `/procurement/inbound` | 权限点 | stock.purchase_receive |
+| `gene_procurement.po_create` | POST | `/procurement/orders/new` | 权限点 | procurement.po.manage |
+| `gene_procurement.po_detail` | GET | `/procurement/orders/<int:po_id>` | 权限点 | procurement.po.manage |
+| `gene_procurement.po_list` | GET | `/procurement/orders` | 权限点 | procurement.po.manage |
+| `gene_procurement.po_new` | GET | `/procurement/orders/new` | 权限点 | procurement.po.manage |
+| `gene_procurement.po_revise` | POST | `/procurement/orders/<int:po_id>/revise` | 权限点 | procurement.po.manage |
+| `gene_procurement.po_submit` | POST | `/procurement/orders/<int:po_id>/submit` | 权限点 | procurement.po.manage |
+| `gene_procurement.po_void` | POST | `/procurement/orders/<int:po_id>/void` | 权限点 | procurement.po.manage |
+| `gene_procurement.source_list` | GET | `/procurement/sources` | 权限点 | procurement.source.register |
+| `gene_procurement.source_register` | POST | `/procurement/sources/register` | 权限点 | procurement.source.register |
 
 ### `health`
 
@@ -408,7 +425,7 @@
 ## 3. 数据层
 
 - `WAREHOUSE_SCHEMA_VERSION = 9`（改 ALTER 块须 bump，见 ARCHITECTURE.md §4）
-- 表 73 张：
+- 表 76 张：
 
 - `adjustment_requests` · `agent_tokens` · `approval_policies` · `audit_log`
 - `bot_agent_config` · `canonical_categories` · `canonical_claim_requests` · `canonical_conflicts`
@@ -420,15 +437,15 @@
 - `login_throttle` · `mcp_policy_bindings` · `mcp_policy_presets` · `notification_prefs`
 - `notifications` · `outbound_requests` · `owner_approvals` · `permission_routes`
 - `permissions` · `procurement_cache` · `procurement_config` · `product_bom`
-- `production_run_items` · `production_runs` · `products` · `recipe_items`
-- `recipe_publish_event_warehouses` · `recipe_publish_events` · `recipe_sop_bindings` · `recipe_trial_batches`
-- `recipe_versions` · `recipe_versions_new` · `recipes` · `replenishment_config`
-- `restock_requests` · `role_permissions` · `roles` · `shipping_rules`
-- `stock_movements` · `stocktake_batches` · `stocktakes` · `store_inspection_feedback`
-- `store_order_cart_items` · `store_order_carts` · `store_order_deliveries` · `store_order_items`
-- `store_order_payment_proofs` · `store_order_receipts` · `store_order_status_history` · `store_orders`
-- `store_recipe_adoptions` · `tenants` · `users` · `warehouse_users`
-- `warehouses`
+- `production_run_items` · `production_runs` · `products` · `purchase_order_lines`
+- `purchase_orders` · `recipe_items` · `recipe_publish_event_warehouses` · `recipe_publish_events`
+- `recipe_sop_bindings` · `recipe_trial_batches` · `recipe_versions` · `recipe_versions_new`
+- `recipes` · `replenishment_config` · `restock_requests` · `role_permissions`
+- `roles` · `shipping_rules` · `stock_movements` · `stocktake_batches`
+- `stocktakes` · `store_inspection_feedback` · `store_order_cart_items` · `store_order_carts`
+- `store_order_deliveries` · `store_order_items` · `store_order_payment_proofs` · `store_order_receipts`
+- `store_order_status_history` · `store_orders` · `store_recipe_adoptions` · `suppliers`
+- `tenants` · `users` · `warehouse_users` · `warehouses`
 
 ## 4. MCP 工具域
 

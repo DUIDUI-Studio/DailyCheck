@@ -1,0 +1,56 @@
+{% extends "base.html" %}
+{% block title %}采购来源登记{% endblock %}
+{% block content %}
+<h2>采购来源登记</h2>
+<p class="muted">WMS 外部镜像与纸质内部凭证分型登记。更正 / 跳过核验仅管理员（/admin/inbound-sources）。</p>
+
+<form method="post" action="{{ url_for('gene_procurement.source_register') }}">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <label>来源类型
+    <select name="source_kind">
+      <option value="external_mirror">external_mirror（WMS）</option>
+      <option value="paper_voucher">paper_voucher（纸单）</option>
+    </select>
+  </label>
+  <label>单号 doc_no <input name="doc_no" placeholder="WMS 或留空自动 PAPER-…"></label>
+  <label>行号 <input name="line_no" value="01"></label>
+  <label>品项
+    <select name="item_id" required>
+      {% for it in items %}
+      <option value="{{ it['id'] }}">{{ it['sku'] }} · {{ it['name'] }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <label>可收上限 expected_qty <input name="expected_qty" type="number" step="any"></label>
+  <label>原单数量 <input name="source_qty" type="number" step="any"></label>
+  <label>原单单位 <input name="source_unit"></label>
+  <label>引用 source_ref <input name="source_ref"></label>
+  <label>备注 <input name="note"></label>
+  <button type="submit">登记</button>
+</form>
+
+<h3>本仓已登记</h3>
+<table>
+  <thead>
+    <tr><th>类型</th><th>单/行</th><th>品项</th><th>上限</th><th>引用</th><th>登记人</th></tr>
+  </thead>
+  <tbody>
+  {% for r in rows %}
+    <tr>
+      <td>{{ r.source_kind }}</td>
+      <td>{{ r.doc_no }} / {{ r.line_no }}</td>
+      <td>{{ r.item_id }}</td>
+      <td>{{ r.expected_qty if r.expected_qty is not none else '—' }}</td>
+      <td>{{ r.source_ref or '' }}</td>
+      <td>{{ r.created_by }} @ {{ r.created_at }}</td>
+    </tr>
+  {% else %}
+    <tr><td colspan="6" class="muted">暂无</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+<p>
+  <a href="{{ url_for('gene_procurement.po_list') }}">采购单</a> ·
+  <a href="{{ url_for('gene_procurement.inbound_form') }}">普通入库</a>
+</p>
+{% endblock %}

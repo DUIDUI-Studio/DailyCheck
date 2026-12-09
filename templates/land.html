@@ -88,13 +88,20 @@
   </section>
   {% endif %}
 
-  {% if is_admin %}
+  {% if is_admin or (g.role and g.role['role'] == 'gene_ops') %}
   <section class="land-card">
     <h3>采购</h3>
-    <p>采购建议 / 预测看板，缺什么补什么</p>
+    <p>{% if g.role and g.role['role'] == 'gene_ops' %}供应商采购单 / 来源登记 / 普通入库{% else %}采购建议 / 预测看板，缺什么补什么{% endif %}</p>
     <ul class="land-links">
+      {% if g.role and g.role['role'] == 'gene_ops' %}
+      <li><a href="{{ url_for('gene_procurement.po_list') }}">供应商采购单</a></li>
+      <li><a href="{{ url_for('gene_procurement.source_list') }}">来源登记</a></li>
+      <li><a href="{{ url_for('gene_procurement.inbound_form') }}">普通入库</a></li>
+      {% endif %}
+      {% if is_admin %}
       <li><a href="{{ url_for('procurement.procurement_store') }}">采购建议</a></li>
       <li><a href="{{ url_for('forecast.forecast_index') }}">预测看板</a></li>
+      {% endif %}
     </ul>
   </section>
   {% endif %}

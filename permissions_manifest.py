@@ -14,7 +14,7 @@
 from __future__ import annotations
 
 # ---------------------------------------------------------------------------
-# 权限点目录（33 点：order 6 / stock 7 / item 10 / report 3 / recipe 2 / admin 5）
+# 权限点目录（35 点：order 6 / stock 7 / item 10 / report 3 / recipe 2 / procurement 2 / admin 5）
 #   category  : 分组（UI 矩阵分域）
 #   risk      : 'normal' | 'sensitive' | 'critical'（UI 高亮 + 测试断言）
 #   description: 中文可读
@@ -34,7 +34,10 @@ PERMISSION_CATALOG: dict[str, dict[str, str]] = {
     "stock.stocktake.approve": {"category": "stock",  "risk": "critical",  "description": "盘点审批（生成盘亏出库）"},
     "stock.adjust":            {"category": "stock",  "risk": "sensitive", "description": "库存调整单提交 / 回滚 / 删除"},
     "stock.restock":           {"category": "stock",  "risk": "sensitive", "description": "补货申请提交 / 状态跃迁 / 删除"},
-    "stock.purchase_receive":  {"category": "stock",  "risk": "sensitive", "description": "采购到货专属入账（MCP；不含 Web 通用补货）"},
+    "stock.purchase_receive":  {"category": "stock",  "risk": "sensitive", "description": "采购到货专属入账（MCP/Web 日常入库；不含通用补货）"},
+    # procurement.* —— Gene 供应商采购单与来源登记（不含审批/支付）
+    "procurement.po.manage":       {"category": "procurement", "risk": "sensitive", "description": "供应商采购单：创建/修订草稿/提交/作废"},
+    "procurement.source.register": {"category": "procurement", "risk": "sensitive", "description": "采购来源登记（WMS 镜像与纸质凭证；不含更正/跳过核验）"},
     # item.*
     "item.view":               {"category": "item",   "risk": "normal",    "description": "查看品项信息"},
     "item.edit":               {"category": "item",   "risk": "sensitive", "description": "编辑品项"},
@@ -101,12 +104,14 @@ ROLE_PACKAGES: dict[str, frozenset[str]] = {
     "order_ops": frozenset({
         "order.create", "order.approve", "order.ship", "transfer.create",
     }),
-    # Gene 等获准入库主体：在订单 4 点之上仅加两类专属收货。
-    # 含 order.receive + stock.purchase_receive；刻意不含 stock.restock，
-    # 避免 Web 通用补货创建/改状态/删除被连带放开。同仓只能绑一个 builtin 包。
+    # Gene 等获准入库主体：在订单 4 点之上加专属收货、采购单与来源登记。
+    # 含 order.receive + stock.purchase_receive + procurement.* + item.price.view
+    # （适用采购成本只读/填报）；刻意不含 stock.restock，避免 Web 通用补货
+    # 创建/改状态/删除被连带放开。不含审批支付专权。同仓只能绑一个 builtin 包。
     "gene_ops": frozenset({
         "order.create", "order.approve", "order.ship", "transfer.create",
         "order.receive", "stock.purchase_receive",
+        "procurement.po.manage", "procurement.source.register", "item.price.view",
     }),
     # 品项生命周期旁支：建档/更新白名单字段（含受限仓内分类同步与定价）/发布/可订下架。
     # 不含全局 item.price.edit、库存调整、全局 canonical 管理或平台权；缺货停订仍走 routing_*。
@@ -129,7 +134,7 @@ LADDER_ROLE_CODES: tuple[str, ...] = ("staff", "manager", "admin")
 # 权限数契约（播种断言 / 测试核对基准）
 BUILTIN_PACKAGE_SIZES: dict[str, int] = {
     "staff": 10, "manager": 18, "admin": 19, "viewer": 3, "finance": 4,
-    "order_ops": 4, "gene_ops": 6, "item_ops": 4, "rd_research": 1, "rd_approver": 1,
+    "order_ops": 4, "gene_ops": 9, "item_ops": 4, "rd_research": 1, "rd_approver": 1,
 }
 
 # 角色显示名 + rank（rank=None 表示旁支，不参与阶梯）
@@ -184,6 +189,18 @@ ROUTE_MATRIX: dict[str, str] = {
     "agent_tokens.revoke_token": PLATFORM,
     "inbound_sources.index": PLATFORM,
     "inbound_sources.register": PLATFORM,
+    # ---- gene procurement（供应商采购单 / 来源 / 普通入库）----
+    "gene_procurement.po_list": perm("procurement.po.manage"),
+    "gene_procurement.po_new": perm("procurement.po.manage"),
+    "gene_procurement.po_create": perm("procurement.po.manage"),
+    "gene_procurement.po_detail": perm("procurement.po.manage"),
+    "gene_procurement.po_revise": perm("procurement.po.manage"),
+    "gene_procurement.po_submit": perm("procurement.po.manage"),
+    "gene_procurement.po_void": perm("procurement.po.manage"),
+    "gene_procurement.source_list": perm("procurement.source.register"),
+    "gene_procurement.source_register": perm("procurement.source.register"),
+    "gene_procurement.inbound_form": perm("stock.purchase_receive"),
+    "gene_procurement.inbound_submit": perm("stock.purchase_receive"),
     # ---- bot admin（企微 Bot 管理配置台；Issue #79 PR1）----
     "bot_admin.index": PLATFORM,
     "bot_admin.save_config": PLATFORM,

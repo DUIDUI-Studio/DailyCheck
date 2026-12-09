@@ -83,11 +83,18 @@
     </nav>
     {% endif %}
 
-    {% if is_admin %}
+    {% if is_admin or (g.role and g.role['role'] == 'gene_ops') %}
     <nav class="nav-group">
       <p class="nav-group-title">采购</p>
+      {% if g.role and g.role['role'] == 'gene_ops' %}
+      <a href="{{ url_for('gene_procurement.po_list') }}">供应商采购单</a>
+      <a href="{{ url_for('gene_procurement.source_list') }}">来源登记</a>
+      <a href="{{ url_for('gene_procurement.inbound_form') }}">普通入库</a>
+      {% endif %}
+      {% if is_admin %}
       <a href="{{ url_for('procurement.procurement_store') }}">采购建议</a>
       <a href="{{ url_for('forecast.forecast_index') }}">预测看板</a>
+      {% endif %}
     </nav>
     {% endif %}
 

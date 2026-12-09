@@ -1,0 +1,28 @@
+{% extends "base.html" %}
+{% block title %}供应商采购单{% endblock %}
+{% block content %}
+<h2>供应商采购单</h2>
+<p class="muted">当前仓：{{ g.warehouse['name'] }}（{{ g.warehouse['code'] }}）。审批与支付仍独立，本页仅建单/提交/作废。</p>
+<p><a class="btn" href="{{ url_for('gene_procurement.po_new') }}">新建采购单</a>
+   <a href="{{ url_for('gene_procurement.source_list') }}">来源登记</a>
+   <a href="{{ url_for('gene_procurement.inbound_form') }}">普通入库</a></p>
+<table>
+  <thead>
+    <tr><th>单号</th><th>供应商</th><th>状态</th><th>行数</th><th>经办</th><th></th></tr>
+  </thead>
+  <tbody>
+  {% for o in orders %}
+    <tr>
+      <td>{{ o.po_no }}</td>
+      <td>{{ o.supplier_name }}（{{ o.supplier_code }}）</td>
+      <td>{{ o.status }}</td>
+      <td>{{ o.lines|length }}</td>
+      <td>{{ o.created_by }} @ {{ o.created_at }}</td>
+      <td><a href="{{ url_for('gene_procurement.po_detail', po_id=o.id) }}">打开</a></td>
+    </tr>
+  {% else %}
+    <tr><td colspan="6" class="muted">暂无采购单</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% endblock %}

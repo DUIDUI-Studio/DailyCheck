@@ -1,0 +1,45 @@
+{% extends "base.html" %}
+{% block title %}普通入库{% endblock %}
+{% block content %}
+<h2>普通入库（来源绑定）</h2>
+<p class="muted">按已登记来源行入账；同单同行重提幂等，库存只加一次。不含 Web 通用补货。</p>
+
+<form method="post" action="{{ url_for('gene_procurement.inbound_submit') }}">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <label>来源（可选快捷填入）
+    <select id="source_pick" onchange="
+      const v=this.value.split('|');
+      if(v.length>=3){document.getElementById('doc_no').value=v[0];
+      document.getElementById('line_no').value=v[1];
+      document.getElementById('item_id').value=v[2];}">
+      <option value="">— 手动填写 —</option>
+      {% for s in sources %}
+      <option value="{{ s.doc_no }}|{{ s.line_no }}|{{ s.item_id }}">
+        {{ s.source_kind }} · {{ s.doc_no }}/{{ s.line_no }} · item {{ s.item_id }}
+        {% if s.expected_qty is not none %}（上限 {{ s.expected_qty }}）{% endif %}
+      </option>
+      {% endfor %}
+    </select>
+  </label>
+  <label>doc_no <input id="doc_no" name="doc_no" required></label>
+  <label>line_no <input id="line_no" name="line_no" required></label>
+  <label>品项
+    <select id="item_id" name="item_id" required>
+      {% for it in items %}
+      <option value="{{ it['id'] }}">{{ it['sku'] }} · {{ it['name'] }} · 库存 {{ it['quantity'] }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <label>数量 <input name="quantity" type="number" step="any" required></label>
+  <label>factor <input name="factor" value="1"></label>
+  <label>批次 batch_code <input name="batch_code" required></label>
+  <label>备注 <input name="reason" value="gene-web-inbound"></label>
+  <button type="submit">提交入库</button>
+</form>
+
+<p>
+  <a href="{{ url_for('gene_procurement.source_list') }}">来源登记</a> ·
+  <a href="{{ url_for('gene_procurement.po_list') }}">采购单</a> ·
+  <a href="{{ url_for('restock.restock_list') }}">入库记录</a>
+</p>
+{% endblock %}

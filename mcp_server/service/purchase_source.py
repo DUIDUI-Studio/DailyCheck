@@ -1,8 +1,9 @@
 """采购到货来源核对：只读登记表，不做采购审批或编造流程。
 
-本系统无自建采购单。可读取的外部入向单据是 WMS（朴宇）入库单行；
-运营可将已核对的外部行登记为 inbound_source_lines（external_mirror），
-隔离合成环境则登记 synthetic 行。purchase_receive 必须命中且仓/品项一致。
+可读取的外部入向单据是 WMS（朴宇）入库单行；运营/获准 Gene 可将已核对的
+外部行登记为 inbound_source_lines（external_mirror），纸质到货登记为
+paper_voucher；隔离合成环境则登记 synthetic 行。purchase_receive 必须命中
+且仓/品项一致。供应商采购单（purchase_orders）是独立商业单据，不替代本表。
 """
 from __future__ import annotations
 
@@ -45,7 +46,7 @@ def require_source_line(
         )
 
     kind = str(row["source_kind"] or "").strip()
-    if kind not in {"external_mirror", "synthetic"}:
+    if kind not in {"external_mirror", "paper_voucher", "synthetic"}:
         raise WriteError("source_kind_invalid", "inbound source_kind is not allowed")
 
     return {

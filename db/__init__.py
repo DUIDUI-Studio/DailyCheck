@@ -712,14 +712,14 @@ CREATE INDEX IF NOT EXISTS idx_approval_policies_lookup
     ON approval_policies(tenant_id, scope, warehouse_code);
 
 -- 采购到货来源核对登记（非采购审批流程）。
--- 行内容是外部可读源（如 WMS 入库单行）或隔离合成源的核对镜像；
+-- 行内容是外部可读源（如 WMS 入库单行）、纸质内部凭证或隔离合成源的核对镜像；
 -- purchase_receive 入账前必须命中且仓/品项一致，否则拒写。
 CREATE TABLE IF NOT EXISTS inbound_source_lines (
     doc_no          TEXT NOT NULL,
     line_no         TEXT NOT NULL,
     warehouse_code  TEXT NOT NULL,
     item_id         INTEGER NOT NULL,
-    source_kind     TEXT NOT NULL,           -- external_mirror | synthetic
+    source_kind     TEXT NOT NULL,           -- external_mirror | paper_voucher | synthetic
     expected_qty    REAL,                   -- 基位最大可收量；NULL = 不设上限
     source_qty      REAL,                   -- 外部原单数量（审计）
     source_unit     TEXT,                   -- 外部原单单位（审计）
@@ -733,6 +733,47 @@ CREATE TABLE IF NOT EXISTS inbound_source_lines (
 );
 CREATE INDEX IF NOT EXISTS idx_inbound_source_lines_wh
     ON inbound_source_lines(warehouse_code, doc_no);
+
+-- 供应商与采购单（Gene 日常商业单据；不含审批/支付授权）。
+CREATE TABLE IF NOT EXISTS suppliers (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    tenant_id   INTEGER NOT NULL DEFAULT 1,
+    code        TEXT NOT NULL,
+    name        TEXT NOT NULL,
+    is_active   INTEGER NOT NULL DEFAULT 1,
+    created_at  TEXT NOT NULL,
+    UNIQUE (tenant_id, code)
+);
+CREATE TABLE IF NOT EXISTS purchase_orders (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    po_no           TEXT NOT NULL UNIQUE,
+    supplier_id     INTEGER NOT NULL,
+    warehouse_code  TEXT NOT NULL,
+    status          TEXT NOT NULL,          -- draft | submitted | void
+    note            TEXT,
+    created_by      INTEGER NOT NULL,
+    created_at      TEXT NOT NULL,
+    updated_by      INTEGER,
+    updated_at      TEXT,
+    submitted_at    TEXT,
+    voided_at       TEXT,
+    FOREIGN KEY (supplier_id) REFERENCES suppliers(id)
+);
+CREATE INDEX IF NOT EXISTS idx_purchase_orders_wh_status
+    ON purchase_orders(warehouse_code, status, created_at);
+CREATE TABLE IF NOT EXISTS purchase_order_lines (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    po_id       INTEGER NOT NULL,
+    line_no     TEXT NOT NULL,
+    item_id     INTEGER NOT NULL,
+    quantity    REAL NOT NULL,
+    unit        TEXT NOT NULL,
+    factor      REAL NOT NULL DEFAULT 1,
+    unit_cost   REAL,
+    note        TEXT,
+    UNIQUE (po_id, line_no),
+    FOREIGN KEY (po_id) REFERENCES purchase_orders(id)
+);
 
 -- ---------------------------------------------------------------------------
 -- 用户反馈 / 问题提单（2026-10-17）

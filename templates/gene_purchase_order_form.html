@@ -1,0 +1,39 @@
+{% extends "base.html" %}
+{% block title %}新建采购单{% endblock %}
+{% block content %}
+<h2>新建供应商采购单</h2>
+<form method="post" action="{{ url_for('gene_procurement.po_create') }}">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <label>已有供应商
+    <select name="supplier_id">
+      <option value="">— 或下方新建 —</option>
+      {% for s in suppliers %}
+      <option value="{{ s.id }}">{{ s.code }} · {{ s.name }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <label>新供应商编码 <input name="supplier_code" placeholder="SYN-SUP"></label>
+  <label>新供应商名称 <input name="supplier_name" placeholder="合成供应商"></label>
+  <label>备注 <input name="note"></label>
+  <h3>明细行</h3>
+  <label>行号 <input name="line_no" value="01"></label>
+  <label>品项
+    <select name="item_id" required>
+      {% for it in items %}
+      <option value="{{ it['id'] }}">{{ it['sku'] }} · {{ it['name'] }}（{{ it['unit'] }}）</option>
+      {% endfor %}
+    </select>
+  </label>
+  <label>数量 <input name="quantity" type="number" step="any" required></label>
+  <label>单位 <input name="unit" value="件"></label>
+  <label>换算 factor <input name="factor" value="1"></label>
+  {% if can_cost %}
+  <label>采购成本 <input name="unit_cost" type="number" step="any"></label>
+  {% else %}
+  <p class="muted">无采购成本权限：不可填 unit_cost</p>
+  {% endif %}
+  <label>行备注 <input name="line_note"></label>
+  <button type="submit">创建草稿</button>
+</form>
+<p><a href="{{ url_for('gene_procurement.po_list') }}">返回列表</a></p>
+{% endblock %}

@@ -441,7 +441,7 @@ def test_builtin_package_sizes():
     assert actual == BUILTIN_PACKAGE_SIZES
     assert BUILTIN_PACKAGE_SIZES == {
         "staff": 10, "manager": 18, "admin": 19, "viewer": 3, "finance": 4,
-        "order_ops": 4, "gene_ops": 6, "item_ops": 4, "rd_research": 1, "rd_approver": 1,
+        "order_ops": 4, "gene_ops": 9, "item_ops": 4, "rd_research": 1, "rd_approver": 1,
     }
 
 
