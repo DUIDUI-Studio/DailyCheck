@@ -40,5 +40,7 @@
       "non-green keeps owner write gate"
     ]
   },
-  "recorded_at": "2026-12-10T07:57:47.478631+00:00"
+  "recorded_at": "2026-12-10T07:57:47.478631+00:00",
+  "maintenance_commit": "16d3ae8df835af7f2f08ef46e20a4ff64efb8f02",
+  "branch": "maintenance/pr88-observed-readback-76896203"
 }
