@@ -2860,7 +2860,7 @@ flowchart TB
 
 ### 8.7 权限点（RBAC）精细化管理（2026-10-13 起）
 
-**模型**：角色 = **权限点集合**。33 个权限点目录（order 6 / stock 7 / item 10 / report 3 / recipe 2 / admin 5）定义于 `permissions_manifest.py::PERMISSION_CATALOG`；10 个内置角色包（`ROLE_PACKAGES`）——阶梯包 `staff(10) ⊆ manager(18) ⊆ admin(19)`，旁支包 `viewer(3)` / `finance(4)` / `order_ops(4)` / `gene_ops(6)` / `item_ops(4)` / `rd_research(1)` / `rd_approver(1)`（`rank=NULL`，不参与阶梯）。`order_ops` 仅订单四点；`gene_ops` 在其上加 `order.receive` + `stock.purchase_receive`（不含 `stock.restock`，避免 Web 通用补货连带放开）；仍不附带库存调整、出库、主数据或平台管理写权。`item_ops` 仅含 `item.lifecycle.create|update|publish|orderable`，用于 Gene 品项上线/发布/可订/下架；`update` 可在显式授权仓同步已绑定分类与受限定价（Issue #75），但不授予全局 `item.price.edit`、库存调整或 `admin.canonical.manage`。缺货停订/恢复仍走既有 `routing_*`。`rd_research` / `rd_approver` 分别承载研发草稿编辑与独立批准冻结。发货纯函数 `assert_ship_permission` 在历史 staff/manager/admin 阶梯之外，也接受显式 `order.ship` 授权；MCP 收货只认显式 `order.receive`（不走 Web manager/admin 硬编码）。**单一事实来源** `permissions_manifest.py` 被守卫 / 管理 UI / 测试四方共用（守卫用 `@require_permission`，测试用 `tests/test_route_permission_matrix.py` 校验覆盖与不变式）。
+**模型**：角色 = **权限点集合**。55 个权限点目录（既有 Web 点 + MCP 扩点 22；角色包尺寸契约不变）定义于 `permissions_manifest.py::PERMISSION_CATALOG`；10 个内置角色包（`ROLE_PACKAGES`）——阶梯包 `staff(10) ⊆ manager(18) ⊆ admin(19)`，旁支包 `viewer(3)` / `finance(4)` / `order_ops(4)` / `gene_ops(6)` / `item_ops(4)` / `rd_research(1)` / `rd_approver(1)`（`rank=NULL`，不参与阶梯）。`order_ops` 仅订单四点；`gene_ops` 在其上加 `order.receive` + `stock.purchase_receive`（不含 `stock.restock`，避免 Web 通用补货连带放开）；仍不附带库存调整、出库、主数据或平台管理写权。`item_ops` 仅含 `item.lifecycle.create|update|publish|orderable`，用于 Gene 品项上线/发布/可订/下架；`update` 可在显式授权仓同步已绑定分类与受限定价（Issue #75），但不授予全局 `item.price.edit`、库存调整或 `admin.canonical.manage`。缺货停订/恢复仍走既有 `routing_*`。`rd_research` / `rd_approver` 分别承载研发草稿编辑与独立批准冻结。发货纯函数 `assert_ship_permission` 在历史 staff/manager/admin 阶梯之外，也接受显式 `order.ship` 授权；MCP 收货只认显式 `order.receive`（不走 Web manager/admin 硬编码）。**单一事实来源** `permissions_manifest.py` 被守卫 / 管理 UI / 测试四方共用（守卫用 `@require_permission`，测试用 `tests/test_route_permission_matrix.py` 校验覆盖与不变式）。
 
 **解析（`permissions.py::current_permissions()`）**：每请求一次 JOIN 查 master.db（`warehouse_users → roles → role_permissions`），结果缓存到 `g.perm_set`——**禁进程级缓存**（gunicorn 多 worker 会各自漂移）；**fail-closed**：任何异常 → 空集 → 403 + 日志；`is_admin=1` 返回全目录哨兵（超管直通）。未知角色 code（JOIN 空集）→ 403。
 
@@ -2878,7 +2878,9 @@ SQL 工具无 Flask 上下文依赖，供后续列表、报表与 MCP 统一复�
 回归：`tests/test_order_participation_pure.py`、`tests/test_permissions_target_warehouse.py`
 及既有 `tests/test_route_permission_matrix.py`（断言零修改）。
 
-**存储**（master.db，`init_master_db()` 幂等播种）：`permissions` / `roles` / `role_permissions` / `permission_routes`（Web 与 MCP 共用词汇表，Phase B 填充）/ `approval_policies`（Phase 3 扩展点，空表）。启动断言 `_verify_builtin_packages()`（空包 / 阶梯破坏 / 权限数契约 / 越界点 / 孤儿点）**告警不 raise**（防单点数据问题拒绝启动）。改包后须 `flask reseed-builtin-roles` 显式重播种（`INSERT OR IGNORE` 不更新已存在行）。
+**存储**（master.db，`init_master_db()` 幂等播种）：`permissions` / `roles` / `role_permissions` / `permission_routes`（Web 路由映射；Phase B 按需填充）/ `approval_policies`（Phase 3 扩展点，空表）。启动断言 `_verify_builtin_packages()`（空包 / 阶梯破坏 / 权限数契约 / 越界点 / 孤儿点）**告警不 raise**（防单点数据问题拒绝启动）。改包后须 `flask reseed-builtin-roles` 显式重播种（`INSERT OR IGNORE` 不更新已存在行）。
+
+**MCP 权限点（选项 A，2026-12-10）**：`mcp_server/protocol/tool_grants.py` 为 54 工具挂 `permission_codes`；`authenticate` 读 `agent_tokens.permission_codes_json`——非空则 `check_path` 按工具权限点执法，`NULL` 仍走 legacy path ACL。签发 CLI/UI 以 `--package` / 权限点为主并展开 path 作审计；新经典 token 默认禁止纯 path（`--allow-path-only` 逃生）。查表与签发包见 [`integrations/dailycheck-mcp/permission-design.md`](integrations/dailycheck-mcp/permission-design.md) / [`PERMISSION_MATRIX.md`](integrations/dailycheck-mcp/PERMISSION_MATRIX.md)。写工具的 `bound_actor` 人侧校验不变。
 
 **成本脱敏 / 成本读访问**（服务端，`blueprints/cost_redaction_pure.py`）：报表导出 `export_consumption` / `export_summary` 对无 `report.cost.view` 者把成本列留空（列结构不变）；**配方成本读接口**（`recipe_cost` 5 个 CSV 导出 + `api_cost` + `overview` 总览页）挂 `report.cost.view`（staff/viewer 403）；`/summary`、`/inventory` 页**不脱敏**（Eric 终裁④，口径例外）。另 `users.html` 页脚已注明「仓管理(该仓全权，品项删除除外)」（对齐终裁②：`item.delete` 为平台级）。
 
@@ -3217,6 +3219,8 @@ flowchart TB
     ACL -->|Yes| Exec[执行业务]
     ACL -->|No| Forbidden[403 ForbiddenError]
 ```
+
+**权限点双读（已落地）**：经典 token 若 `permission_codes_json` 非空，上图 `check_path` 改为「registry 工具所需权限点匹配 token 点集」（`all`/`any`）；为 `NULL` 时仍按 `allowed_*_paths_json`。策略令牌仍走 BoundPolicy。设计与矩阵见 [`integrations/dailycheck-mcp/permission-design.md`](integrations/dailycheck-mcp/permission-design.md)。
 
 ### 9.5 工具调用审计（access.log，Issue #85）
 
@@ -3943,6 +3947,11 @@ P1 脚本 stem 映射（W2-261202-8D9A769F，不改全局选测器）：
 `scripts/arch_touched_sections.py` 导入洁净（W2-261202-6E0285FA）：移除未使用
 `collections.defaultdict` 并收紧导入块后空行，消除正式 CI lint-gate 的 I001/F401；
 脚本行为不变。
+GitHub CI 选测与 pin 校验跑的是 **钉死的 approved producer** 闭包，不是候选树里的
+`scripts/ci/*`。在 producer 未按红线刷新前：不要改 `scripts/mcp_contracts.py`
+（旧 selector 对它 `unmapped` → `invalid_data`），也不要改 `scripts/ci/select_affected_tests.py`
+等闭包文件（会触发 `test_ci_hosted_runtime` / `test_trusted_ci_producer` 的 pin 失败）。
+权限点 grants/矩阵一致性由 `tests/test_mcp_permission_codes_auth.py` 覆盖。
 `tests/mcp_server/test_data/test_warehouse.py` 中
 `test_inventory_turnover_blank_unit_cost_yields_null_cogs` 与
 `test_list_and_get_item_preserve_blank_unit_cost` 覆盖待采购价空串 `unit_cost`：

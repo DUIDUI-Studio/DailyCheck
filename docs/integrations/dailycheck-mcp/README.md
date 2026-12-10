@@ -90,6 +90,8 @@ flask create-agent-token juleng-sync \
 
 **The token is a shared secret.** It must be passed via TLS in production and never logged. Rotate via [integration-checklist.md](./integration-checklist.md#rotating-the-token).
 
+**Permission codes (option A):** see [permission-design.md](./permission-design.md) and [PERMISSION_MATRIX.md](./PERMISSION_MATRIX.md). New classic tokens should use issuance packages / permission codes (`permission_codes_json`); `NULL` keeps legacy path ACL. Policy tools stay on BoundPolicy.
+
 ## 4. External integration subset (19 of 37 registrations)
 
 Ordinary `tools/list` returns **32 legacy tools**. Bound policy credentials expose

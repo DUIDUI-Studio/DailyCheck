@@ -1,0 +1,1379 @@
+{
+  "schema_version": 1,
+  "design": "docs/integrations/dailycheck-mcp/permission-design.md",
+  "enforcement_model": "tool_registration.permission_codes (option A); path retained for audit/legacy",
+  "generated_from": "docs/integrations/dailycheck-mcp/registry.json + permission design grants",
+  "counts": {
+    "tools": 54,
+    "classic": 49,
+    "policy": 5,
+    "read": 29,
+    "write": 25,
+    "needs_bound_actor": 14
+  },
+  "new_permission_codes": [
+    {
+      "code": "inventory.view",
+      "category": "inventory",
+      "risk": "normal",
+      "description": "MCP/库存只读：仓列表、品项、流水"
+    },
+    {
+      "code": "stock.restock.view",
+      "category": "stock",
+      "risk": "normal",
+      "description": "入库记录只读"
+    },
+    {
+      "code": "stock.outbound.view",
+      "category": "stock",
+      "risk": "normal",
+      "description": "出库记录只读"
+    },
+    {
+      "code": "consumption.view",
+      "category": "consumption",
+      "risk": "normal",
+      "description": "消耗统计只读"
+    },
+    {
+      "code": "forecast.view",
+      "category": "forecast",
+      "risk": "normal",
+      "description": "需求预测只读"
+    },
+    {
+      "code": "procurement.view",
+      "category": "procurement",
+      "risk": "normal",
+      "description": "采购建议只读"
+    },
+    {
+      "code": "order.view",
+      "category": "order",
+      "risk": "normal",
+      "description": "门店订单 list/detail/变更方案只读"
+    },
+    {
+      "code": "order.change",
+      "category": "order",
+      "risk": "sensitive",
+      "description": "订单变更预览/提交/撤回（token 层；操作者仍要 order.approve）"
+    },
+    {
+      "code": "canonical.view",
+      "category": "canonical",
+      "risk": "normal",
+      "description": "主数据只读"
+    },
+    {
+      "code": "canonical.create",
+      "category": "canonical",
+      "risk": "critical",
+      "description": "新建主数据"
+    },
+    {
+      "code": "canonical.update",
+      "category": "canonical",
+      "risk": "critical",
+      "description": "更新主数据字段"
+    },
+    {
+      "code": "canonical.claim",
+      "category": "canonical",
+      "risk": "sensitive",
+      "description": "仓内品项认领到主数据"
+    },
+    {
+      "code": "canonical.unclaim",
+      "category": "canonical",
+      "risk": "sensitive",
+      "description": "解绑仓内品项与主数据"
+    },
+    {
+      "code": "canonical.fanout",
+      "category": "canonical",
+      "risk": "critical",
+      "description": "主数据扇出到多仓"
+    },
+    {
+      "code": "canonical.resolve_conflict",
+      "category": "canonical",
+      "risk": "critical",
+      "description": "裁决主数据冲突"
+    },
+    {
+      "code": "canonical.set_binding_active",
+      "category": "canonical",
+      "risk": "sensitive",
+      "description": "启停仓内绑定"
+    },
+    {
+      "code": "item.lifecycle.view",
+      "category": "item",
+      "risk": "normal",
+      "description": "品项生命周期 list/detail"
+    },
+    {
+      "code": "wms.view",
+      "category": "wms",
+      "risk": "normal",
+      "description": "外仓库存/单据只读（不含 document_lines）"
+    },
+    {
+      "code": "routing.view",
+      "category": "routing",
+      "risk": "normal",
+      "description": "停订路由状态（策略通道对齐）"
+    },
+    {
+      "code": "routing.pause",
+      "category": "routing",
+      "risk": "critical",
+      "description": "暂停原仓新订货"
+    },
+    {
+      "code": "routing.restore",
+      "category": "routing",
+      "risk": "critical",
+      "description": "恢复原仓订货"
+    },
+    {
+      "code": "production.consumption.view",
+      "category": "production",
+      "risk": "sensitive",
+      "description": "生产耗料只读（策略通道对齐）"
+    }
+  ],
+  "reserved_web_codes": [
+    {
+      "code": "stock.stocktake",
+      "mcp_exposure": "none",
+      "note": "Web 盘点；无 MCP 工具"
+    },
+    {
+      "code": "stock.stocktake.approve",
+      "mcp_exposure": "none",
+      "note": "Web 盘点审批"
+    },
+    {
+      "code": "stock.adjust",
+      "mcp_exposure": "none",
+      "note": "Web 库存调整"
+    },
+    {
+      "code": "item.create",
+      "mcp_exposure": "none",
+      "note": "Web 品项新建（非 lifecycle）"
+    },
+    {
+      "code": "item.edit",
+      "mcp_exposure": "none",
+      "note": "Web 品项编辑"
+    },
+    {
+      "code": "item.delete",
+      "mcp_exposure": "none",
+      "note": "平台级删除"
+    },
+    {
+      "code": "item.price.view",
+      "mcp_exposure": "none",
+      "note": "Web 价格读；lifecycle 另有受限定价同步"
+    },
+    {
+      "code": "item.price.edit",
+      "mcp_exposure": "none",
+      "note": "全局改价；lifecycle 不授予"
+    },
+    {
+      "code": "item.view",
+      "mcp_exposure": "none",
+      "note": "Web 品项读；MCP 库存读用 inventory.view"
+    },
+    {
+      "code": "report.view",
+      "mcp_exposure": "none",
+      "note": "Web 报表"
+    },
+    {
+      "code": "report.export",
+      "mcp_exposure": "none",
+      "note": "Web 导出"
+    },
+    {
+      "code": "report.cost.view",
+      "mcp_exposure": "none",
+      "note": "Web 成本列"
+    },
+    {
+      "code": "recipe.rd.edit",
+      "mcp_exposure": "none",
+      "note": "研发配方"
+    },
+    {
+      "code": "recipe.rd.approve",
+      "mcp_exposure": "none",
+      "note": "研发批准"
+    },
+    {
+      "code": "admin.user.manage",
+      "mcp_exposure": "none",
+      "note": "用户管理"
+    },
+    {
+      "code": "admin.token.manage",
+      "mcp_exposure": "none",
+      "note": "Token 管理 UI"
+    },
+    {
+      "code": "admin.warehouse.manage",
+      "mcp_exposure": "none",
+      "note": "仓库管理"
+    },
+    {
+      "code": "admin.canonical.manage",
+      "mcp_exposure": "partial",
+      "note": "过渡超集；MCP 细粒度用 canonical.* 动作点，勿再作唯一写闸"
+    },
+    {
+      "code": "admin.role.manage",
+      "mcp_exposure": "none",
+      "note": "角色矩阵"
+    },
+    {
+      "code": "order.cancel.any",
+      "mcp_exposure": "none",
+      "note": "Web 越权撤单；MCP 无取消工具"
+    }
+  ],
+  "issuance_packages": [
+    {
+      "name": "mcp_ops_readonly",
+      "token_kind": "classic",
+      "typical_role": null,
+      "permission_codes": [
+        "inventory.view",
+        "stock.restock.view",
+        "stock.outbound.view",
+        "consumption.view",
+        "forecast.view",
+        "procurement.view",
+        "order.view",
+        "canonical.view",
+        "wms.view"
+      ],
+      "needs_bound_actor": false,
+      "notes": "只查询；禁止写 path / 写点"
+    },
+    {
+      "name": "mcp_order_ops",
+      "token_kind": "classic",
+      "typical_role": "order_ops",
+      "permission_codes": [
+        "order.view",
+        "order.create",
+        "order.approve",
+        "order.ship",
+        "order.change",
+        "transfer.create"
+      ],
+      "needs_bound_actor": true,
+      "notes": "不含 order.receive / purchase_receive；仓=四店+履约仓显式列表"
+    },
+    {
+      "name": "mcp_inbound",
+      "token_kind": "classic",
+      "typical_role": "gene_ops",
+      "permission_codes": [
+        "order.view",
+        "order.receive",
+        "stock.purchase_receive"
+      ],
+      "needs_bound_actor": true,
+      "notes": "可与 order_ops 分 token 或同 actor 扩 gene_ops"
+    },
+    {
+      "name": "mcp_item_lifecycle",
+      "token_kind": "classic",
+      "typical_role": "item_ops",
+      "permission_codes": [
+        "item.lifecycle.view",
+        "item.lifecycle.create",
+        "item.lifecycle.update",
+        "item.lifecycle.publish",
+        "item.lifecycle.orderable",
+        "canonical.view"
+      ],
+      "needs_bound_actor": true,
+      "notes": "不发 /api/v1/canonical* 写"
+    },
+    {
+      "name": "mcp_canonical_admin",
+      "token_kind": "classic",
+      "typical_role": null,
+      "permission_codes": [
+        "canonical.view",
+        "canonical.create",
+        "canonical.update",
+        "canonical.claim",
+        "canonical.unclaim",
+        "canonical.fanout",
+        "canonical.resolve_conflict",
+        "canonical.set_binding_active"
+      ],
+      "needs_bound_actor": false,
+      "notes": "现状不绑 actor；平台侧慎发；fanout 不受仓白名单约束"
+    },
+    {
+      "name": "mcp_stock_mutate",
+      "token_kind": "classic",
+      "typical_role": null,
+      "permission_codes": [
+        "inventory.view",
+        "stock.restock",
+        "stock.restock.view",
+        "stock.outbound",
+        "stock.outbound.view",
+        "stock.outbound.rollback"
+      ],
+      "needs_bound_actor": false,
+      "notes": "restock/outbound 现状 token 身份执行；高敏，默认不进业务签发包"
+    },
+    {
+      "name": "mcp_wms_readonly",
+      "token_kind": "classic",
+      "typical_role": null,
+      "permission_codes": [
+        "wms.view"
+      ],
+      "needs_bound_actor": false,
+      "notes": "不含 document_lines"
+    },
+    {
+      "name": "mcp_wms_lines",
+      "token_kind": "policy",
+      "typical_role": null,
+      "permission_codes": [],
+      "policy_action": "wms.document_lines.read",
+      "needs_bound_actor": false,
+      "notes": "字段掩码特供"
+    },
+    {
+      "name": "mcp_prod_consumption",
+      "token_kind": "policy",
+      "typical_role": null,
+      "permission_codes": [],
+      "policy_action": "production_consumption.read",
+      "needs_bound_actor": false,
+      "notes": "授权门店白名单"
+    },
+    {
+      "name": "mcp_routing_ops",
+      "token_kind": "policy",
+      "typical_role": null,
+      "permission_codes": [],
+      "policy_actions": [
+        "routing.view",
+        "routing.pause",
+        "routing.restore"
+      ],
+      "needs_bound_actor": false,
+      "notes": "Gene 停订策略令牌"
+    }
+  ],
+  "tools": [
+    {
+      "tool_name": "warehouse_list",
+      "domain": "inventory",
+      "intent": "read",
+      "token_kind": "classic",
+      "token_permission_codes": [
+        "inventory.view"
+      ],
+      "actor_permission_codes": [],
+      "needs_bound_actor": false,
+      "warehouse_scope": "token_filter",
+      "method": "GET",
+      "path": "/api/v1/warehouses",
+      "policy_action": null,
+      "bot_approved": true,
+      "risk": "normal",
+      "notes": "filter warehouses by token"
+    },
+    {
+      "tool_name": "items_list",
+      "domain": "inventory",
+      "intent": "read",
+      "token_kind": "classic",
+      "token_permission_codes": [
+        "inventory.view"
+      ],
+      "actor_permission_codes": [],
+      "needs_bound_actor": false,
+      "warehouse_scope": "token_filter",
+      "method": "GET",
+      "path": "/api/v1/items",
+      "policy_action": null,
+      "bot_approved": true,
+      "risk": "normal",
+      "notes": "warehouse_code checked in handler/service"
+    },
+    {
+      "tool_name": "items_detail",
+      "domain": "inventory",
+      "intent": "read",
+      "token_kind": "classic",
+      "token_permission_codes": [
+        "inventory.view"
+      ],
+      "actor_permission_codes": [],
+      "needs_bound_actor": false,
+      "warehouse_scope": "token_filter",
+      "method": "GET",
+      "path": "/api/v1/items/<id>",
+      "policy_action": null,
+      "bot_approved": true,
+      "risk": "normal",
+      "notes": "warehouse_code checked in handler/service"
+    },
+    {
+      "tool_name": "movements_list",
+      "domain": "inventory",
+      "intent": "read",
+      "token_kind": "classic",
+      "token_permission_codes": [
+        "inventory.view"
+      ],
+      "actor_permission_codes": [],
+      "needs_bound_actor": false,
+      "warehouse_scope": "token_filter",
+      "method": "GET",
+      "path": "/api/v1/movements",
+      "policy_action": null,
+      "bot_approved": true,
+      "risk": "normal",
+      "notes": "warehouse_code checked in handler/service"
+    },
+    {
+      "tool_name": "restock_create",
+      "domain": "inbound",
+      "intent": "write",
+      "token_kind": "classic",
+      "token_permission_codes": [
+        "stock.restock"
+      ],
+      "actor_permission_codes": [],
+      "needs_bound_actor": false,
+      "warehouse_scope": "required_explicit",
+      "method": "POST",
+      "path": "/api/v1/restock",
+      "policy_action": null,
+      "bot_approved": true,
+      "risk": "sensitive",
+      "notes": "现状以 token 身份执行，不要求 bound_actor；统一绑操作者另开运行时工单"
+    },
+    {
+      "tool_name": "restock_list",
+      "domain": "inbound",
+      "intent": "read",
+      "token_kind": "classic",
+      "token_permission_codes": [
+        "stock.restock.view"
+      ],
+      "actor_permission_codes": [],
+      "needs_bound_actor": false,
+      "warehouse_scope": "token_filter",
+      "method": "GET",
+      "path": "/api/v1/restock",
+      "policy_action": null,
+      "bot_approved": true,
+      "risk": "normal",
+      "notes": "warehouse_code checked in handler/service"
+    },
+    {
+      "tool_name": "purchase_receive",
+      "domain": "inbound",
+      "intent": "write",
+      "token_kind": "classic",
+      "token_permission_codes": [
+        "stock.purchase_receive"
+      ],
+      "actor_permission_codes": [
+        "stock.purchase_receive"
+      ],
+      "needs_bound_actor": true,
+      "warehouse_scope": "required_explicit",
+      "method": "POST",
+      "path": "/api/v1/restock/receive",
+      "policy_action": null,
+      "bot_approved": false,
+      "risk": "sensitive",
+      "notes": "warehouse must be in token scope; bound actor holds stock.purchase_receive; source line registered"
+    },
+    {
+      "tool_name": "item_forecast",
+      "domain": "forecast",
+      "intent": "read",
+      "token_kind": "classic",
+      "token_permission_codes": [
+        "forecast.view"
+      ],
+      "actor_permission_codes": [],
+      "needs_bound_actor": false,
+      "warehouse_scope": "token_filter",
+      "method": "GET",
+      "path": "/api/v1/forecast/item/<id>",
+      "policy_action": null,
+      "bot_approved": true,
+      "risk": "normal",
+      "notes": "warehouse_code checked in handler/service"
+    },
+    {
+      "tool_name": "procurement_store",
+      "domain": "procurement",
+      "intent": "read",
+      "token_kind": "classic",
+      "token_permission_codes": [
+        "procurement.view"
+      ],
+      "actor_permission_codes": [],
+      "needs_bound_actor": false,
+      "warehouse_scope": "token_filter",
+      "method": "GET",
+      "path": "/api/v1/procurement/store",
+      "policy_action": null,
+      "bot_approved": true,
+      "risk": "normal",
+      "notes": "warehouse_code checked in handler/service"
+    },
+    {
+      "tool_name": "procurement_hub",
+      "domain": "procurement",
+      "intent": "read",
+      "token_kind": "classic",
+      "token_permission_codes": [
+        "procurement.view"
+      ],
+      "actor_permission_codes": [],
+      "needs_bound_actor": false,
+      "warehouse_scope": "token_filter",
+      "method": "GET",
+      "path": "/api/v1/procurement/hub",
+      "policy_action": null,
+      "bot_approved": true,
+      "risk": "normal",
+      "notes": "filter authorized warehouses before aggregation"
+    },
+    {
+      "tool_name": "outbound_create",
+      "domain": "outbound",
+      "intent": "write",
+      "token_kind": "classic",
+      "token_permission_codes": [
+        "stock.outbound"
+      ],
+      "actor_permission_codes": [],
+      "needs_bound_actor": false,
+      "warehouse_scope": "required_explicit",
+      "method": "POST",
+      "path": "/api/v1/outbound",
+      "policy_action": null,
+      "bot_approved": true,
+      "risk": "sensitive",
+      "notes": "现状以 token 身份执行，不要求 bound_actor"
+    },
+    {
+      "tool_name": "outbound_list",
+      "domain": "outbound",
+      "intent": "read",
+      "token_kind": "classic",
+      "token_permission_codes": [
+        "stock.outbound.view"
+      ],
+      "actor_permission_codes": [],
+      "needs_bound_actor": false,
+      "warehouse_scope": "token_filter",
+      "method": "GET",
+      "path": "/api/v1/outbound",
+      "policy_action": null,
+      "bot_approved": true,
+      "risk": "normal",
+      "notes": "warehouse_code checked in service"
+    },
+    {
+      "tool_name": "outbound_rollback",
+      "domain": "outbound",
+      "intent": "write",
+      "token_kind": "classic",
+      "token_permission_codes": [
+        "stock.outbound.rollback"
+      ],
+      "actor_permission_codes": [],
+      "needs_bound_actor": false,
+      "warehouse_scope": "required_explicit",
+      "method": "POST",
+      "path": "/api/v1/outbound/rollback",
+      "policy_action": null,
+      "bot_approved": true,
+      "risk": "critical",
+      "notes": "现状以 token 身份执行，不要求 bound_actor"
+    },
+    {
+      "tool_name": "warehouse_consumption",
+      "domain": "consumption",
+      "intent": "read",
+      "token_kind": "classic",
+      "token_permission_codes": [
+        "consumption.view"
+      ],
+      "actor_permission_codes": [],
+      "needs_bound_actor": false,
+      "warehouse_scope": "token_filter",
+      "method": "GET",
+      "path": "/api/v1/consumption/warehouse",
+      "policy_action": null,
+      "bot_approved": true,
+      "risk": "normal",
+      "notes": "warehouse_code checked in service"
+    },
+    {
+      "tool_name": "item_consumption",
+      "domain": "consumption",
+      "intent": "read",
+      "token_kind": "classic",
+      "token_permission_codes": [
+        "consumption.view"
+      ],
+      "actor_permission_codes": [],
+      "needs_bound_actor": false,
+      "warehouse_scope": "token_filter",
+      "method": "GET",
+      "path": "/api/v1/consumption/item/<id>",
+      "policy_action": null,
+      "bot_approved": true,
+      "risk": "normal",
+      "notes": "warehouse_code checked in service"
+    },
+    {
+      "tool_name": "canonical_list",
+      "domain": "canonical",
+      "intent": "read",
+      "token_kind": "classic",
+      "token_permission_codes": [
+        "canonical.view"
+      ],
+      "actor_permission_codes": [],
+      "needs_bound_actor": false,
+      "warehouse_scope": "global",
+      "method": "GET",
+      "path": "/api/v1/canonical",
+      "policy_action": null,
+      "bot_approved": true,
+      "risk": "normal",
+      "notes": "global; no token warehouse filtering"
+    },
+    {
+      "tool_name": "canonical_detail",
+      "domain": "canonical",
+      "intent": "read",
+      "token_kind": "classic",
+      "token_permission_codes": [
+        "canonical.view"
+      ],
+      "actor_permission_codes": [],
+      "needs_bound_actor": false,
+      "warehouse_scope": "global",
+      "method": "GET",
+      "path": "/api/v1/canonical/<id>",
+      "policy_action": null,
+      "bot_approved": true,
+      "risk": "normal",
+      "notes": "global bindings; no token warehouse filtering"
+    },
+    {
+      "tool_name": "canonical_categories",
+      "domain": "canonical",
+      "intent": "read",
+      "token_kind": "classic",
+      "token_permission_codes": [
+        "canonical.view"
+      ],
+      "actor_permission_codes": [],
+      "needs_bound_actor": false,
+      "warehouse_scope": "global",
+      "method": "GET",
+      "path": "/api/v1/canonical/categories",
+      "policy_action": null,
+      "bot_approved": true,
+      "risk": "normal",
+      "notes": "global; no token warehouse filtering"
+    },
+    {
+      "tool_name": "canonical_fanout_targets",
+      "domain": "canonical",
+      "intent": "read",
+      "token_kind": "classic",
+      "token_permission_codes": [
+        "canonical.view"
+      ],
+      "actor_permission_codes": [],
+      "needs_bound_actor": false,
+      "warehouse_scope": "global",
+      "method": "GET",
+      "path": "/api/v1/canonical/fanout-targets",
+      "policy_action": null,
+      "bot_approved": true,
+      "risk": "normal",
+      "notes": "global; no token warehouse filtering"
+    },
+    {
+      "tool_name": "canonical_conflicts",
+      "domain": "canonical",
+      "intent": "read",
+      "token_kind": "classic",
+      "token_permission_codes": [
+        "canonical.view"
+      ],
+      "actor_permission_codes": [],
+      "needs_bound_actor": false,
+      "warehouse_scope": "global",
+      "method": "GET",
+      "path": "/api/v1/canonical/conflicts",
+      "policy_action": null,
+      "bot_approved": true,
+      "risk": "normal",
+      "notes": "global; no token warehouse filtering"
+    },
+    {
+      "tool_name": "canonical_fanout_event",
+      "domain": "canonical",
+      "intent": "read",
+      "token_kind": "classic",
+      "token_permission_codes": [
+        "canonical.view"
+      ],
+      "actor_permission_codes": [],
+      "needs_bound_actor": false,
+      "warehouse_scope": "global",
+      "method": "GET",
+      "path": "/api/v1/canonical/fanout/event/<id>",
+      "policy_action": null,
+      "bot_approved": true,
+      "risk": "normal",
+      "notes": "global; no token warehouse filtering"
+    },
+    {
+      "tool_name": "canonical_create",
+      "domain": "canonical",
+      "intent": "write",
+      "token_kind": "classic",
+      "token_permission_codes": [
+        "canonical.create"
+      ],
+      "actor_permission_codes": [],
+      "needs_bound_actor": false,
+      "warehouse_scope": "global",
+      "method": "POST",
+      "path": "/api/v1/canonical",
+      "policy_action": null,
+      "bot_approved": false,
+      "risk": "critical",
+      "notes": "全局写；不按 token 仓过滤；不绑 bound_actor（现状）"
+    },
+    {
+      "tool_name": "canonical_update",
+      "domain": "canonical",
+      "intent": "write",
+      "token_kind": "classic",
+      "token_permission_codes": [
+        "canonical.update"
+      ],
+      "actor_permission_codes": [],
+      "needs_bound_actor": false,
+      "warehouse_scope": "global",
+      "method": "POST",
+      "path": "/api/v1/canonical/<id>/update",
+      "policy_action": null,
+      "bot_approved": false,
+      "risk": "critical",
+      "notes": "全局写；不按 token 仓过滤；不绑 bound_actor（现状）"
+    },
+    {
+      "tool_name": "canonical_claim",
+      "domain": "canonical",
+      "intent": "write",
+      "token_kind": "classic",
+      "token_permission_codes": [
+        "canonical.claim"
+      ],
+      "actor_permission_codes": [],
+      "needs_bound_actor": false,
+      "warehouse_scope": "token_filter",
+      "method": "POST",
+      "path": "/api/v1/canonical/claim",
+      "policy_action": null,
+      "bot_approved": false,
+      "risk": "sensitive",
+      "notes": "检查 warehouse_code ∈ token；不绑 bound_actor（现状）"
+    },
+    {
+      "tool_name": "canonical_unclaim",
+      "domain": "canonical",
+      "intent": "write",
+      "token_kind": "classic",
+      "token_permission_codes": [
+        "canonical.unclaim"
+      ],
+      "actor_permission_codes": [],
+      "needs_bound_actor": false,
+      "warehouse_scope": "token_filter",
+      "method": "POST",
+      "path": "/api/v1/canonical/unclaim",
+      "policy_action": null,
+      "bot_approved": false,
+      "risk": "sensitive",
+      "notes": "检查 warehouse_code ∈ token；不绑 bound_actor（现状）"
+    },
+    {
+      "tool_name": "canonical_fanout",
+      "domain": "canonical",
+      "intent": "write",
+      "token_kind": "classic",
+      "token_permission_codes": [
+        "canonical.fanout"
+      ],
+      "actor_permission_codes": [],
+      "needs_bound_actor": false,
+      "warehouse_scope": "caller_args",
+      "method": "POST",
+      "path": "/api/v1/canonical/fanout",
+      "policy_action": null,
+      "bot_approved": false,
+      "risk": "critical",
+      "notes": "目标仓由调用方 warehouse_codes 指定，不受 token 仓白名单约束（现状）；须含 DC"
+    },
+    {
+      "tool_name": "canonical_resolve_conflict",
+      "domain": "canonical",
+      "intent": "write",
+      "token_kind": "classic",
+      "token_permission_codes": [
+        "canonical.resolve_conflict"
+      ],
+      "actor_permission_codes": [],
+      "needs_bound_actor": false,
+      "warehouse_scope": "global",
+      "method": "POST",
+      "path": "/api/v1/canonical/conflicts/<id>/resolve",
+      "policy_action": null,
+      "bot_approved": false,
+      "risk": "critical",
+      "notes": "全局写；不绑 bound_actor（现状）"
+    },
+    {
+      "tool_name": "canonical_set_binding_active",
+      "domain": "canonical",
+      "intent": "write",
+      "token_kind": "classic",
+      "token_permission_codes": [
+        "canonical.set_binding_active"
+      ],
+      "actor_permission_codes": [],
+      "needs_bound_actor": false,
+      "warehouse_scope": "token_filter",
+      "method": "POST",
+      "path": "/api/v1/canonical/binding-active",
+      "policy_action": null,
+      "bot_approved": false,
+      "risk": "sensitive",
+      "notes": "检查 warehouse_code ∈ token；不绑 bound_actor（现状）"
+    },
+    {
+      "tool_name": "store_order_list",
+      "domain": "store_order",
+      "intent": "read",
+      "token_kind": "classic",
+      "token_permission_codes": [
+        "order.view"
+      ],
+      "actor_permission_codes": [],
+      "needs_bound_actor": false,
+      "warehouse_scope": "token_filter",
+      "method": "GET",
+      "path": "/api/v1/store-orders",
+      "policy_action": null,
+      "bot_approved": true,
+      "risk": "normal",
+      "notes": "any participating warehouse grants full order visibility, including other warehouses; optional warehouse filter"
+    },
+    {
+      "tool_name": "store_order_detail",
+      "domain": "store_order",
+      "intent": "read",
+      "token_kind": "classic",
+      "token_permission_codes": [
+        "order.view"
+      ],
+      "actor_permission_codes": [],
+      "needs_bound_actor": false,
+      "warehouse_scope": "token_filter",
+      "method": "GET",
+      "path": "/api/v1/store-orders/<id>",
+      "policy_action": null,
+      "bot_approved": true,
+      "risk": "normal",
+      "notes": "any participating warehouse grants full order visibility, including other warehouses"
+    },
+    {
+      "tool_name": "store_order_review",
+      "domain": "store_order",
+      "intent": "write",
+      "token_kind": "classic",
+      "token_permission_codes": [
+        "order.approve"
+      ],
+      "actor_permission_codes": [
+        "order.approve"
+      ],
+      "needs_bound_actor": true,
+      "warehouse_scope": "required_explicit",
+      "method": "POST",
+      "path": "/api/v1/store-orders/<id>/review",
+      "policy_action": null,
+      "bot_approved": false,
+      "risk": "critical",
+      "notes": "token must cover all participating warehouses; actor audited"
+    },
+    {
+      "tool_name": "store_order_ship",
+      "domain": "store_order",
+      "intent": "write",
+      "token_kind": "classic",
+      "token_permission_codes": [
+        "order.ship"
+      ],
+      "actor_permission_codes": [
+        "order.ship"
+      ],
+      "needs_bound_actor": true,
+      "warehouse_scope": "required_explicit",
+      "method": "POST",
+      "path": "/api/v1/store-orders/<id>/ship",
+      "policy_action": null,
+      "bot_approved": false,
+      "risk": "sensitive",
+      "notes": "operator warehouse must be in token scope and own the shipped lines"
+    },
+    {
+      "tool_name": "store_order_receive",
+      "domain": "store_order",
+      "intent": "write",
+      "token_kind": "classic",
+      "token_permission_codes": [
+        "order.receive"
+      ],
+      "actor_permission_codes": [
+        "order.receive"
+      ],
+      "needs_bound_actor": true,
+      "warehouse_scope": "required_explicit",
+      "method": "POST",
+      "path": "/api/v1/store-orders/<id>/receive",
+      "policy_action": null,
+      "bot_approved": false,
+      "risk": "sensitive",
+      "notes": "receiving warehouse must be in token scope; actor holds order.receive"
+    },
+    {
+      "tool_name": "store_order_create",
+      "domain": "store_order",
+      "intent": "write",
+      "token_kind": "classic",
+      "token_permission_codes": [
+        "order.create",
+        "transfer.create"
+      ],
+      "actor_permission_codes": [
+        "order.create",
+        "transfer.create"
+      ],
+      "needs_bound_actor": true,
+      "warehouse_scope": "required_explicit",
+      "method": "POST",
+      "path": "/api/v1/store-orders",
+      "policy_action": null,
+      "bot_approved": false,
+      "risk": "sensitive",
+      "notes": "门店订货验 order.create；调货验 transfer.create。签发时常同时开两点"
+    },
+    {
+      "tool_name": "store_order_change_submit",
+      "domain": "store_order",
+      "intent": "write",
+      "token_kind": "classic",
+      "token_permission_codes": [
+        "order.change"
+      ],
+      "actor_permission_codes": [
+        "order.approve"
+      ],
+      "needs_bound_actor": true,
+      "warehouse_scope": "required_explicit",
+      "method": "POST",
+      "path": "/api/v1/store-orders/<id>/changes",
+      "policy_action": null,
+      "bot_approved": false,
+      "risk": "sensitive",
+      "notes": "token 层 order.change；操作者层 order.approve"
+    },
+    {
+      "tool_name": "store_order_change_preview",
+      "domain": "store_order",
+      "intent": "read",
+      "token_kind": "classic",
+      "token_permission_codes": [
+        "order.change"
+      ],
+      "actor_permission_codes": [
+        "order.approve"
+      ],
+      "needs_bound_actor": true,
+      "warehouse_scope": "required_explicit",
+      "method": "GET",
+      "path": "/api/v1/store-orders/<id>/changes/preview",
+      "policy_action": null,
+      "bot_approved": false,
+      "risk": "sensitive",
+      "notes": "token 层用 order.change；操作者层仍验 order.approve（与现行代码一致）"
+    },
+    {
+      "tool_name": "store_order_change_detail",
+      "domain": "store_order",
+      "intent": "read",
+      "token_kind": "classic",
+      "token_permission_codes": [
+        "order.view"
+      ],
+      "actor_permission_codes": [],
+      "needs_bound_actor": false,
+      "warehouse_scope": "token_filter",
+      "method": "GET",
+      "path": "/api/v1/store-orders/<id>/changes/<proposal_id>",
+      "policy_action": null,
+      "bot_approved": false,
+      "risk": "normal",
+      "notes": "any participating warehouse or destination grants full proposal visibility"
+    },
+    {
+      "tool_name": "store_order_change_withdraw",
+      "domain": "store_order",
+      "intent": "write",
+      "token_kind": "classic",
+      "token_permission_codes": [
+        "order.change"
+      ],
+      "actor_permission_codes": [
+        "order.approve"
+      ],
+      "needs_bound_actor": true,
+      "warehouse_scope": "required_explicit",
+      "method": "POST",
+      "path": "/api/v1/store-orders/<id>/changes/<proposal_id>/withdraw",
+      "policy_action": null,
+      "bot_approved": false,
+      "risk": "sensitive",
+      "notes": "token 层 order.change；操作者层当前须持有 order.approve"
+    },
+    {
+      "tool_name": "item_lifecycle_list",
+      "domain": "item_lifecycle",
+      "intent": "read",
+      "token_kind": "classic",
+      "token_permission_codes": [
+        "item.lifecycle.view"
+      ],
+      "actor_permission_codes": [],
+      "needs_bound_actor": false,
+      "warehouse_scope": "token_filter",
+      "method": "GET",
+      "path": "/api/v1/item-lifecycle",
+      "policy_action": null,
+      "bot_approved": false,
+      "risk": "normal",
+      "notes": "主档列表不按仓隐藏行；详情绑定按仓过滤"
+    },
+    {
+      "tool_name": "item_lifecycle_detail",
+      "domain": "item_lifecycle",
+      "intent": "read",
+      "token_kind": "classic",
+      "token_permission_codes": [
+        "item.lifecycle.view"
+      ],
+      "actor_permission_codes": [],
+      "needs_bound_actor": false,
+      "warehouse_scope": "token_filter",
+      "method": "GET",
+      "path": "/api/v1/item-lifecycle/<id>",
+      "policy_action": null,
+      "bot_approved": false,
+      "risk": "normal",
+      "notes": "bindings filtered to token warehouses"
+    },
+    {
+      "tool_name": "item_lifecycle_create",
+      "domain": "item_lifecycle",
+      "intent": "write",
+      "token_kind": "classic",
+      "token_permission_codes": [
+        "item.lifecycle.create"
+      ],
+      "actor_permission_codes": [
+        "item.lifecycle.create"
+      ],
+      "needs_bound_actor": true,
+      "warehouse_scope": "required_explicit",
+      "method": "POST",
+      "path": "/api/v1/item-lifecycle",
+      "policy_action": null,
+      "bot_approved": false,
+      "risk": "sensitive",
+      "notes": "bound actor; scoped warehouses; no price writes"
+    },
+    {
+      "tool_name": "item_lifecycle_update",
+      "domain": "item_lifecycle",
+      "intent": "write",
+      "token_kind": "classic",
+      "token_permission_codes": [
+        "item.lifecycle.update"
+      ],
+      "actor_permission_codes": [
+        "item.lifecycle.update"
+      ],
+      "needs_bound_actor": true,
+      "warehouse_scope": "required_explicit",
+      "method": "POST",
+      "path": "/api/v1/item-lifecycle/<id>/update",
+      "policy_action": null,
+      "bot_approved": false,
+      "risk": "sensitive",
+      "notes": "bound actor with item.lifecycle.update; price/category sync needs warehouse_codes"
+    },
+    {
+      "tool_name": "item_lifecycle_set_source",
+      "domain": "item_lifecycle",
+      "intent": "write",
+      "token_kind": "classic",
+      "token_permission_codes": [
+        "item.lifecycle.publish"
+      ],
+      "actor_permission_codes": [
+        "item.lifecycle.publish"
+      ],
+      "needs_bound_actor": true,
+      "warehouse_scope": "required_explicit",
+      "method": "POST",
+      "path": "/api/v1/item-lifecycle/<id>/source",
+      "policy_action": null,
+      "bot_approved": false,
+      "risk": "sensitive",
+      "notes": "source DC must be in token scope; per-warehouse ACL"
+    },
+    {
+      "tool_name": "item_lifecycle_publish",
+      "domain": "item_lifecycle",
+      "intent": "write",
+      "token_kind": "classic",
+      "token_permission_codes": [
+        "item.lifecycle.publish"
+      ],
+      "actor_permission_codes": [
+        "item.lifecycle.publish"
+      ],
+      "needs_bound_actor": true,
+      "warehouse_scope": "required_explicit",
+      "method": "POST",
+      "path": "/api/v1/item-lifecycle/<id>/publish",
+      "policy_action": null,
+      "bot_approved": false,
+      "risk": "sensitive",
+      "notes": "each target store and source DC checked individually"
+    },
+    {
+      "tool_name": "item_lifecycle_set_orderable",
+      "domain": "item_lifecycle",
+      "intent": "write",
+      "token_kind": "classic",
+      "token_permission_codes": [
+        "item.lifecycle.orderable"
+      ],
+      "actor_permission_codes": [
+        "item.lifecycle.orderable"
+      ],
+      "needs_bound_actor": true,
+      "warehouse_scope": "required_explicit",
+      "method": "POST",
+      "path": "/api/v1/item-lifecycle/<id>/orderable",
+      "policy_action": null,
+      "bot_approved": false,
+      "risk": "sensitive",
+      "notes": "warehouse in token scope; item.lifecycle.orderable"
+    },
+    {
+      "tool_name": "item_lifecycle_delist",
+      "domain": "item_lifecycle",
+      "intent": "write",
+      "token_kind": "classic",
+      "token_permission_codes": [
+        "item.lifecycle.orderable"
+      ],
+      "actor_permission_codes": [
+        "item.lifecycle.orderable"
+      ],
+      "needs_bound_actor": true,
+      "warehouse_scope": "required_explicit",
+      "method": "POST",
+      "path": "/api/v1/item-lifecycle/<id>/delist",
+      "policy_action": null,
+      "bot_approved": false,
+      "risk": "sensitive",
+      "notes": "storefront in token scope; does not touch is_active"
+    },
+    {
+      "tool_name": "wms_stock_list",
+      "domain": "wms",
+      "intent": "read",
+      "token_kind": "classic",
+      "token_permission_codes": [
+        "wms.view"
+      ],
+      "actor_permission_codes": [],
+      "needs_bound_actor": false,
+      "warehouse_scope": "token_filter",
+      "method": "GET",
+      "path": "/api/v1/wms/stock",
+      "policy_action": null,
+      "bot_approved": false,
+      "risk": "normal",
+      "notes": "tenant fixed by server config; caller cannot widen it"
+    },
+    {
+      "tool_name": "wms_stock_summary",
+      "domain": "wms",
+      "intent": "read",
+      "token_kind": "classic",
+      "token_permission_codes": [
+        "wms.view"
+      ],
+      "actor_permission_codes": [],
+      "needs_bound_actor": false,
+      "warehouse_scope": "token_filter",
+      "method": "GET",
+      "path": "/api/v1/wms/stock/summary",
+      "policy_action": null,
+      "bot_approved": false,
+      "risk": "normal",
+      "notes": "tenant fixed by server config; caller cannot widen it"
+    },
+    {
+      "tool_name": "wms_documents_list",
+      "domain": "wms",
+      "intent": "read",
+      "token_kind": "classic",
+      "token_permission_codes": [
+        "wms.view"
+      ],
+      "actor_permission_codes": [],
+      "needs_bound_actor": false,
+      "warehouse_scope": "token_filter",
+      "method": "GET",
+      "path": "/api/v1/wms/documents",
+      "policy_action": null,
+      "bot_approved": false,
+      "risk": "normal",
+      "notes": "tenant fixed by server config; caller cannot widen it"
+    },
+    {
+      "tool_name": "routing_item_status",
+      "domain": "routing",
+      "intent": "read",
+      "token_kind": "policy",
+      "token_permission_codes": [],
+      "actor_permission_codes": [],
+      "needs_bound_actor": false,
+      "warehouse_scope": "policy_bound",
+      "method": "GET",
+      "path": "/api/v1/item-routing/read",
+      "policy_action": "routing.view",
+      "bot_approved": false,
+      "risk": "normal",
+      "notes": "策略通道；词汇对齐 routing.view"
+    },
+    {
+      "tool_name": "routing_pause_item",
+      "domain": "routing",
+      "intent": "write",
+      "token_kind": "policy",
+      "token_permission_codes": [],
+      "actor_permission_codes": [],
+      "needs_bound_actor": false,
+      "warehouse_scope": "policy_bound",
+      "method": "POST",
+      "path": "/api/v1/item-routing/pause",
+      "policy_action": "routing.pause",
+      "bot_approved": false,
+      "risk": "critical",
+      "notes": "exact authorized tenant/canonical/warehouse pair; transitions require original source"
+    },
+    {
+      "tool_name": "routing_restore_item",
+      "domain": "routing",
+      "intent": "write",
+      "token_kind": "policy",
+      "token_permission_codes": [],
+      "actor_permission_codes": [],
+      "needs_bound_actor": false,
+      "warehouse_scope": "policy_bound",
+      "method": "POST",
+      "path": "/api/v1/item-routing/restore",
+      "policy_action": "routing.restore",
+      "bot_approved": false,
+      "risk": "critical",
+      "notes": "exact authorized tenant/canonical/warehouse pair; transitions require original source"
+    },
+    {
+      "tool_name": "wms_document_lines",
+      "domain": "wms",
+      "intent": "read",
+      "token_kind": "policy",
+      "token_permission_codes": [],
+      "actor_permission_codes": [],
+      "needs_bound_actor": false,
+      "warehouse_scope": "policy_bound",
+      "method": "GET",
+      "path": "/api/v1/wms/document-lines",
+      "policy_action": "wms.document_lines.read",
+      "bot_approved": false,
+      "risk": "sensitive",
+      "notes": "仅 StreamableHTTP 绑定策略；不可塞进经典 token"
+    },
+    {
+      "tool_name": "production_consumption",
+      "domain": "production_consumption",
+      "intent": "read",
+      "token_kind": "policy",
+      "token_permission_codes": [],
+      "actor_permission_codes": [],
+      "needs_bound_actor": false,
+      "warehouse_scope": "policy_bound",
+      "method": "GET",
+      "path": "/api/mcp/",
+      "policy_action": "production_consumption.read",
+      "bot_approved": false,
+      "risk": "sensitive",
+      "notes": "仅绑定策略 + 授权门店；对应权限点 production.consumption.view 作词汇预留"
+    }
+  ]
+}

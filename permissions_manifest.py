@@ -14,7 +14,7 @@
 from __future__ import annotations
 
 # ---------------------------------------------------------------------------
-# 权限点目录（33 点：order 6 / stock 7 / item 10 / report 3 / recipe 2 / admin 5）
+# 权限点目录（55 点：既有 33 + MCP 扩点 22；角色包尺寸契约不变）
 #   category  : 分组（UI 矩阵分域）
 #   risk      : 'normal' | 'sensitive' | 'critical'（UI 高亮 + 测试断言）
 #   description: 中文可读
@@ -27,13 +27,17 @@ PERMISSION_CATALOG: dict[str, dict[str, str]] = {
     "order.receive":           {"category": "order",  "risk": "sensitive", "description": "门店收货确认"},
     "transfer.create":         {"category": "order",  "risk": "sensitive", "description": "总仓发起调货（创建发往分仓的调货单）"},
     "order.cancel.any":        {"category": "order",  "risk": "critical",  "description": "取消任意订货单（越权撤单，非 owner 场景）"},
+    "order.view":              {"category": "order",  "risk": "normal",    "description": "门店订单 list/detail/变更方案只读（MCP token）"},
+    "order.change":            {"category": "order",  "risk": "sensitive", "description": "订单变更预览/提交/撤回（MCP token；操作者仍要 order.approve）"},
     # stock.*
     "stock.outbound":          {"category": "stock",  "risk": "sensitive", "description": "出库执行（扣账）"},
     "stock.outbound.rollback": {"category": "stock",  "risk": "critical",  "description": "出库回退（冲销扣账）"},
+    "stock.outbound.view":     {"category": "stock",  "risk": "normal",    "description": "出库记录只读（MCP）"},
     "stock.stocktake":         {"category": "stock",  "risk": "normal",    "description": "盘点录入 / 提交 / 修正 / 回滚"},
     "stock.stocktake.approve": {"category": "stock",  "risk": "critical",  "description": "盘点审批（生成盘亏出库）"},
     "stock.adjust":            {"category": "stock",  "risk": "sensitive", "description": "库存调整单提交 / 回滚 / 删除"},
     "stock.restock":           {"category": "stock",  "risk": "sensitive", "description": "补货申请提交 / 状态跃迁 / 删除"},
+    "stock.restock.view":      {"category": "stock",  "risk": "normal",    "description": "入库记录只读（MCP）"},
     "stock.purchase_receive":  {"category": "stock",  "risk": "sensitive", "description": "采购到货专属入账（MCP；不含 Web 通用补货）"},
     # item.*
     "item.view":               {"category": "item",   "risk": "normal",    "description": "查看品项信息"},
@@ -43,10 +47,29 @@ PERMISSION_CATALOG: dict[str, dict[str, str]] = {
     "item.price.view":         {"category": "item",   "risk": "sensitive", "description": "查看售价 / 成本字段（单品上下文）"},
     "item.price.edit":         {"category": "item",   "risk": "critical",  "description": "编辑售价 / 采购价（Q6 canonical_managed）"},
     # item.lifecycle.* —— Gene 品项上线旁支专用；不含价格 / 库存 / 平台主数据总闸
+    "item.lifecycle.view":     {"category": "item",   "risk": "normal",    "description": "品项生命周期 list/detail（MCP）"},
     "item.lifecycle.create":   {"category": "item",   "risk": "sensitive", "description": "品项生命周期：新建主数据（无价格）"},
     "item.lifecycle.update":   {"category": "item",   "risk": "sensitive", "description": "品项生命周期：更新白名单字段，并可在授权仓同步已绑定分类与受限定价"},
     "item.lifecycle.publish":  {"category": "item",   "risk": "sensitive", "description": "品项生命周期：来源仓映射与目标门店发布"},
     "item.lifecycle.orderable":{"category": "item",   "risk": "sensitive", "description": "品项生命周期：可订开关与门店下架（不改 is_active）"},
+    # inventory / consumption / forecast / procurement / canonical / wms / routing / production（MCP 为主）
+    "inventory.view":          {"category": "inventory", "risk": "normal", "description": "MCP/库存只读：仓列表、品项、流水"},
+    "consumption.view":        {"category": "consumption", "risk": "normal", "description": "消耗统计只读（MCP）"},
+    "forecast.view":           {"category": "forecast", "risk": "normal", "description": "需求预测只读（MCP）"},
+    "procurement.view":        {"category": "procurement", "risk": "normal", "description": "采购建议只读（MCP）"},
+    "canonical.view":          {"category": "canonical", "risk": "normal", "description": "主数据只读（MCP）"},
+    "canonical.create":        {"category": "canonical", "risk": "critical", "description": "新建主数据（MCP）"},
+    "canonical.update":        {"category": "canonical", "risk": "critical", "description": "更新主数据字段（MCP）"},
+    "canonical.claim":         {"category": "canonical", "risk": "sensitive", "description": "仓内品项认领到主数据（MCP）"},
+    "canonical.unclaim":       {"category": "canonical", "risk": "sensitive", "description": "解绑仓内品项与主数据（MCP）"},
+    "canonical.fanout":        {"category": "canonical", "risk": "critical", "description": "主数据扇出到多仓（MCP）"},
+    "canonical.resolve_conflict": {"category": "canonical", "risk": "critical", "description": "裁决主数据冲突（MCP）"},
+    "canonical.set_binding_active": {"category": "canonical", "risk": "sensitive", "description": "启停仓内绑定（MCP）"},
+    "wms.view":                {"category": "wms", "risk": "normal", "description": "外仓库存/单据只读（不含 document_lines）"},
+    "routing.view":            {"category": "routing", "risk": "normal", "description": "停订路由状态（策略通道对齐）"},
+    "routing.pause":           {"category": "routing", "risk": "critical", "description": "暂停原仓新订货"},
+    "routing.restore":         {"category": "routing", "risk": "critical", "description": "恢复原仓订货"},
+    "production.consumption.view": {"category": "production", "risk": "sensitive", "description": "生产耗料只读（策略通道对齐）"},
     # report.*
     "report.view":             {"category": "report", "risk": "normal",    "description": "查看非成本报表"},
     "report.export":           {"category": "report", "risk": "sensitive", "description": "导出报表（CSV）"},
@@ -151,6 +174,20 @@ PLATFORM_ONLY_PERMS: frozenset[str] = frozenset({
     "admin.user.manage", "admin.token.manage", "admin.warehouse.manage",
     "admin.canonical.manage", "admin.role.manage",
     "item.delete", "order.cancel.any",
+})
+
+# MCP token / 策略对齐点：进 catalog 与 agent_tokens.permission_codes_json，
+# 默认不进仓库角色包（角色包尺寸契约不变）。人侧写仍用既有 order.* / item.lifecycle.* 等。
+TOKEN_SCOPED_PERMS: frozenset[str] = frozenset({
+    "order.view", "order.change",
+    "stock.restock.view", "stock.outbound.view",
+    "inventory.view", "consumption.view", "forecast.view", "procurement.view",
+    "canonical.view", "canonical.create", "canonical.update", "canonical.claim",
+    "canonical.unclaim", "canonical.fanout", "canonical.resolve_conflict",
+    "canonical.set_binding_active",
+    "item.lifecycle.view", "wms.view",
+    "routing.view", "routing.pause", "routing.restore",
+    "production.consumption.view",
 })
 
 # ---------------------------------------------------------------------------

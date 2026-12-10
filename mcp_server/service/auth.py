@@ -24,7 +24,7 @@ TOKEN_PREFIX_LEN = 8
 _SELECT_COLS = (
     "SELECT id, token_hash, revoked_at, allowed_read_paths_json, "
     "allowed_write_paths_json, allowed_warehouse_codes_json, rate_limit, "
-    "bound_actor_id "
+    "bound_actor_id, permission_codes_json "
     "FROM agent_tokens "
 )
 _BY_PREFIX = _SELECT_COLS + "WHERE token_prefix = ? AND revoked_at IS NULL"
@@ -51,6 +51,8 @@ class AuthContext:
     warehouse_base_dir: str | None = None  # Bot data root, independent of code/CWD.
     policy: BoundPolicy | None = None
     bound_actor_id: int | None = None  # Classic write tokens: non-admin operator.
+    # None = legacy path ACL; frozenset = option-A permission-code enforcement.
+    permission_codes: frozenset[str] | None = None
 
 
 def _authenticate_policy(raw: str) -> AuthContext | None:
@@ -107,6 +109,17 @@ def authenticate(authorization_header: str, *, allow_policy: bool = False) -> Au
                 read_paths = json.loads(row["allowed_read_paths_json"] or "[]")
                 write_paths = json.loads(row["allowed_write_paths_json"] or "[]")
                 wh_codes = json.loads(row["allowed_warehouse_codes_json"] or "null")
+                try:
+                    perm_raw = row["permission_codes_json"]
+                except (KeyError, IndexError):
+                    perm_raw = None
+                if perm_raw is None or str(perm_raw).strip() == "":
+                    perm_codes = None
+                else:
+                    loaded = json.loads(perm_raw)
+                    if not isinstance(loaded, list):
+                        continue
+                    perm_codes = frozenset(str(c) for c in loaded)
             except (ValueError, TypeError):
                 continue
             bound_raw = row["bound_actor_id"]
@@ -123,6 +136,7 @@ def authenticate(authorization_header: str, *, allow_policy: bool = False) -> Au
                 allowed_warehouses=wh_codes,
                 rate_limit=row["rate_limit"],
                 bound_actor_id=bound_actor,
+                permission_codes=perm_codes,
             )
     return None
 
@@ -134,9 +148,54 @@ def check_warehouse(ctx: AuthContext, warehouse_code: str) -> bool:
     return warehouse_code in ctx.allowed_warehouses
 
 
+def _codes_allow(held: frozenset[str], required: tuple[str, ...], match: str) -> bool:
+    need = set(required)
+    if not need:
+        return False
+    if match == "any":
+        return bool(need & held)
+    return need <= held
+
+
+def _access_index():
+    """Lazy (method, path) → (codes, match) from registry; includes slash twins."""
+    from mcp_server.protocol.registry import REGISTRY
+
+    index: dict[tuple[str, str], tuple[tuple[str, ...], str]] = {}
+    for entry in REGISTRY:
+        if entry.policy_only or not entry.permission_codes:
+            continue
+        key = (entry.access.method, entry.access.path)
+        index[key] = (entry.permission_codes, entry.permission_match)
+        path = entry.access.path
+        if "<" not in path and not path.endswith("/"):
+            if path.startswith("/api/v1/store-orders") or path.startswith(
+                "/api/v1/item-lifecycle"
+            ):
+                index[(entry.access.method, path + "/")] = (
+                    entry.permission_codes,
+                    entry.permission_match,
+                )
+    return index
+
+
+_ACCESS_INDEX: dict[tuple[str, str], tuple[tuple[str, ...], str]] | None = None
+
+
 def check_path(ctx: AuthContext, method: str, path: str) -> bool:
-    """检查 (method, path) 是否在 token 白名单中。"""
+    """检查访问：permission_codes 非空时按工具权限点；否则 legacy path ACL。"""
+    if ctx.permission_codes is not None:
+        global _ACCESS_INDEX
+        if _ACCESS_INDEX is None:
+            _ACCESS_INDEX = _access_index()
+        hit = _ACCESS_INDEX.get((method, path))
+        if hit is None:
+            return False
+        required, match = hit
+        return _codes_allow(ctx.permission_codes, required, match)
+
     from mcp_server.agent_mpc_pure import path_matches
+
     paths = (
         ctx.allowed_write_paths if method != "GET"
         else ctx.allowed_read_paths

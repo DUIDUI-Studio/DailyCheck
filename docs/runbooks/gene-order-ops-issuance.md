@@ -32,22 +32,25 @@
 
 ## MCP：订单范围经典 token（与只读报表凭据分离）
 
-保留既有报表 / 门店只读策略令牌不变。另发**经典** agent token（非 `mp.` 策略前缀）：
+保留既有报表 / 门店只读策略令牌不变。另发**经典** agent token（非 `mp.` 策略前缀）。
+
+**推荐（权限点签发包）**：
+
+```bash
+flask --app app create-agent-token '<descriptive-name>' \
+  --package mcp_order_ops \
+  --warehouses '<code>,<code>,...' \
+  --bound-actor-id '<non-admin-user-id>'
+```
+
+包内点：`order.view` + `order.create` + `order.approve` + `order.ship` + `order.change` + `transfer.create`（path 由系统展开写入审计字段）。查表见 `docs/integrations/dailycheck-mcp/PERMISSION_MATRIX.md`。
+
+**遗留 path 写法（仅存量对照；新签发勿再用，除非 `--allow-path-only` 调试）**：
 
 ```text
 read-paths:  /api/v1/store-orders,/api/v1/store-orders/*
 write-paths: /api/v1/store-orders,/api/v1/store-orders/*
 warehouses:  <四店 + 两履约仓 code，显式列表，禁止空=全仓>
-```
-
-签发示例（合成或受控主机；**勿**把明文写入工单正文）：
-
-```bash
-flask --app app create-agent-token '<descriptive-name>' \
-  --read-paths '/api/v1/store-orders,/api/v1/store-orders/*' \
-  --write-paths '/api/v1/store-orders,/api/v1/store-orders/*' \
-  --warehouses '<code>,<code>,...' \
-  --bound-actor-id '<non-admin-user-id>'
 ```
 
 约束：

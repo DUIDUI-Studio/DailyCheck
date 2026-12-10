@@ -35,8 +35,7 @@ def _seed_subjects(master_path) -> None:
 def _create(client, *, name: str, bound_actor_id: str | None):
     data = {
         "name": name,
-        "read_paths": "*",
-        "write_paths": "/api/v1/store-orders",
+        "package": "mcp_order_ops",
         "warehouses": "wh_test",
         "csrf_token": "x",
     }
