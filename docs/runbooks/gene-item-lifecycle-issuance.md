@@ -33,20 +33,25 @@
 
 ## MCP：品项生命周期经典 token
 
-保留既有报表 / 门店只读 / order-ops 凭据不变。另发**经典** agent token：
+保留既有报表 / 门店只读 / order-ops 凭据不变。另发**经典** agent token。
+
+**推荐**：
+
+```bash
+flask --app app create-agent-token '<descriptive-name>' \
+  --package mcp_item_lifecycle \
+  --warehouses '<code>,<code>,...' \
+  --bound-actor-id '<non-admin-user-id>'
+```
+
+包含 `item.lifecycle.view|create|update|publish|orderable` + `canonical.view`。查表见 `docs/integrations/dailycheck-mcp/PERMISSION_MATRIX.md`。
+
+遗留 path 对照（新签发勿再用，除非 `--allow-path-only`）：
 
 ```text
 read-paths:  /api/v1/item-lifecycle,/api/v1/item-lifecycle/*
 write-paths: /api/v1/item-lifecycle,/api/v1/item-lifecycle/*
 warehouses:  <四店 + 两履约仓 code，显式列表，禁止空=全仓>
-```
-
-```bash
-flask --app app create-agent-token '<descriptive-name>' \
-  --read-paths '/api/v1/item-lifecycle,/api/v1/item-lifecycle/*' \
-  --write-paths '/api/v1/item-lifecycle,/api/v1/item-lifecycle/*' \
-  --warehouses '<code>,<code>,...' \
-  --bound-actor-id '<non-admin-user-id>'
 ```
 
 约束：

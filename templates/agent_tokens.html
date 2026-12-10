@@ -154,10 +154,28 @@
     </div>
     <small class="muted">留空 = 所有仓库</small>
 
+    <label style="margin-top:10px">签发包（推荐）
+      <select name="package">
+        <option value="">— 自选权限点 —</option>
+        {% for p in issuance_packages %}
+        <option value="{{ p.name }}">{{ p.name }} — {{ p.notes }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label style="margin-top:10px">额外 / 自选权限点（逗号分隔）
+      <input name="permissions" placeholder="例如: order.view,inventory.view" autocomplete="off" />
+    </label>
+    <small class="muted">新签发必须选包或填写权限点；path 由权限点展开写入审计字段。查表见 docs/integrations/dailycheck-mcp/PERMISSION_MATRIX.md</small>
+
     <label style="margin-top:10px">绑定操作者用户 id（订单写必填；须为非管理员活跃用户）
       <input name="bound_actor_id" type="number" min="1" step="1" placeholder="例如: 12" autocomplete="off" />
     </label>
     <small class="muted">只读报表凭据可留空；订单写 token 缺绑会被服务端拒写</small>
+
+    <label style="margin-top:10px;display:flex;align-items:center;gap:6px;font-weight:normal">
+      <input type="checkbox" name="allow_path_only" value="1" />
+      调试：纯 path 签发（legacy，permission_codes 为空）
+    </label>
 
     <div style="background:#fef9c3;border:1px solid #eab308;border-radius:8px;padding:10px 14px;margin-top:12px;font-size:13px;color:#854d0e">
       <strong>安全提示：</strong>Token 创建后只能看到一次，无法再次查看，请立即复制并妥善保管。

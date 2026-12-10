@@ -483,35 +483,68 @@ def mcp_cmd(port: int) -> None:
 
 @click.command("create-agent-token")
 @click.argument("name")
-@click.option("--read-paths", default="*", help="Allowed read paths (comma-separated, * = all)")
-@click.option("--write-paths", default="", help="Allowed write paths (comma-separated, * = all)")
+@click.option("--read-paths", default="", help="Legacy override; normally derived from --permissions/--package")
+@click.option("--write-paths", default="", help="Legacy override; normally derived from --permissions/--package")
 @click.option("--warehouses", default="", help="Allowed warehouse codes (comma-separated, empty = all)")
+@click.option(
+    "--permissions",
+    default="",
+    help="Comma-separated permission codes (required unless --package)",
+)
+@click.option(
+    "--package",
+    "issuance_package",
+    default="",
+    help="Issuance package name (e.g. mcp_order_ops); expands to permission codes",
+)
 @click.option(
     "--bound-actor-id",
     type=int,
     default=None,
     help="Bind a non-admin user id for order-write tools (required for store-order writes)",
 )
+@click.option(
+    "--allow-path-only",
+    is_flag=True,
+    default=False,
+    help="Escape hatch: create legacy path-only token (permission_codes_json NULL)",
+)
 def create_agent_token_cmd(
-    name: str, read_paths: str, write_paths: str, warehouses: str, bound_actor_id: int | None,
+    name: str,
+    read_paths: str,
+    write_paths: str,
+    warehouses: str,
+    permissions: str,
+    issuance_package: str,
+    bound_actor_id: int | None,
+    allow_path_only: bool,
 ) -> None:
     """Create an agent token and print the raw secret.
 
-    Store the printed secret as DAILYCHECK_MCP_TOKEN in your environment.
-    Example: flask --app app create-agent-token my-agent --read-paths "*"
+    New classic tokens must use --permissions and/or --package (paths are expanded
+    for audit). Pass --allow-path-only only for legacy debugging.
     Order-write tokens must pass --bound-actor-id <non-admin user id>.
     """
+    import json
     import secrets
 
     from werkzeug.security import generate_password_hash
 
+    from mcp_server.service.token_issuance import (
+        assert_new_classic_token_codes,
+        codes_for_package,
+        expand_paths_for_codes,
+        parse_permission_codes,
+        permission_codes_json,
+    )
+
     raw_token = secrets.token_urlsafe(32)
     token_hash = generate_password_hash(raw_token, method="pbkdf2:sha256")
-
-    import json
     now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
     def _parse_paths(s: str) -> str:
+        if not s.strip():
+            return "[]"
         if s == "*":
             return json.dumps(["*"])
         return json.dumps([p.strip() for p in s.split(",") if p.strip()])
@@ -520,6 +553,37 @@ def create_agent_token_cmd(
         if not s.strip():
             return "null"
         return json.dumps([w.strip() for w in s.split(",") if w.strip()])
+
+    codes: list[str] = []
+    perm_json = None
+    try:
+        if issuance_package.strip():
+            codes = codes_for_package(issuance_package.strip())
+        if permissions.strip():
+            extra = parse_permission_codes(permissions)
+            for c in extra:
+                if c not in codes:
+                    codes.append(c)
+        if allow_path_only:
+            if codes:
+                raise click.ClickException("--allow-path-only cannot combine with permissions/package")
+            if not read_paths.strip() and not write_paths.strip():
+                raise click.ClickException("--allow-path-only still needs --read-paths/--write-paths")
+            read_json = _parse_paths(read_paths)
+            write_json = _parse_paths(write_paths)
+        else:
+            assert_new_classic_token_codes(codes)
+            derived_read, derived_write = expand_paths_for_codes(codes)
+            if read_paths.strip() or write_paths.strip():
+                # Optional explicit paths must be a subset of derived (audit override rare).
+                read_json = _parse_paths(read_paths) if read_paths.strip() else json.dumps(derived_read)
+                write_json = _parse_paths(write_paths) if write_paths.strip() else json.dumps(derived_write)
+            else:
+                read_json = json.dumps(derived_read)
+                write_json = json.dumps(derived_write)
+            perm_json = permission_codes_json(codes)
+    except ValueError as exc:
+        raise click.ClickException(str(exc)) from exc
 
     with closing(sqlite3.connect(MASTER_DB)) as conn:
         conn.row_factory = sqlite3.Row
@@ -548,23 +612,26 @@ def create_agent_token_cmd(
             """INSERT INTO agent_tokens
                (name, token_hash, token_prefix, created_by, created_at,
                 allowed_read_paths_json, allowed_write_paths_json,
-                allowed_warehouse_codes_json, bound_actor_id)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                allowed_warehouse_codes_json, bound_actor_id, permission_codes_json)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (
                 name,
                 token_hash,
                 raw_token[:AGENT_TOKEN_PREFIX_LEN],
                 created_by,
                 now,
-                _parse_paths(read_paths),
-                _parse_paths(write_paths),
+                read_json,
+                write_json,
                 _parse_warehouses(warehouses),
                 bound,
+                perm_json,
             ),
         )
         conn.commit()
 
     click.echo(f"Token '{name}' created.")
+    if codes:
+        click.echo(f"  permissions={','.join(codes)}")
     click.echo(f"  DAILYCHECK_MCP_TOKEN={raw_token}")
 
 

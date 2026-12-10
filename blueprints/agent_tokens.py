@@ -108,12 +108,20 @@ def list_tokens():
     ).fetchall()
     new_token = session.pop("_new_token", None)
     new_token_name = session.pop("_new_token_name", None)
+    from mcp_server.protocol.issuance_packages import ISSUANCE_PACKAGES
+
+    classic_packages = [
+        {"name": name, "notes": meta.get("notes", ""), "codes": meta.get("permission_codes") or []}
+        for name, meta in ISSUANCE_PACKAGES.items()
+        if meta.get("token_kind") == "classic"
+    ]
     return render_template(
         "agent_tokens.html",
         tokens=tokens,
         warehouses=warehouses,
         new_token=new_token,
         new_token_name=new_token_name,
+        issuance_packages=classic_packages,
         **management_context(db),
     )
 
@@ -123,11 +131,22 @@ def list_tokens():
 def create_token():
     if "policy_action" in request.form:
         return handle_policy_action(get_master_db())
+    from mcp_server.service.token_issuance import (
+        assert_new_classic_token_codes,
+        codes_for_package,
+        expand_paths_for_codes,
+        parse_permission_codes,
+        permission_codes_json,
+    )
+
     name = request.form.get("name", "").strip()
-    read_paths = request.form.get("read_paths", "*").strip()
+    read_paths = request.form.get("read_paths", "").strip()
     write_paths = request.form.get("write_paths", "").strip()
     warehouses = request.form.get("warehouses", "").strip()
     bound_raw = request.form.get("bound_actor_id", "").strip()
+    package = request.form.get("package", "").strip()
+    permissions = request.form.get("permissions", "").strip()
+    allow_path_only = request.form.get("allow_path_only") == "1"
 
     if not name:
         flash("Token 名称必填")
@@ -152,6 +171,34 @@ def create_token():
             return redirect(url_for("agent_tokens.list_tokens"))
         bound_actor_id = int(subject["id"])
 
+    codes: list[str] = []
+    perm_json = None
+    try:
+        if package:
+            codes = codes_for_package(package)
+        if permissions:
+            for c in parse_permission_codes(permissions):
+                if c not in codes:
+                    codes.append(c)
+        if allow_path_only:
+            if codes:
+                flash("--allow-path-only 不能与权限点/签发包同时使用")
+                return redirect(url_for("agent_tokens.list_tokens"))
+            if not read_paths and not write_paths:
+                flash("纯 path 签发仍需填写读写 path")
+                return redirect(url_for("agent_tokens.list_tokens"))
+            read_json = _parse_paths(read_paths or "*")
+            write_json = _parse_paths(write_paths)
+        else:
+            assert_new_classic_token_codes(codes)
+            derived_read, derived_write = expand_paths_for_codes(codes)
+            read_json = _parse_paths(read_paths) if read_paths else json.dumps(derived_read)
+            write_json = _parse_paths(write_paths) if write_paths else json.dumps(derived_write)
+            perm_json = permission_codes_json(codes)
+    except ValueError as exc:
+        flash(str(exc))
+        return redirect(url_for("agent_tokens.list_tokens"))
+
     raw_token = secrets.token_urlsafe(32)
     token_hash = generate_password_hash(raw_token, method="pbkdf2:sha256")
     encrypted = _encrypt_token(raw_token)
@@ -163,8 +210,8 @@ def create_token():
             """INSERT INTO agent_tokens
                (name, token_hash, token_prefix, encrypted_token, created_by, created_at,
                 allowed_read_paths_json, allowed_write_paths_json,
-                allowed_warehouse_codes_json, bound_actor_id)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                allowed_warehouse_codes_json, bound_actor_id, permission_codes_json)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (
                 name,
                 token_hash,
@@ -172,10 +219,11 @@ def create_token():
                 encrypted,
                 g.user["id"],
                 now,
-                _parse_paths(read_paths),
-                _parse_paths(write_paths),
+                read_json,
+                write_json,
                 _parse_warehouses(warehouses),
                 bound_actor_id,
+                perm_json,
             ),
         )
         db.commit()

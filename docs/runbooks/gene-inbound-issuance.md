@@ -52,19 +52,24 @@
 
 ## MCP：入库范围经典 token
 
+**推荐**：
+
+```bash
+flask --app app create-agent-token '<descriptive-name>' \
+  --package mcp_inbound \
+  --warehouses '<code>,<code>,...' \
+  --bound-actor-id '<non-admin-user-id>'
+```
+
+包内点：`order.view` + `order.receive` + `stock.purchase_receive`。查表见 `docs/integrations/dailycheck-mcp/PERMISSION_MATRIX.md`。
+
+遗留 path 对照（新签发勿再用，除非 `--allow-path-only`）：
+
 ```text
 read-paths:  /api/v1/store-orders,/api/v1/store-orders/*,/api/v1/restock,/api/v1/restock/*
 write-paths: /api/v1/store-orders,/api/v1/store-orders/*,/api/v1/restock/receive,/api/v1/restock/receive/*
 warehouses:  <核准仓 code 显式列表，禁止空=全仓>
 bound-actor: <获准非管理员 user id，须在目标仓持 gene_ops>
-```
-
-```bash
-flask --app app create-agent-token '<descriptive-name>' \
-  --read-paths '/api/v1/store-orders,/api/v1/store-orders/*,/api/v1/restock,/api/v1/restock/*' \
-  --write-paths '/api/v1/store-orders,/api/v1/store-orders/*,/api/v1/restock/receive,/api/v1/restock/receive/*' \
-  --warehouses '<code>,<code>,...' \
-  --bound-actor-id '<non-admin-user-id>'
 ```
 
 warehouse schema 需到 v9（`restock_requests.created_by` / `batch_code`）。
