@@ -275,7 +275,11 @@ def test_revise_preserves_existing_cost_without_cost_view(nocost_env):
     detail = client.get(f"/procurement/orders/{po_id}")
     assert detail.status_code == 200
     assert b'name="unit_cost"' not in detail.data
-    assert "计价基础锁定".encode() in detail.data
+    # 不得向无成本角色暗示是否已录成本
+    assert "已计价".encode() not in detail.data
+    assert "计价基础锁定".encode() not in detail.data
+    assert "无成本权限不可查看或改写采购成本".encode() in detail.data
+    assert b'name="updated_at"' in detail.data
 
 
 def test_revise_unpriced_draft_allows_item_change(nocost_env):

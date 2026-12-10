@@ -183,19 +183,41 @@ def po_detail(po_id: int):
     if order["warehouse_code"] != _warehouse_code():
         flash("越仓：无权查看该采购单")
         return redirect(url_for("gene_procurement.po_list"))
-    # 无成本权不暴露金额；仅下发「计价基础是否锁定」布尔，避免误改已计价行。
-    line_basis_locked = False
-    if not allow_cost and order.get("lines"):
-        full = get_purchase_order(master, po_id=po_id, include_cost=True)
-        first = full["lines"][0] if full.get("lines") else None
-        line_basis_locked = bool(first and first.get("unit_cost") is not None)
     return render_template(
         "gene_purchase_order_detail.html",
         order=order,
         items=_warehouse_items(),
         can_cost=allow_cost,
-        line_basis_locked=line_basis_locked,
     )
+
+
+def _build_revise_lines(*, existing: dict, submitted: list[dict], allow_cost: bool) -> tuple[list[dict], bool]:
+    """组装修订行；返回 (lines, allow_unit_cost_write)。"""
+    if allow_cost:
+        by_sub = {str(s["line_no"]): s for s in submitted}
+        lines = []
+        seen: set[str] = set()
+        for prev in existing.get("lines") or []:
+            key = str(prev["line_no"])
+            if key in by_sub:
+                lines.append(by_sub[key])
+                seen.add(key)
+            else:
+                lines.append({
+                    "line_no": prev["line_no"],
+                    "item_id": prev["item_id"],
+                    "quantity": prev["quantity"],
+                    "unit": prev["unit"],
+                    "factor": prev["factor"],
+                    "unit_cost": prev.get("unit_cost"),
+                    "note": prev.get("note"),
+                })
+        for key, raw in by_sub.items():
+            if key not in seen:
+                lines.append(raw)
+        return lines, True
+    lines = merge_nocost_revise_lines(existing.get("lines") or [], submitted)
+    return lines, any(ln.get("unit_cost") is not None for ln in lines)
 
 
 @bp.route("/procurement/orders/<int:po_id>/revise", methods=["POST"])
@@ -203,11 +225,19 @@ def po_detail(po_id: int):
 def po_revise(po_id: int):
     master = get_master_db()
     allow_cost = _allow_unit_cost()
+    began = False
     try:
+        # 同事务读改写：避免默认 deferred 下先读后写被并发有成本修订覆盖。
+        master.execute("BEGIN IMMEDIATE")
+        began = True
         existing = get_purchase_order(master, po_id=po_id, include_cost=True)
         if existing["warehouse_code"] != _warehouse_code():
             flash("越仓：无权修订")
+            master.rollback()
             return redirect(url_for("gene_procurement.po_list"))
+        expected = request.form.get("updated_at")
+        if expected is not None and str(existing.get("updated_at") or "") != str(expected):
+            raise PurchaseOrderError("po_revision_conflict", "po_revision_conflict")
         submitted = [{
             "line_no": request.form.get("line_no") or "01",
             "item_id": request.form.get("item_id"),
@@ -217,33 +247,9 @@ def po_revise(po_id: int):
             "unit_cost": request.form.get("unit_cost") if allow_cost else None,
             "note": request.form.get("line_note"),
         }]
-        if allow_cost:
-            # 有成本权：表单行覆盖同号行，其余既有行保留（多行草稿）。
-            by_sub = {str(s["line_no"]): s for s in submitted}
-            lines = []
-            seen = set()
-            for prev in existing.get("lines") or []:
-                key = str(prev["line_no"])
-                if key in by_sub:
-                    lines.append(by_sub[key])
-                    seen.add(key)
-                else:
-                    lines.append({
-                        "line_no": prev["line_no"],
-                        "item_id": prev["item_id"],
-                        "quantity": prev["quantity"],
-                        "unit": prev["unit"],
-                        "factor": prev["factor"],
-                        "unit_cost": prev.get("unit_cost"),
-                        "note": prev.get("note"),
-                    })
-            for key, raw in by_sub.items():
-                if key not in seen:
-                    lines.append(raw)
-            write_cost = True
-        else:
-            lines = merge_nocost_revise_lines(existing.get("lines") or [], submitted)
-            write_cost = any(ln.get("unit_cost") is not None for ln in lines)
+        lines, write_cost = _build_revise_lines(
+            existing=existing, submitted=submitted, allow_cost=allow_cost,
+        )
         order = revise_draft_purchase_order(
             master,
             po_id=po_id,
@@ -254,9 +260,16 @@ def po_revise(po_id: int):
             allow_unit_cost=write_cost,
         )
         master.commit()
+        began = False
     except PurchaseOrderError as exc:
+        if began:
+            master.rollback()
         flash(f"修订失败：{exc.code}")
         return redirect(url_for("gene_procurement.po_detail", po_id=po_id))
+    except Exception:
+        if began:
+            master.rollback()
+        raise
     flash(f"已修订草稿 {order['po_no']}")
     return redirect(url_for("gene_procurement.po_detail", po_id=po_id))
 
