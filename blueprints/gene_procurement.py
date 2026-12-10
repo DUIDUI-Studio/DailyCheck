@@ -195,17 +195,22 @@ def po_revise(po_id: int):
     master = get_master_db()
     allow_cost = _allow_unit_cost()
     try:
-        existing = get_purchase_order(master, po_id=po_id, include_cost=allow_cost)
+        # 无成本权仍须服务端读出既有 unit_cost，修订时原样保留，避免整行重建时被静默清空。
+        existing = get_purchase_order(master, po_id=po_id, include_cost=True)
         if existing["warehouse_code"] != _warehouse_code():
             flash("越仓：无权修订")
             return redirect(url_for("gene_procurement.po_list"))
+        preserved_cost = (
+            existing["lines"][0].get("unit_cost") if existing.get("lines") else None
+        )
+        unit_cost = request.form.get("unit_cost") if allow_cost else preserved_cost
         lines = [{
             "line_no": request.form.get("line_no") or "01",
             "item_id": request.form.get("item_id"),
             "quantity": request.form.get("quantity"),
             "unit": request.form.get("unit") or "件",
             "factor": request.form.get("factor") or 1,
-            "unit_cost": request.form.get("unit_cost") if allow_cost else None,
+            "unit_cost": unit_cost,
             "note": request.form.get("line_note"),
         }]
         order = revise_draft_purchase_order(
@@ -215,7 +220,8 @@ def po_revise(po_id: int):
             now=_now(),
             note=request.form.get("note"),
             lines=lines,
-            allow_unit_cost=allow_cost,
+            # 有成本权可改写；无成本权仅允许写回服务端保留值（不取表单）。
+            allow_unit_cost=True if allow_cost or preserved_cost is not None else False,
         )
         master.commit()
     except PurchaseOrderError as exc:

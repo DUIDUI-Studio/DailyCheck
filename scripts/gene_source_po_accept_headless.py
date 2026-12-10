@@ -257,10 +257,23 @@ def _run_flask_client(db_dir: Path) -> dict:
         "source_kind": "external_mirror", "doc_no": "WMS-NC-1",
         "line_no": "01", "item_id": str(seed["item_id"]),
     }, follow_redirects=True)
+    kinds = {
+        r[0] for r in sqlite3.connect(str(seed["master"])).execute(
+            "SELECT source_kind FROM inbound_source_lines"
+        )
+    }
+    assert "external_mirror" in kinds
+    qty_before = sqlite3.connect(str(seed["pilot"])).execute(
+        "SELECT quantity FROM items WHERE id=?", (seed["item_id"],)
+    ).fetchone()[0]
     client.post("/procurement/inbound", data={
         "doc_no": "WMS-NC-1", "line_no": "01", "item_id": str(seed["item_id"]),
         "quantity": "2", "factor": "1", "batch_code": "LOT-NC",
     }, follow_redirects=True)
+    qty_after = sqlite3.connect(str(seed["pilot"])).execute(
+        "SELECT quantity FROM items WHERE id=?", (seed["item_id"],)
+    ).fetchone()[0]
+    assert float(qty_after) == float(qty_before) + 2.0
 
     # rollback
     login(seed["admin_id"], seed["pilot_id"])
@@ -402,6 +415,15 @@ def run_playwright(base_url: str, seed: dict) -> dict:
         page.select_option('select[name="item_id"]', str(seed["item_id"]))
         page.click('button[type="submit"]')
         page.wait_for_load_state("networkidle")
+        kinds = {
+            r[0] for r in sqlite3.connect(str(seed["master"])).execute(
+                "SELECT source_kind FROM inbound_source_lines"
+            )
+        }
+        assert "external_mirror" in kinds, kinds
+        qty_before = sqlite3.connect(str(seed["pilot"])).execute(
+            "SELECT quantity FROM items WHERE id=?", (seed["item_id"],)
+        ).fetchone()[0]
         page.goto(f"{base}/procurement/inbound", wait_until="networkidle")
         page.fill('input[name="doc_no"]', "WMS-NC-1")
         page.fill('input[name="line_no"]', "01")
@@ -411,7 +433,12 @@ def run_playwright(base_url: str, seed: dict) -> dict:
         page.fill('input[name="batch_code"]', "LOT-NC")
         page.click('button[type="submit"]')
         page.wait_for_load_state("networkidle")
+        qty_after = sqlite3.connect(str(seed["pilot"])).execute(
+            "SELECT quantity FROM items WHERE id=?", (seed["item_id"],)
+        ).fetchone()[0]
+        assert float(qty_after) == float(qty_before) + 2.0, (qty_before, qty_after)
         observed["checks"]["g04_source_inbound"] = True
+        observed["g04_qty"] = float(qty_after)
 
         # rollback（同一抽屉 change-role）
         _login(page, base, seed["admin_user"], seed["admin_pass"], "wh_005")

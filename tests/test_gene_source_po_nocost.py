@@ -33,6 +33,8 @@ def nocost_env(tmp_path, monkeypatch):
 
     monkeypatch.setenv("DAILYCHECK_DB_DIR", str(db_dir))
     monkeypatch.setenv("DAILYCHECK_SECRET_KEY", "test")
+    audit_log.write_text("", encoding="utf-8")
+    audit_log.chmod(0o600)
     monkeypatch.setenv("DAILYCHECK_ADMIN_AUDIT_LOG", str(audit_log))
     import config as config_module
     import db as db_module
@@ -45,6 +47,7 @@ def nocost_env(tmp_path, monkeypatch):
     db_module.MASTER_DB = master
     db_module.WAREHOUSE_DB_DIR = wh_dir
     monkeypatch.setattr(audit_pure, "ADMIN_AUDIT_LOG", audit_log)
+    monkeypatch.setattr(audit_pure, "_CONFIGURED_AUDIT_LOG", audit_log)
 
     init_master_db()
     init_warehouse_db(pilot)
@@ -209,3 +212,39 @@ def test_source_and_inbound_remain(nocost_env):
         "SELECT quantity FROM items WHERE id=1"
     ).fetchone()[0]
     assert float(qty) == 7.0
+
+
+def test_revise_preserves_existing_cost_without_cost_view(nocost_env):
+    """无成本权修订不得清空既有（由有成本权角色写入的）unit_cost。"""
+    client = nocost_env["client"]
+    master = nocost_env["master"]
+    # costful 先建带成本的草稿
+    nocost_env["login"](3, nocost_env["pilot_id"])
+    client.post("/procurement/orders/new", data={
+        "supplier_id": str(nocost_env["supplier_id"]),
+        "item_id": "1", "quantity": "2", "unit": "件", "factor": "1",
+        "unit_cost": "4.5", "line_no": "01",
+    }, follow_redirects=True)
+    po_id = sqlite3.connect(master).execute(
+        "SELECT id FROM purchase_orders ORDER BY id DESC LIMIT 1"
+    ).fetchone()[0]
+    assert sqlite3.connect(master).execute(
+        "SELECT unit_cost FROM purchase_order_lines WHERE po_id=?", (po_id,),
+    ).fetchone()[0] == 4.5
+
+    nocost_env["login"](1, nocost_env["pilot_id"])
+    client.post("/users/2/change-role", data={
+        "warehouse_id": "1", "role": "gene_source_po",
+    })
+    nocost_env["login"](2, nocost_env["pilot_id"])
+    # 尝试注入成本也应被忽略；既有成本保留
+    client.post(f"/procurement/orders/{po_id}/revise", data={
+        "item_id": "1", "quantity": "3", "unit": "件", "factor": "1",
+        "unit_cost": "99", "line_no": "01",
+    }, follow_redirects=True)
+    row = sqlite3.connect(master).execute(
+        "SELECT quantity, unit_cost FROM purchase_order_lines WHERE po_id=?",
+        (po_id,),
+    ).fetchone()
+    assert float(row[0]) == 3.0
+    assert float(row[1]) == 4.5
