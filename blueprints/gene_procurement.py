@@ -203,6 +203,18 @@ def _build_revise_lines(*, existing: dict, submitted: list[dict], allow_cost: bo
     return lines, any(ln.get("unit_cost") is not None for ln in lines)
 
 
+# 内部仍用 priced_line_*；页面统一中性提示，避免无成本角色从回执推断是否已录成本。
+_REVISE_FLASH_NEUTRAL = {
+    "priced_line_item_locked": "修订失败：该明细不可改品项",
+    "priced_line_basis_locked": "修订失败：该明细不可改单位或换算",
+    "priced_line_required": "修订失败：请保留原明细行号后重试",
+}
+
+
+def _revise_flash_message(code: str) -> str:
+    return _REVISE_FLASH_NEUTRAL.get(code, f"修订失败：{code}")
+
+
 @bp.route("/procurement/orders/<int:po_id>/revise", methods=["POST"])
 @require_permission("procurement.po.manage")
 def po_revise(po_id: int):
@@ -247,7 +259,7 @@ def po_revise(po_id: int):
     except PurchaseOrderError as exc:
         if began:
             master.rollback()
-        flash(f"修订失败：{exc.code}")
+        flash(_revise_flash_message(exc.code))
         return redirect(url_for("gene_procurement.po_detail", po_id=po_id))
     except Exception:
         if began:

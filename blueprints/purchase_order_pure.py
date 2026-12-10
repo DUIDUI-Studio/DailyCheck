@@ -369,18 +369,18 @@ def merge_nocost_revise_lines(
 
         if priced:
             assert prev is not None
-            # 错误码刻意中性，避免无成本角色从回执推断「是否已录成本」。
+            # 内部码保留 priced_line_*；Web 层另做中性回显，避免无成本角色从页面推断是否已录成本。
             if int(prev["item_id"]) != iid:
                 raise PurchaseOrderError(
-                    "revise_line_locked", "revise_line_locked",
+                    "priced_line_item_locked", "priced_line_item_locked",
                 )
             if str(prev["unit"]) != unit_text:
                 raise PurchaseOrderError(
-                    "revise_line_basis_locked", "revise_line_basis_locked",
+                    "priced_line_basis_locked", "priced_line_basis_locked",
                 )
             if float(prev["factor"]) != fac:
                 raise PurchaseOrderError(
-                    "revise_line_basis_locked", "revise_line_basis_locked",
+                    "priced_line_basis_locked", "priced_line_basis_locked",
                 )
             merged[ln] = {
                 "line_no": ln,
@@ -412,14 +412,14 @@ def merge_nocost_revise_lines(
         # 仅当本次提交完全不覆盖任何既有行号、却又存在已计价行时，视为删除/换号顶替。
         if priced_nos and submitted_nos.isdisjoint(existing_nos):
             raise PurchaseOrderError(
-                "revise_line_required", "revise_line_required",
+                "priced_line_required", "priced_line_required",
             )
         # 原已计价行号未出现在 submitted，且 submitted 含新行号 → 换号顶替删除
         new_nos = submitted_nos - existing_nos
         omitted_priced = priced_nos - submitted_nos
         if new_nos and omitted_priced:
             raise PurchaseOrderError(
-                "revise_line_required", "revise_line_required",
+                "priced_line_required", "priced_line_required",
             )
 
     for ln, prev in by_no.items():

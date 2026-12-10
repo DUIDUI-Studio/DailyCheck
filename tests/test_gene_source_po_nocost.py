@@ -254,8 +254,10 @@ def test_revise_preserves_existing_cost_without_cost_view(nocost_env):
         "unit_cost": "99", "line_no": "01",
     }, follow_redirects=True)
     assert denied.status_code == 200
-    assert b"revise_line_locked" in denied.data
+    # Web 中性提示；内部码 priced_line_* 不得出现在页面
+    assert "该明细不可改品项".encode() in denied.data
     assert b"priced_line_" not in denied.data
+    assert b"revise_line_" not in denied.data
     row = sqlite3.connect(master).execute(
         "SELECT item_id, quantity, unit_cost FROM purchase_order_lines WHERE po_id=?",
         (po_id,),
