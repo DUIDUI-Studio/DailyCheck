@@ -760,6 +760,9 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except Exception:
-        print('{"error":"relay_denied_or_unconfirmed"}')
+    except Exception as exc:
+        # Finite denial stage only; success path and all require()/sign gates unchanged.
+        from scripts.prod_agent.relay_stage_classify import denial_receipt
+
+        print(canonical(denial_receipt(exc)).decode())
         raise SystemExit(1) from None

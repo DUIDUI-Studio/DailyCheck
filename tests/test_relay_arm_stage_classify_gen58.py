@@ -142,7 +142,7 @@ def test_field_symptom_repro_rejects_at_green_readback_not_observation():
         ("stale_observation", "stale_observation"),
         ("stale_ci", "stale_ci_or_phase"),
         ("routing_block", "routing_block"),
-        ("green_runtime", "green_runtime"),
+        ("green_runtime_health", "green_runtime_health"),
         ("green_corroboration", "green_corroboration"),
     ],
 )
@@ -151,7 +151,7 @@ def test_classifier_covers_arm_and_status_denials(fault, stage):
         "stale_observation": "stale observation receipt",
         "stale_ci": "already armed or stale CI",
         "routing_block": "rollback is blocked",
-        "green_runtime": "public MCP route landing unproven",
+        "green_runtime_health": "public MCP route landing unproven",
         "green_corroboration": "green readback could not corroborate observation",
     }
     assert classify_relay_denial(ValueError(reasons[fault])) == stage
@@ -192,7 +192,7 @@ def test_diagnosis_prefers_green_path_over_observation_for_field_shape():
     """Worker observation digest still matches sealed row; denial is post-receipt."""
     row = _verified_row()
     assert observation(row) == FIELD_OBSERVATION
-    # Observation gate would pass; only green identity mismatch rejects.
+    # Observation gate would pass; identity mismatch is green_readback if runtime returns.
     with pytest.raises(ValueError) as err:
         _arm_gates(
             row,
@@ -201,3 +201,7 @@ def test_diagnosis_prefers_green_path_over_observation_for_field_shape():
             live_green={**OBSERVED, "identity": "f" * 64},
         )
     assert classify_relay_denial(err.value) == "green_readback"
+    # Field timing (no probes at arm start) prefers pre-health live_route failure.
+    assert classify_relay_denial(
+        ValueError("runtime unit differs from the approved relay stage")
+    ) == "green_runtime_prehealth"

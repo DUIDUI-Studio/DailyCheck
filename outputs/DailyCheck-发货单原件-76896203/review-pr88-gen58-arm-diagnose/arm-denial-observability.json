@@ -1,0 +1,49 @@
+{
+  "ticket": "W2-261207-76896203",
+  "pr": 88,
+  "generation": 58,
+  "attempt": "361e4a96c0414e778d2c8e1241b21520",
+  "H": "dd1e0d48fda09cd85e76e5225f33b9e33727b536",
+  "B": "095b8a0d24c3764553fe99ac767a83be097f8101",
+  "production_action": "none",
+  "field_timing": {
+    "arm_at": 1796891646,
+    "arm_at_utc": "2026-12-10T08:34:06Z",
+    "sudo_wrapper_at": 1796891647,
+    "health_probes_near_arm": "absent",
+    "health_batch_approx_utc": "2026-12-10T08:34:56Z",
+    "green_mcp_pid": "stable_in_window",
+    "later_runtime_equals_observed": true,
+    "implication": "cannot presume sustained identity drift; arm window aligns with live_route pre-health (before _http)"
+  },
+  "live_route_stage_map": {
+    "prehealth_before_http": [
+      "nginx active color",
+      "literal release/tree",
+      "systemd process cwd/gids",
+      "_observed_candidate_manifest + unit byte compare",
+      "DB identity",
+      "verify_data shipment/env"
+    ],
+    "health_http": [
+      "direct 8091/5101 health",
+      "public 8080 nonce landing"
+    ],
+    "post_health": [
+      "identity digest vs row.observed (green_readback)"
+    ]
+  },
+  "observability": {
+    "vps_before_sha256": "59bc4a32c0dba30299af600f059378bfd994fcb8568df23535becfa74539c44f",
+    "vps_after_sha256": "83e02caec811ec58aead8a2bc03ec9f41a8fc3c70ebd2f22e222745dd5615b4a",
+    "worker_sha256": "c9ddd979150dee3440ef0134f91be6083eee9e4fa56e801e215e52346b3d9e75",
+    "vps_change": "denial stdout adds denied_stage via denial_receipt; gates unchanged",
+    "worker_change": "SSH rc!=0 → parse_relay_denial_stdout (finite keys/stages only) → relay_ssh_denied:<stage>; main prints denied_stage",
+    "adopted": false
+  },
+  "tests": [
+    "tests/test_relay_denial_client_parse.py",
+    "tests/test_relay_arm_stage_classify_gen58.py"
+  ],
+  "recorded_at": "2026-12-10T08:58:49.678251+00:00"
+}

@@ -140,7 +140,13 @@ class Worker:
             envelope["signature"] = sign(envelope, signing_key)
         wire = canonical(envelope) + b"\n"
         result = subprocess.run(cmd, input=wire + raw, env=SYSTEM_ENV, timeout=72,
-                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True)
+                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False)
+        if result.returncode != 0:
+            from scripts.prod_agent.relay_stage_classify import parse_relay_denial_stdout
+
+            # Strict finite stage only — never surface raw SSH/exception text.
+            stage = parse_relay_denial_stdout(result.stdout or b"")
+            raise ValueError("relay_ssh_denied:" + stage)
         value = strict_json_loads(result.stdout, max_bytes=MAX_CONTROL)
         require(isinstance(value, dict) and value.get("target") == self.expected,
                 "SSH receipt binding mismatch")
@@ -446,6 +452,17 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except Exception:
-        print('{"error":"worker_denied_or_reconciliation_required"}')
+    except Exception as exc:
+        from scripts.prod_agent.relay_stage_classify import DENIED_STAGES
+
+        stage = "unclassified"
+        text = str(exc)
+        if text.startswith("relay_ssh_denied:"):
+            token = text.split(":", 1)[1]
+            if token in DENIED_STAGES:
+                stage = token
+        print(canonical({
+            "error": "worker_denied_or_reconciliation_required",
+            "denied_stage": stage,
+        }).decode())
         raise SystemExit(1) from None

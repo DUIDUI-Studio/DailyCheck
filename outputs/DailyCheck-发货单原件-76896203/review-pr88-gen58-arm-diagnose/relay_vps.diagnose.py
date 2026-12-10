@@ -761,11 +761,8 @@ if __name__ == "__main__":
     try:
         main()
     except Exception as exc:
-        # Opt-in stage class only; success path and all require() gates unchanged.
-        from scripts.prod_agent.relay_stage_classify import classify_relay_denial
+        # Finite denial stage only; success path and all require()/sign gates unchanged.
+        from scripts.prod_agent.relay_stage_classify import denial_receipt
 
-        print(canonical({
-            "error": "relay_denied_or_unconfirmed",
-            "denied_stage": classify_relay_denial(exc),
-        }).decode())
+        print(canonical(denial_receipt(exc)).decode())
         raise SystemExit(1) from None
