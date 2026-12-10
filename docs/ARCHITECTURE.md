@@ -1664,6 +1664,7 @@ content digest 相等；noop/错误/更新泄漏（即使行数未变）/缺日�
 绑定读回密封候选（#85/gen57 与后续 attempt 同源；非 green / 非上述阶段仍走 `_owned`
 写门禁）。`tests/test_relay_observed_candidate_readback.py` 覆盖正常绑定与
 wrong head/tree/target/generation/attempt/lock/receipt/phase 拒绝。
+可选诊断：`relay_stage_classify.classify_relay_denial` 将 SSH rc=1 的 require 原因映射为稳定阶段名（不改写门禁）；gen58 arm 隔离见 `tests/test_relay_arm_stage_classify_gen58.py`。
 专用 `GitHubGProdGate` 在父进程和实际 HTTP child 中再次验证既有 durable intent、候选/
 proof/request digest、policy epoch 和 App/install identity；H/G child 上下文分离并共用原
 响应校验/fence 生命周期。只有原 reconcile 的实际 main/runtime/PR merge=G 可写锚点。

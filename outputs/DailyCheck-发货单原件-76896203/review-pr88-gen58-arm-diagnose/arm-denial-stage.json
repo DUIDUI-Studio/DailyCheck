@@ -1,0 +1,42 @@
+{
+  "ticket": "W2-261207-76896203",
+  "pr": 88,
+  "generation": 58,
+  "attempt": "361e4a96c0414e778d2c8e1241b21520",
+  "H": "dd1e0d48fda09cd85e76e5225f33b9e33727b536",
+  "B": "095b8a0d24c3764553fe99ac767a83be097f8101",
+  "production_action": "none",
+  "installed": {
+    "relay_pipeline.py": "239956fc4641db10025a8617a781f79a8c5559eef2b3f6a63112959cd091f763",
+    "relay_vps.py": "59bc4a32c0dba30299af600f059378bfd994fcb8568df23535becfa74539c44f"
+  },
+  "field": {
+    "observe_seconds": 603,
+    "samples": 19,
+    "status_before_finalize": "verified/live=true",
+    "arm_rc": 1,
+    "worker": "pre_arm_at set; post_at/intent absent",
+    "server_after": "verified; no intent",
+    "abort_receipt": "6431d0cf-8209-40b6-9390-c7b98a8b184c",
+    "observation": "d972f40d06578e9fafe589f5cbe53d00c5affb55286ef0e0681f4a3079525423"
+  },
+  "isolated_conclusion": {
+    "rejected_stage": "green_readback (or green_runtime/green_corroboration on live_route)",
+    "not_rejected_at": [
+      "stale_observation",
+      "stale_ci_or_phase",
+      "signature",
+      "confirm/settle"
+    ],
+    "why": "Field observation digest still matches exact verified row with source; arm failed before _set(armed) so phase stayed verified; intermittent status rc=1 shares the green live_route/readback path; confirm never reached."
+  },
+  "diagnostic_overlay": {
+    "adopted": false,
+    "baseline_relay_vps": "59bc4a32c0dba30299af600f059378bfd994fcb8568df23535becfa74539c44f",
+    "diagnose_relay_vps": "ae1f1f5057a1500e9d09873dbd061e048381b4444f070196faebefebc110e62c",
+    "change": "denial JSON gains denied_stage only; all require()/sign/verify gates unchanged",
+    "rollback": "restore relay_vps.py to 59bc4a32…"
+  },
+  "tests": "tests/test_relay_arm_stage_classify_gen58.py",
+  "recorded_at": "2026-12-10T08:42:42.443376+00:00"
+}

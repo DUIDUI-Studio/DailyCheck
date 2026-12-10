@@ -41,12 +41,32 @@ from scripts.prod_agent.relay_protocol import (
     target,
     verify,
 )
+from scripts.prod_agent.release_docs import verify_document_history
 
 ENTRY = "import runpy,sys;sys.path.insert(0,sys.argv.pop(1));runpy.run_module(sys.argv.pop(1),run_name='__main__')"
 MARKER = ds.NATIVE_GUARD_FILENAME
 STAGES = ("up", "verify", "promote", "switch")
 MINIMUM = 600
 TERMINAL = {"settled", "rolled_back", "rejected"}
+FAILURE_CLASSES = frozenset({
+    "observation_read_failed",
+    "runtime_continuity_changed",
+    "stage_helper_failed",
+    "routing_switch_blocked",
+    "unclassified_stage_failure",
+})
+
+
+def classify_stage_failure(exc: BaseException) -> str:
+    """Map StageFailure text to a closed private enum. Never returns free text."""
+    reason = str(exc)
+    if reason == "observation read failed":
+        return "observation_read_failed"
+    if reason == "runtime continuity changed":
+        return "runtime_continuity_changed"
+    if reason in STAGES or reason == "rollback":
+        return "stage_helper_failed"
+    return "unclassified_stage_failure"
 
 
 class Server:
@@ -54,6 +74,7 @@ class Server:
         self.profile_path = Path(profile_path)
         self.profile, self.fixture = secure_profile(self.profile_path, fixture_root)
         self.expected = target(self.profile["target"])
+        require(hex_id(self.runtime_base, 40), "protected runtime base required")
         self.directory = self.path("state", private=True)
         self.seed = self.path("seed", private=True)
         self.authority = self.path("authority")
@@ -78,6 +99,14 @@ class Server:
     def path(self, key, private=False):
         return protected_path(Path(self.profile[key]), os.geteuid(),
                               anchor=self.fixture, private=private)
+
+    @property
+    def runtime_base(self):
+        return self.profile.get("runtime_base", self.expected["base"])
+
+    def verify_runtime_base(self):
+        verify_document_history(self.seed, self.runtime_base, self.expected["base"],
+                                self.profile.get("ci_maintenance"))
 
     def state(self):
         return ds.load_state(self.directory, strict=True)
@@ -135,7 +164,8 @@ class Server:
             from scripts.prod_agent.relay_pipeline import live_route
             value = live_route(self, role)
         require(isinstance(value, dict) and set(value) == {"sha", "route", "identity"}
-                and value["sha"] == self.expected["head" if role in {"green", "candidate-standby"} else "base"]
+                and value["sha"] == (self.expected["head"] if role in {"green", "candidate-standby"}
+                                     else self.runtime_base)
                 and value["route"] in ({"blue", "green"} if role == "previous" else
                                     {"blue"} if role == "standby" else
                                     {"green"} if role == "candidate-standby" else {role})
@@ -176,6 +206,7 @@ class Server:
                 and hex_id(envelope["bundle_sha256"], 64)
                 and hashlib.sha256(raw).hexdigest() == envelope["bundle_sha256"], "bundle framing")
         objects.bundle_header(raw, self.expected)
+        self.verify_runtime_base()
         with lock_file(self.directory, ds.ATTEMPT_LOCK_FILENAME) as owner:
             fd = owner.fileno()
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -185,7 +216,7 @@ class Server:
                 require(not ds.native_blocked(self.directory, state) and state.get("native_queue") is None
                         and state["lock"] is None
                         and self.expected["generation"] == state["generation"] + 1
-                        and previous.get("sha") == self.expected["base"]
+                        and previous.get("sha") == self.runtime_base
                         and positive(previous.get("generation"))
                         and previous["generation"] <= state["generation"]
                         and (state.get("last_evicted") is None
@@ -231,7 +262,12 @@ class Server:
 
     def _admissible_head(self, state, ci):
         expected = self.expected
-        failed = ds.failed_head_status(state, expected["pr"], expected["head"], self.deployment())
+        # Re-check release_root/<H> on every admission; settlement-time markers
+        # alone must not clear failed-head while a residual candidate remains.
+        failed = ds.failed_head_status(
+            state, expected["pr"], expected["head"], self.deployment(),
+            release_absent=self._candidate_unmaterialized(),
+        )
         retry = self.profile.get("verified_retry")
         if retry is None:
             return failed is None
@@ -246,10 +282,33 @@ class Server:
         journal = prior.get("journal") or []
         stage = retry.get("failed_stage")
         decision = retry.get("recovery_decision")
-        allowed = {"verify": ["up", "verify"], "promote": ["up", "verify", "promote"]}
+        archived_observe = stage == "observe" and self._pr85_archived_observe_retry(
+            state, old, prior, publication, decision)
+        definitions = {"verify": ["up", "verify"], "promote": ["up", "verify", "promote"],
+                       "preflight": [*STAGES, "observe"]}
+        if archived_observe:
+            definitions["observe"] = [*STAGES, "observe"]
+        stages = definitions.get(stage)
+        if not stages or [entry["stage"] for entry in journal] != stages:
+            return False
+        if stage == "preflight":
+            # Signed abort from verified: no server write intent and no remote
+            # merge. The complete prior observation distinguishes this path
+            # from preflight rejection before deployment.
+            observed = prior.get("observed") or {}
+            if (prior.get("rejection") is not None or observed.get("sha") != expected["head"]
+                    or observed.get("route") != "green" or not hex_id(observed.get("identity"), 64)
+                    or not isinstance(prior.get("observation_seconds"), int)
+                    or prior["observation_seconds"] < MINIMUM
+                    or not isinstance(prior.get("samples"), int) or prior["samples"] < 2):
+                return False
+            completed = journal
+        else:
+            if "completed_at" in journal[-1]:
+                return False
+            completed = journal[:-1]
         return (
             isinstance(decision, str) and decision.startswith("A-") and hex_id(decision[2:], 32)
-            and stage in allowed
             and retry == {"previous_attempt": previous, "previous_receipt": prior.get("receipt"),
                           "failed_stage": stage, "ci_sha256": ci, "recovery_decision": decision}
             and type(number) is int and number == state["generation"] == expected["generation"] - 1
@@ -257,14 +316,46 @@ class Server:
             and old == {**expected, "generation": number, "attempt": previous}
             and prior.get("ci") == ci and prior.get("phase") == "rolled_back"
             and prior.get("failed_stage") == stage and "intent" not in prior
-            and [entry["stage"] for entry in journal] == allowed[stage]
             and all(type(entry.get("completed_at")) is int
-                    and entry["completed_at"] >= entry["started_at"] for entry in journal[:-1])
-            and "completed_at" not in journal[-1]
+                    and entry["completed_at"] >= entry["started_at"] for entry in completed)
             and previous == last.get("outcome_id") and last.get("result") == "failed"
             and state["outcomes"][previous]["public_receipt"] == prior.get("receipt")
-            and publication.get("state") == "linked" and positive(publication.get("comment_id"))
+            and (archived_observe
+                 or publication.get("state") == "linked" and positive(publication.get("comment_id")))
         )
+
+    def _pr85_archived_observe_retry(self, state, old, prior, publication, decision):
+        """Recognize the owner's archived fence for one exact replacement attempt."""
+        attempt = "3ff4ed11146d48ca9292df147dd6e627"
+        receipt = "7a4fc735-0b1c-4b26-ac0e-f271741b18b7"
+        if not (
+            decision == "A-15a5f5e9e6c94128af7a219199039479"
+            and self.expected["attempt"] == "d940d12a5ac3465ebf674e82af41bc3b"
+            and old.get("pr") == 85 and old.get("generation") == 56
+            and old.get("head") == "095b8a0d24c3764553fe99ac767a83be097f8101"
+            and old.get("attempt") == attempt and prior.get("receipt") == receipt
+            and publication.get("state") == "uncertain" and publication.get("comment_id") == 0
+            and not (self.directory / MARKER).exists()
+        ):
+            return False
+        archive = self.directory / ("owner-emergency-pr85-gen56-" + attempt)
+        try:
+            archived_guard = checked_file(archive / MARKER)
+            archived_state = checked_file(archive / "state.before.json")
+            result = read_file(checked_file(archive / "result.json"))
+            archived = archived_state.read_bytes()
+            return (
+                result.get("authorization") == "A-596af80691b64679bd37faf6af5fb47c"
+                and result.get("ticket") == "W2-261202-80305B71"
+                and result.get("attempt") == attempt and result.get("receipt") == receipt
+                and result.get("guard_archived") is True and result.get("native_blocked") is False
+                and result.get("guard_sha256") == hashlib.sha256(archived_guard.read_bytes()).hexdigest()
+                and result.get("state_sha256") == hashlib.sha256(archived).hexdigest()
+                and read_file(archived_guard) == {"version": 1, "relay": digest(old)}
+                and strict_json_loads(archived, max_bytes=16 * 1024 * 1024) == state
+            )
+        except (OSError, ValueError, AttributeError, TypeError):
+            return False
 
     def deployment(self):
         return {"provider": "github", "host": "github.com", "repository": REPO,
@@ -298,6 +389,9 @@ class Server:
         self._set(stage_pid=os.getpid(), stage_started_at=ds.now_epoch())
         try:
             repo = self._select_objects(row["bundle"])
+            require(row["previous_deployed"]["sha"] == self.runtime_base,
+                    "protected runtime base changed")
+            self.verify_runtime_base()
             previous = self.runtime("previous")
             rollback_route = self.runtime("standby")
             self.stage_preflight(repo)
@@ -346,21 +440,26 @@ class Server:
         except RoutingSwitchBlocked as exc:
             self._set(failed_stage=stage,
                       routing_block={"stage": stage, "reason": str(exc), "at": ds.now_epoch()})
-        except StageFailure:
-            self.rollback(stage, fd)
+        except StageFailure as exc:
+            self.rollback(stage, fd, failure_class=classify_stage_failure(exc))
 
     def stage_preflight(self, repo):
         if not self.fixture:
             from scripts.prod_agent.relay_pipeline import RelayPipeline
             RelayPipeline(self).prepare(repo)
 
-    def rollback(self, stage, fd, rejection=None):
+    def rollback(self, stage, fd, rejection=None, *, failure_class=None):
         with ds.state_transaction(self.directory):
             row, _ = self.owned(self.state())
             require(row["phase"] in {"staging", "verified"}
                     or row["phase"] == "armed" and rejection is not None,
                     "rollback after write intent denied")
-        self._set(phase="rollback_started", failed_stage=stage, rejection=rejection)
+        facts = {"phase": "rollback_started", "failed_stage": stage, "rejection": rejection}
+        if failure_class is not None:
+            require(failure_class in FAILURE_CLASSES, "unknown failure class")
+            facts["failure_class"] = failure_class
+            facts["failure_at"] = ds.now_epoch()
+        self._set(**facts)
         try:
             self.stage("rollback")
         except RoutingSwitchBlocked as exc:
@@ -372,6 +471,24 @@ class Server:
             raise
         require(self.runtime("blue") == row["rollback_runtime"], "blue rollback not confirmed")
         self.finish("rolled_back", stage, fd)
+
+    def _candidate_unmaterialized(self) -> bool:
+        """True only when release_root/<H> is verifiably absent. Never raises.
+
+        Validate the protected parent, then reuse release_candidate_absent so
+        admission and settlement share one FileNotFoundError-only rule.
+        """
+        profile = getattr(self, "profile", None)
+        expected = getattr(self, "expected", None)
+        if (not isinstance(profile, dict) or "release_root" not in profile
+                or not isinstance(expected, dict)
+                or not isinstance(expected.get("head"), str) or not expected["head"]):
+            return False
+        try:
+            parent = self.path("release_root")
+        except (KeyError, OSError, ValueError, TypeError):
+            return False
+        return ds.release_candidate_absent(parent, expected["head"])
 
     def finish(self, phase, stage, fd, remote=None):
         require(ds.process_lock_fd() == fd, "settlement fence")
@@ -386,6 +503,13 @@ class Server:
             relay_publication.freeze(outcome)
             row.update(phase=phase, finished_at=ds.now_epoch(), receipt=outcome["public_receipt"],
                        remote=remote, failed_stage=None if result == "success" else stage)
+            if phase == "rejected" and stage == "candidate":
+                # Settlement always completes. Proof is separate: mark true only
+                # when journal is empty and candidate dir is verifiably absent;
+                # missing evidence / path errors / existing dirs mark false.
+                row["preparation_refusal"] = (
+                    row.get("journal") == [] and self._candidate_unmaterialized()
+                )
             if result == "success":
                 state["deployed"] = {"sha": self.expected["head"], "pr": self.expected["pr"],
                     "at": row["finished_at"], "generation": self.expected["generation"],
@@ -400,6 +524,37 @@ class Server:
             if phase == "rejected":
                 (self.directory / MARKER).unlink()
                 sync_dir(self.directory)
+
+    def _stockout_at(self, repo, sha, *, tree=None):
+        return objects.stockout_release(repo, sha, tree=tree)
+
+    def _head_stockout_presence(self):
+        """Prove H stockout from protected local seed objects only.
+
+        Pin H against the configured tree before trusting ls-tree. This read-only
+        probe stays inside Lucy's ~8s caller bound: it never starts an anonymous
+        Git fetch (start/prepare keep their own fetch deadlines unchanged).
+        Missing or unverifiable local H returns None → objects_unavailable.
+        """
+        return self._stockout_at(self.seed, self.expected["head"],
+                                 tree=self.expected["tree"])
+
+    def _dispatch_objects_available(self):
+        try:
+            base = self._stockout_at(self.seed, self.expected["base"])
+            return base is not None and (base or self._head_stockout_presence() is not None)
+        except ValueError:
+            return False
+
+    def dispatch_readiness(self):
+        """Keep the signed receipt and object precheck without a stockout-write gate."""
+        self.source()
+        result = {"target": self.expected}
+        if not self._dispatch_objects_available():
+            result.update(readiness="unavailable", reason="objects_unavailable")
+            return result
+        result["readiness"] = "not_applicable"
+        return result
 
     def status(self):
         with ds.state_transaction(self.directory):
@@ -530,7 +685,7 @@ class Server:
             verify(envelope, signers, self.directory)
         if op == "start":
             return self.admit(envelope, raw)
-        fields = {"status": set(), "arm": {"observation", "ci"},
+        fields = {"status": set(), "dispatch_readiness": set(), "arm": {"observation", "ci"},
                   "abort": {"observation", "remote"},
                   "reject": {"observation", "intent", "reason", "remote"},
                   "settle": {"observation", "intent", "remote"},
@@ -540,6 +695,8 @@ class Server:
                 "unsupported relay operation")
         if op == "status":
             return self.status()
+        if op == "dispatch_readiness":
+            return self.dispatch_readiness()
         if op.startswith("report_"):
             return self.publication(envelope)
         return self.action(envelope)
