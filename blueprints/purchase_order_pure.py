@@ -404,16 +404,17 @@ def merge_nocost_revise_lines(
     # 保留未提交的既有行（含已计价）；单行表单只改目标行，其余明细原样留下。
     # 删除已计价行：若 submitted 用新行号「顶替」且未再提交原已计价行号 → 视为删除，拒绝。
     if submitted_nos and by_no:
+        existing_nos = set(by_no)
         priced_nos = {
             ln for ln, prev in by_no.items() if prev.get("unit_cost") is not None
         }
         # 仅当本次提交完全不覆盖任何既有行号、却又存在已计价行时，视为删除/换号顶替。
-        if priced_nos and submitted_nos.isdisjoint(by_no.keys()):
+        if priced_nos and submitted_nos.isdisjoint(existing_nos):
             raise PurchaseOrderError(
                 "priced_line_required", "priced_line_required",
             )
         # 原已计价行号未出现在 submitted，且 submitted 含新行号 → 换号顶替删除
-        new_nos = submitted_nos - by_no.keys()
+        new_nos = submitted_nos - existing_nos
         omitted_priced = priced_nos - submitted_nos
         if new_nos and omitted_priced:
             raise PurchaseOrderError(
