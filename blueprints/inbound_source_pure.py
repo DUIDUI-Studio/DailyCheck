@@ -1,11 +1,20 @@
-"""采购到货来源登记纯函数：external_mirror 受控写入与冲突规则。
+"""采购到货来源登记纯函数：external_mirror / paper_voucher 与冲突规则。
 
-不做采购审批流。正式登记仅允许 source_kind=external_mirror。
+不做采购审批流。
+- external_mirror：外仓/WMS 核对镜像（管理员或获准 Gene 登记；更正/跳过核验仍限管理员）
+- paper_voucher：无外部单号的内部纸质凭证（保留 external/batch 未知语义）
+- synthetic：仅隔离夹具，不经正式 UI 写入
+
 重复键：载荷完全一致 → 幂等；不一致且非更正 → 冲突拒写。
 """
 from __future__ import annotations
 
 from typing import Any
+
+SOURCE_EXTERNAL = "external_mirror"
+SOURCE_PAPER = "paper_voucher"
+SOURCE_SYNTHETIC = "synthetic"
+ALLOWED_REGISTER_KINDS = frozenset({SOURCE_EXTERNAL, SOURCE_PAPER})
 
 
 class InboundSourceError(ValueError):
@@ -90,9 +99,10 @@ def _same_business(existing: dict, candidate: dict) -> bool:
     return True
 
 
-def register_external_mirror(
+def register_inbound_source(
     master,
     *,
+    source_kind: object,
     doc_no: object,
     line_no: object,
     warehouse_code: object,
@@ -106,8 +116,12 @@ def register_external_mirror(
     note: object = None,
     correct: bool = False,
     correction_reason: object = None,
+    allow_correct: bool = True,
 ) -> dict:
-    """Insert or idempotent-replay an external_mirror row; optional audited correct."""
+    """Insert or idempotent-replay a typed inbound source row; optional audited correct."""
+    kind = _norm_text(source_kind, "source_kind")
+    if kind not in ALLOWED_REGISTER_KINDS:
+        raise InboundSourceError("invalid_source_kind", "invalid_source_kind")
     doc = _norm_text(doc_no, "doc_no")
     line = _norm_text(line_no, "line_no")
     wh = _norm_text(warehouse_code, "warehouse_code")
@@ -120,6 +134,13 @@ def register_external_mirror(
     if actor_id <= 0:
         raise InboundSourceError("invalid_actor", "invalid_actor")
 
+    # 纸单：外部单号/原厂批号可未知；强制内部凭证语义写在 note/source_ref。
+    if kind == SOURCE_PAPER:
+        if ref is None:
+            ref = "paper:external_doc_unknown"
+        if note_text is None:
+            note_text = "paper_voucher:external_batch_unknown"
+
     wh_row = master.execute(
         "SELECT code, tenant_id FROM warehouses WHERE code=?", (wh,),
     ).fetchone()
@@ -131,7 +152,7 @@ def register_external_mirror(
         "line_no": line,
         "warehouse_code": wh,
         "item_id": iid,
-        "source_kind": "external_mirror",
+        "source_kind": kind,
         "expected_qty": exp,
         "source_qty": sq,
         "source_unit": unit,
@@ -149,8 +170,8 @@ def register_external_mirror(
                (doc_no, line_no, warehouse_code, item_id, source_kind,
                 expected_qty, source_qty, source_unit, source_ref, note,
                 created_by, created_at, updated_by, updated_at)
-               VALUES (?, ?, ?, ?, 'external_mirror', ?, ?, ?, ?, ?, ?, ?, NULL, NULL)""",
-            (doc, line, wh, iid, exp, sq, unit, ref, note_text, actor_id, now),
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL)""",
+            (doc, line, wh, iid, kind, exp, sq, unit, ref, note_text, actor_id, now),
         )
         row = master.execute(
             "SELECT * FROM inbound_source_lines WHERE doc_no=? AND line_no=?",
@@ -159,10 +180,10 @@ def register_external_mirror(
         return {"applied": True, "replayed": False, "corrected": False, "row": _row_payload(row)}
 
     prev = _row_payload(existing)
-    if prev["source_kind"] != "external_mirror":
+    if prev["source_kind"] != kind:
         raise InboundSourceError(
             "source_kind_conflict",
-            "existing_row_is_not_external_mirror",
+            "existing_row_source_kind_mismatch",
         )
     if _same_business(prev, candidate):
         return {"applied": False, "replayed": True, "corrected": False, "row": prev}
@@ -171,6 +192,11 @@ def register_external_mirror(
         raise InboundSourceError(
             "source_register_conflict",
             "inbound_source_line_payload_mismatch",
+        )
+    if not allow_correct:
+        raise InboundSourceError(
+            "forbidden_source_correct",
+            "source_correction_requires_admin",
         )
     reason = _norm_text(correction_reason, "correction_reason")
     master.execute(
@@ -191,20 +217,115 @@ def register_external_mirror(
     return {"applied": True, "replayed": False, "corrected": True, "row": out}
 
 
-def list_external_mirrors(master, *, warehouse_code: str | None = None, limit: int = 100) -> list[dict]:
+def register_external_mirror(
+    master,
+    *,
+    doc_no: object,
+    line_no: object,
+    warehouse_code: object,
+    item_id: object,
+    actor_id: int,
+    now: str,
+    expected_qty: object = None,
+    source_qty: object = None,
+    source_unit: object = None,
+    source_ref: object = None,
+    note: object = None,
+    correct: bool = False,
+    correction_reason: object = None,
+    allow_correct: bool = True,
+) -> dict:
+    """Backward-compatible wrapper: register external_mirror only."""
+    return register_inbound_source(
+        master,
+        source_kind=SOURCE_EXTERNAL,
+        doc_no=doc_no,
+        line_no=line_no,
+        warehouse_code=warehouse_code,
+        item_id=item_id,
+        actor_id=actor_id,
+        now=now,
+        expected_qty=expected_qty,
+        source_qty=source_qty,
+        source_unit=source_unit,
+        source_ref=source_ref,
+        note=note,
+        correct=correct,
+        correction_reason=correction_reason,
+        allow_correct=allow_correct,
+    )
+
+
+def register_paper_voucher(
+    master,
+    *,
+    doc_no: object,
+    line_no: object,
+    warehouse_code: object,
+    item_id: object,
+    actor_id: int,
+    now: str,
+    expected_qty: object = None,
+    source_qty: object = None,
+    source_unit: object = None,
+    source_ref: object = None,
+    note: object = None,
+    correct: bool = False,
+    correction_reason: object = None,
+    allow_correct: bool = True,
+) -> dict:
+    """Register a paper/internal voucher source line (no WMS doc required)."""
+    return register_inbound_source(
+        master,
+        source_kind=SOURCE_PAPER,
+        doc_no=doc_no,
+        line_no=line_no,
+        warehouse_code=warehouse_code,
+        item_id=item_id,
+        actor_id=actor_id,
+        now=now,
+        expected_qty=expected_qty,
+        source_qty=source_qty,
+        source_unit=source_unit,
+        source_ref=source_ref,
+        note=note,
+        correct=correct,
+        correction_reason=correction_reason,
+        allow_correct=allow_correct,
+    )
+
+
+def list_inbound_sources(
+    master,
+    *,
+    warehouse_code: str | None = None,
+    source_kinds: tuple[str, ...] | None = None,
+    limit: int = 100,
+) -> list[dict]:
     limit = max(1, min(int(limit), 500))
+    kinds = source_kinds or (SOURCE_EXTERNAL, SOURCE_PAPER)
+    placeholders = ",".join("?" for _ in kinds)
     if warehouse_code:
         rows = master.execute(
-            """SELECT * FROM inbound_source_lines
-               WHERE source_kind='external_mirror' AND warehouse_code=?
-               ORDER BY created_at DESC, doc_no, line_no LIMIT ?""",
-            (warehouse_code, limit),
+            f"""SELECT * FROM inbound_source_lines
+                WHERE source_kind IN ({placeholders}) AND warehouse_code=?
+                ORDER BY created_at DESC, doc_no, line_no LIMIT ?""",
+            (*kinds, warehouse_code, limit),
         ).fetchall()
     else:
         rows = master.execute(
-            """SELECT * FROM inbound_source_lines
-               WHERE source_kind='external_mirror'
-               ORDER BY created_at DESC, doc_no, line_no LIMIT ?""",
-            (limit,),
+            f"""SELECT * FROM inbound_source_lines
+                WHERE source_kind IN ({placeholders})
+                ORDER BY created_at DESC, doc_no, line_no LIMIT ?""",
+            (*kinds, limit),
         ).fetchall()
     return [_row_payload(r) for r in rows]
+
+
+def list_external_mirrors(master, *, warehouse_code: str | None = None, limit: int = 100) -> list[dict]:
+    return list_inbound_sources(
+        master,
+        warehouse_code=warehouse_code,
+        source_kinds=(SOURCE_EXTERNAL,),
+        limit=limit,
+    )

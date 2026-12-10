@@ -384,6 +384,8 @@ def register_template_context(app) -> None:
                 current_tenant_id = user["tenant_id"]
             except (KeyError, IndexError):
                 current_tenant_id = None
+        from permissions import has_permission as _has_permission
+
         return {
             "current_role": role["role"] if role else None,
             "unread_notifications_count": unread,
@@ -404,6 +406,8 @@ def register_template_context(app) -> None:
             "is_storefront": wh_type == "storefront",
             "is_distribution_center": wh_type == "distribution_center",
             "current_tenant_id": current_tenant_id,
+            # 按权限点启停导航（Gene 采购动作不绑死 gene_ops 角色名）。
+            "has_permission": _has_permission,
         }
 
 

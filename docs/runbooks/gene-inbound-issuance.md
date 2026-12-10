@@ -9,6 +9,7 @@
 |---|---|---|---|---|
 | `order_ops`（仅订单） | create/approve/ship/transfer.create | **否** | **否** | **否** |
 | `gene_ops`（获准入库） | 上表四点 + `order.receive` + `stock.purchase_receive` | **否**（刻意不含 `stock.restock`） | **是** | **是** |
+| `gene_po` / `gene_source` / `gene_procurement` | 见 `gene-procurement-inbound-web.md`（按动作启用采购单/来源/成本） | **否** | **是**（含基线收货） | **是** |
 | `staff`/`manager`/`admin` | 既有阶梯包 | 按原包 | 非本单目标 | Web 收货仍受 manager/admin 硬编码约束 |
 
 同仓只能绑一个 builtin 包：获准主体绑 `gene_ops`；既有仅订单主体保持 `order_ops`，**本单不得对其整包扩权**。部署后执行一次 `flask reseed-builtin-roles`。
@@ -22,25 +23,26 @@
 | 出库 / 库存调整 / 主数据 / 平台管理 | **否** | — | — | 不得并入本凭据 |
 | 取消 / 变更接受 | **否（MCP）** | — | — | 不在本交付 |
 
-## 采购来源核对与正式登记（不另建采购流程）
+## 采购来源核对与正式登记
 
-本系统**无自建采购单**。可读取的外部入向单据是 WMS（朴宇）入库单行（Web `/wms`；MCP `wms_documents_list` / 策略令牌下的 `wms_document_lines`）。
+可读取的外部入向单据是 WMS（朴宇）入库单行（Web `/wms`；MCP `wms_documents_list` / 策略令牌下的 `wms_document_lines`）。
+W2-261209-28D297E5 起另有供应商采购单 Web（`/procurement/orders`，draft/submit/void；**不含审批支付**）与 Gene 来源登记；详见 `gene-procurement-inbound-web.md`。
 
 ### 正式登记入口（受控）
 
 | 项 | 口径 |
 |---|---|
-| 入口 | Web `GET/POST /admin/inbound-sources`（`inbound_sources` 蓝图） |
-| 角色 | **仅平台管理员**（`@require_platform_admin`，沿既有 admin 入口） |
-| 核实 | 默认 `DAILYCHECK_INBOUND_SOURCE_VERIFY=wms` 服务端重读外部行；隔离用 `synthetic` + `DAILYCHECK_INBOUND_SOURCE_FIXTURE` |
-| 审计 | `admin_audit.log`：`inbound_source.register …`；表内 `created_by`/`updated_by`/`created_at`/`updated_at` |
-| 冲突 | 同键同载荷 → 幂等；同键不同载荷 → 拒写；勾选更正并填原因 → 更新并审计 |
-| Gene | **不**获登记权；只调 `purchase_receive` |
+| 管理员入口 | Web `GET/POST /admin/inbound-sources`（更正 / `skip_verify` 仅此） |
+| Gene 入口 | Web `/procurement/sources`（`procurement.source.register`；不得更正/跳过核验） |
+| 类型 | `external_mirror`（WMS）；`paper_voucher`（纸质内部凭证，可无外部单号）；`synthetic`（隔离） |
+| 核实 | 默认 `DAILYCHECK_INBOUND_SOURCE_VERIFY=wms`；隔离用 `synthetic` + `DAILYCHECK_INBOUND_SOURCE_FIXTURE` |
+| 审计 | `admin_audit.log`；表内 `created_by`/`updated_by`/`created_at`/`updated_at` |
+| 冲突 | 同键同载荷 → 幂等；同键不同载荷 → 拒写；管理员勾选更正并填原因 → 更新并审计 |
 
-流程：外部原单可读核对 → 管理员登记 `external_mirror` → Gene `purchase_receive` → 库存流水/`created_by` 回查。
+流程：外部原单或纸单登记 → Gene `purchase_receive`（MCP）或 `/procurement/inbound`（Web）→ 库存流水/`created_by` 回查。
 
 `inbound_source_lines` 字段：`doc_no`,`line_no`,`warehouse_code`,`item_id`,`source_kind`,`expected_qty`（基位上限）,`source_qty`/`source_unit`/`source_ref`,`note`,审计列。  
-`purchase_receive`：缺行/仓不符/品项不符/`expected_qty` 超量 → 拒写不入账。换算：`quantity×factor` 得基位有效量后再与 `expected_qty` 比较。
+`purchase_receive` / Web 入库：缺行/仓不符/品项不符/`expected_qty` 超量 → 拒写不入账。换算：`quantity×factor` 得基位有效量后再与 `expected_qty` 比较。
 
 ## Web 绑定
 

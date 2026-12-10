@@ -88,13 +88,27 @@
   </section>
   {% endif %}
 
-  {% if is_admin %}
+  {% set show_gene_po = has_permission('procurement.po.manage') %}
+  {% set show_gene_source = has_permission('procurement.source.register') %}
+  {% set show_gene_inbound = has_permission('stock.purchase_receive') %}
+  {% if is_admin or show_gene_po or show_gene_source or show_gene_inbound %}
   <section class="land-card">
     <h3>采购</h3>
-    <p>采购建议 / 预测看板，缺什么补什么</p>
+    <p>{% if show_gene_po or show_gene_source or show_gene_inbound %}供应商采购单 / 来源登记 / 普通入库（按权限点启用）{% else %}采购建议 / 预测看板，缺什么补什么{% endif %}</p>
     <ul class="land-links">
+      {% if show_gene_po %}
+      <li><a href="{{ url_for('gene_procurement.po_list') }}">供应商采购单</a></li>
+      {% endif %}
+      {% if show_gene_source %}
+      <li><a href="{{ url_for('gene_procurement.source_list') }}">来源登记</a></li>
+      {% endif %}
+      {% if show_gene_inbound %}
+      <li><a href="{{ url_for('gene_procurement.inbound_form') }}">普通入库</a></li>
+      {% endif %}
+      {% if is_admin %}
       <li><a href="{{ url_for('procurement.procurement_store') }}">采购建议</a></li>
       <li><a href="{{ url_for('forecast.forecast_index') }}">预测看板</a></li>
+      {% endif %}
     </ul>
   </section>
   {% endif %}
@@ -132,12 +146,13 @@
   {% if is_admin or is_rd or (g.role and g.role['role'] == 'admin') %}
   <section class="land-card">
     <h3>管理员</h3>
-    <p>{% if is_admin %}账号 / Token / Bot / 运维看板 / 待拍板 / 品项数据{% elif is_rd %}品项主数据{% else %}品项批量导入{% endif %}</p>
+    <p>{% if is_admin %}账号 / Token / Bot / 供应商登记 / 运维看板 / 待拍板 / 品项数据{% elif is_rd %}品项主数据{% else %}品项批量导入{% endif %}</p>
     <ul class="land-links">
       {% if is_admin %}
       <li><a href="{{ url_for('users.list_users') }}">账号管理</a></li>
       <li><a href="{{ url_for('agent_tokens.list_tokens') }}">Agent Token</a></li>
       <li><a href="{{ url_for('bot_admin.index') }}">企微 Bot</a></li>
+      <li><a href="{{ url_for('admin_suppliers.index') }}">供应商登记</a></li>
       <li><a href="{{ url_for('ops.ops_dashboard') }}">运维看板</a></li>
       <li><a href="{{ url_for('owner_approvals.list_approvals') }}">待拍板</a></li>
       <li><a href="{{ url_for('items.items_list') }}">品类与品项</a></li>

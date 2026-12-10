@@ -1,0 +1,70 @@
+{% extends "base.html" %}
+{% block title %}采购单 {{ order.po_no }}{% endblock %}
+{% block content %}
+<h2>采购单 {{ order.po_no }}</h2>
+<p>状态：<strong>{{ order.status }}</strong> · 仓 {{ order.warehouse_code }} · 供应商 {{ order.supplier_name }}（{{ order.supplier_code }}）</p>
+<p class="muted">经办 {{ order.created_by }} @ {{ order.created_at }}
+  {% if order.submitted_at %} · 提交 {{ order.submitted_at }}{% endif %}
+  {% if order.voided_at %} · 作废 {{ order.voided_at }}{% endif %}
+</p>
+<table>
+  <thead>
+    <tr>
+      <th>行</th><th>品项ID</th><th>数量</th><th>单位</th><th>factor</th>
+      {% if can_cost %}<th>成本</th>{% endif %}
+      <th>备注</th>
+    </tr>
+  </thead>
+  <tbody>
+  {% for ln in order.lines %}
+    <tr>
+      <td>{{ ln.line_no }}</td>
+      <td>{{ ln.item_id }}</td>
+      <td>{{ ln.quantity }}</td>
+      <td>{{ ln.unit }}</td>
+      <td>{{ ln.factor }}</td>
+      {% if can_cost %}<td>{{ ln.unit_cost if ln.unit_cost is not none else '—' }}</td>{% endif %}
+      <td>{{ ln.note or '' }}</td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+
+{% if order.status == 'draft' %}
+<h3>修订草稿</h3>
+<form method="post" action="{{ url_for('gene_procurement.po_revise', po_id=order.id) }}">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <label>备注 <input name="note" value="{{ order.note or '' }}"></label>
+  <label>行号 <input name="line_no" value="{{ order.lines[0].line_no if order.lines else '01' }}"></label>
+  <label>品项
+    <select name="item_id" required>
+      {% for it in items %}
+      <option value="{{ it['id'] }}" {% if order.lines and it['id'] == order.lines[0].item_id %}selected{% endif %}>
+        {{ it['sku'] }} · {{ it['name'] }}
+      </option>
+      {% endfor %}
+    </select>
+  </label>
+  <label>数量 <input name="quantity" type="number" step="any" value="{{ order.lines[0].quantity if order.lines else '' }}" required></label>
+  <label>单位 <input name="unit" value="{{ order.lines[0].unit if order.lines else '件' }}"></label>
+  <label>factor <input name="factor" value="{{ order.lines[0].factor if order.lines else 1 }}"></label>
+  {% if can_cost %}
+  <label>成本 <input name="unit_cost" type="number" step="any" value="{{ order.lines[0].unit_cost if order.lines and order.lines[0].unit_cost is not none else '' }}"></label>
+  {% endif %}
+  <button type="submit">保存修订</button>
+</form>
+<form method="post" action="{{ url_for('gene_procurement.po_submit', po_id=order.id) }}" style="margin-top:1rem">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <button type="submit">提交（进入 submitted）</button>
+</form>
+{% endif %}
+
+{% if order.status in ('draft', 'submitted') %}
+<form method="post" action="{{ url_for('gene_procurement.po_void', po_id=order.id) }}" style="margin-top:1rem">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <button type="submit" class="danger">作废</button>
+</form>
+{% endif %}
+
+<p><a href="{{ url_for('gene_procurement.po_list') }}">返回列表</a></p>
+{% endblock %}

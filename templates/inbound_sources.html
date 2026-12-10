@@ -3,7 +3,8 @@
 {% block content %}
 <section class="page">
   <h1>采购来源登记</h1>
-  <p>平台管理员将已核对的外部入库单行登记为 <code>external_mirror</code>。Gene 到货仅调用 <code>purchase_receive</code>，不在此扩权。</p>
+  <p>平台管理员将已核对的外部入库单行登记为 <code>external_mirror</code>（可更正 / 跳过核验）。
+     Gene 日常登记与入库走 <code>/procurement/sources</code> 与 <code>/procurement/inbound</code>；MCP 仍可用 <code>purchase_receive</code>。</p>
 
   <h2>新登记 / 更正</h2>
   <form method="post" action="{{ url_for('inbound_sources.register') }}" class="stack">

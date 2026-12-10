@@ -183,6 +183,7 @@ def test_order_ops_stays_order_only_and_gene_ops_has_exclusive_receive():
         "order.receive", "stock.purchase_receive",
     })
     assert BUILTIN_PACKAGE_SIZES["gene_ops"] == 6
+    assert "procurement.po.manage" not in gene_perms
     assert "stock.restock" not in order_perms
     assert "stock.restock" not in gene_perms
     assert not (gene_perms & {

@@ -712,14 +712,14 @@ CREATE INDEX IF NOT EXISTS idx_approval_policies_lookup
     ON approval_policies(tenant_id, scope, warehouse_code);
 
 -- 采购到货来源核对登记（非采购审批流程）。
--- 行内容是外部可读源（如 WMS 入库单行）或隔离合成源的核对镜像；
+-- 行内容是外部可读源（如 WMS 入库单行）、纸质内部凭证或隔离合成源的核对镜像；
 -- purchase_receive 入账前必须命中且仓/品项一致，否则拒写。
 CREATE TABLE IF NOT EXISTS inbound_source_lines (
     doc_no          TEXT NOT NULL,
     line_no         TEXT NOT NULL,
     warehouse_code  TEXT NOT NULL,
     item_id         INTEGER NOT NULL,
-    source_kind     TEXT NOT NULL,           -- external_mirror | synthetic
+    source_kind     TEXT NOT NULL,           -- external_mirror | paper_voucher | synthetic
     expected_qty    REAL,                   -- 基位最大可收量；NULL = 不设上限
     source_qty      REAL,                   -- 外部原单数量（审计）
     source_unit     TEXT,                   -- 外部原单单位（审计）
@@ -733,6 +733,55 @@ CREATE TABLE IF NOT EXISTS inbound_source_lines (
 );
 CREATE INDEX IF NOT EXISTS idx_inbound_source_lines_wh
     ON inbound_source_lines(warehouse_code, doc_no);
+
+-- 供应商与采购单（Gene 日常商业单据；不含审批/支付授权）。
+-- 供应商按仓登记启用：UNIQUE(tenant_id, warehouse_code, code)；禁止虚构默认供应商。
+CREATE TABLE IF NOT EXISTS suppliers (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    tenant_id       INTEGER NOT NULL DEFAULT 1,
+    warehouse_code  TEXT NOT NULL,
+    code            TEXT NOT NULL,
+    name            TEXT NOT NULL,
+    source_ref      TEXT NOT NULL,           -- 核准来源引用（咨询/决定号等；禁止空）
+    is_active       INTEGER NOT NULL DEFAULT 1,
+    created_by      INTEGER,
+    created_at      TEXT NOT NULL,
+    updated_by      INTEGER,
+    updated_at      TEXT,
+    UNIQUE (tenant_id, warehouse_code, code)
+);
+-- idx_suppliers_wh_active 在 init_master_db 迁移段创建：存量无 warehouse_code
+-- 的旧表上，MASTER_SCHEMA 里立刻建索引会在重建前炸（CREATE TABLE IF NOT EXISTS 是空操作）。
+CREATE TABLE IF NOT EXISTS purchase_orders (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    po_no           TEXT NOT NULL UNIQUE,
+    supplier_id     INTEGER NOT NULL,
+    warehouse_code  TEXT NOT NULL,
+    status          TEXT NOT NULL,          -- draft | submitted | void
+    note            TEXT,
+    created_by      INTEGER NOT NULL,
+    created_at      TEXT NOT NULL,
+    updated_by      INTEGER,
+    updated_at      TEXT,
+    submitted_at    TEXT,
+    voided_at       TEXT,
+    FOREIGN KEY (supplier_id) REFERENCES suppliers(id)
+);
+CREATE INDEX IF NOT EXISTS idx_purchase_orders_wh_status
+    ON purchase_orders(warehouse_code, status, created_at);
+CREATE TABLE IF NOT EXISTS purchase_order_lines (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    po_id       INTEGER NOT NULL,
+    line_no     TEXT NOT NULL,
+    item_id     INTEGER NOT NULL,
+    quantity    REAL NOT NULL,
+    unit        TEXT NOT NULL,
+    factor      REAL NOT NULL DEFAULT 1,
+    unit_cost   REAL,
+    note        TEXT,
+    UNIQUE (po_id, line_no),
+    FOREIGN KEY (po_id) REFERENCES purchase_orders(id)
+);
 
 -- ---------------------------------------------------------------------------
 -- 用户反馈 / 问题提单（2026-10-17）
@@ -1489,6 +1538,78 @@ def init_master_db() -> None:
                                 f"ALTER TABLE inbound_source_lines ADD COLUMN {col} {decl}"
                             )
 
+                # Gene 采购：suppliers 按仓登记（warehouse_code + 审计列）。
+                # 旧 UNIQUE(tenant_id, code) 无仓列时重建表；空表可直接迁。
+                # 索引不得放进 MASTER_SCHEMA 首段：旧表尚无列时 CREATE INDEX 会失败。
+                sup_cols = {
+                    r[1] for r in conn.execute("PRAGMA table_info(suppliers)").fetchall()
+                }
+                if "id" in sup_cols and "warehouse_code" not in sup_cols:
+                    conn.executescript(
+                        """
+                        CREATE TABLE suppliers__wh (
+                            id              INTEGER PRIMARY KEY AUTOINCREMENT,
+                            tenant_id       INTEGER NOT NULL DEFAULT 1,
+                            warehouse_code  TEXT NOT NULL,
+                            code            TEXT NOT NULL,
+                            name            TEXT NOT NULL,
+                            source_ref      TEXT NOT NULL,
+                            is_active       INTEGER NOT NULL DEFAULT 1,
+                            created_by      INTEGER,
+                            created_at      TEXT NOT NULL,
+                            updated_by      INTEGER,
+                            updated_at      TEXT,
+                            UNIQUE (tenant_id, warehouse_code, code)
+                        );
+                        INSERT INTO suppliers__wh
+                            (id, tenant_id, warehouse_code, code, name, source_ref,
+                             is_active, created_by, created_at, updated_by, updated_at)
+                        SELECT id, tenant_id, '', code, name,
+                               'legacy:pre-wh-migrate',
+                               is_active, NULL, created_at, NULL, NULL
+                          FROM suppliers;
+                        DROP TABLE suppliers;
+                        ALTER TABLE suppliers__wh RENAME TO suppliers;
+                        """
+                    )
+                    sup_cols = {
+                        r[1] for r in conn.execute(
+                            "PRAGMA table_info(suppliers)"
+                        ).fetchall()
+                    }
+                if "id" in sup_cols:
+                    for col, decl in (
+                        ("created_by", "INTEGER"),
+                        ("updated_by", "INTEGER"),
+                        ("updated_at", "TEXT"),
+                        ("source_ref", "TEXT"),
+                    ):
+                        if col not in {
+                            r[1] for r in conn.execute(
+                                "PRAGMA table_info(suppliers)"
+                            ).fetchall()
+                        }:
+                            conn.execute(
+                                f"ALTER TABLE suppliers ADD COLUMN {col} {decl}"
+                            )
+                    # source_ref 存量空值填占位，满足 NOT NULL 语义（新登记仍强制显式引用）。
+                    if "source_ref" in {
+                        r[1] for r in conn.execute(
+                            "PRAGMA table_info(suppliers)"
+                        ).fetchall()
+                    }:
+                        conn.execute(
+                            "UPDATE suppliers SET source_ref='legacy:missing-source-ref' "
+                            "WHERE source_ref IS NULL OR TRIM(source_ref)=''"
+                        )
+                if "warehouse_code" in {
+                    r[1] for r in conn.execute("PRAGMA table_info(suppliers)").fetchall()
+                }:
+                    conn.execute(
+                        "CREATE INDEX IF NOT EXISTS idx_suppliers_wh_active "
+                        "ON suppliers(warehouse_code, is_active, code)"
+                    )
+
                 # 2026-10-25 反馈二审制：feedback_tickets 补分析 / 草稿列。
                 # 全部可空且无默认值 —— 存量单子自然处于「没分析过」，
                 # 不需要回填（`NOT NULL` + 默认值会让老单看起来像分析失败）。
@@ -1548,10 +1669,10 @@ def init_master_db() -> None:
 
 
 def _seed_permissions_and_roles(conn: sqlite3.Connection) -> None:
-    """幂等播种：权限点目录 + 10 内置角色 + 角色-权限包。
+    """幂等播种：权限点目录 + 内置角色 + 角色-权限包。
 
-    - permissions:      INSERT OR IGNORE（来源 PERMISSION_CATALOG，33 点）
-    - roles:            INSERT OR IGNORE（10 内置，is_builtin=1，tenant_id=1）
+    - permissions:      INSERT OR IGNORE（来源 PERMISSION_CATALOG，36 点）
+    - roles:            INSERT OR IGNORE（13 内置，is_builtin=1，tenant_id=1）
     - role_permissions: INSERT OR IGNORE（来源 ROLE_PACKAGES）
     - permission_routes: Phase 3 不播种（Phase B 由路由覆盖测试填充，见 ADR-004）
 
