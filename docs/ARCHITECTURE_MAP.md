@@ -13,8 +13,8 @@
 ## 0. 一览
 
 - 蓝图 26 个（已装配 25 / 未装配 1）
-- 路由 **207** 条（按鉴权强度：平台超管 62 · 登录 53 · 权限点 42 · 角色 29 · 配送中心 11 · 公开 6 · Agent 令牌 3 · 任一权限 1）
-- 数据表 **69** 张，`WAREHOUSE_SCHEMA_VERSION = 9`
+- 路由 **214** 条（按鉴权强度：平台超管 62 · 登录 58 · 权限点 44 · 角色 29 · 配送中心 11 · 公开 6 · Agent 令牌 3 · 任一权限 1）
+- 数据表 **73** 张，`WAREHOUSE_SCHEMA_VERSION = 9`
 - MCP 工具域 12 个
 - ⚠️ 静态解析到但矩阵未登记的路由 5 条（见 §5）
 
@@ -22,7 +22,7 @@
 
 | 蓝图 | 文件 | 路由数 | 装配 |
 |---|---|---|---|
-| `recipe_cost` | `recipe_cost.py` | 31 | 在役 |
+| `recipe_cost` | `recipe_cost.py` | 38 | 在役 |
 | `store_ordering` | `store_ordering.py` | 30 | 在役 |
 | `canonical` | `canonical.py` | 20 | 在役 |
 | `production` | `production.py` | 12 | 在役 |
@@ -282,12 +282,19 @@
 | `recipe_cost.recipe_capture_draft` | POST | `/recipe-cost/<recipe_type>/<int:recipe_id>/draft` | 权限点 | recipe.rd.edit |
 | `recipe_cost.recipe_delete` | POST | `/recipe-cost/recipes/<int:recipe_id>/delete` | 平台超管 |  |
 | `recipe_cost.recipe_edit` | GET,POST | `/recipe-cost/recipes/<int:recipe_id>/edit` | 权限点 | recipe.rd.edit |
+| `recipe_cost.recipe_food_safety_sign` | POST | `/recipe-cost/<recipe_type>/<int:recipe_id>/versions/<int:version_id>/food-safety` | 权限点 | recipe.rd.approve |
+| `recipe_cost.recipe_gene_handoff` | GET | `/recipe-cost/<recipe_type>/<int:recipe_id>/versions/<int:version_id>/gene-handoff` | 登录 |  |
+| `recipe_cost.recipe_history_packet` | GET | `/recipe-cost/<recipe_type>/<int:recipe_id>/versions/<int:version_id>/history-packet` | 登录 |  |
+| `recipe_cost.recipe_inspections` | GET,POST | `/recipe-cost/<recipe_type>/<int:recipe_id>/versions/<int:version_id>/inspections` | 登录 |  |
 | `recipe_cost.recipe_new` | GET,POST | `/recipe-cost/recipes/new` | 权限点 | recipe.rd.edit |
 | `recipe_cost.recipe_publish` | POST | `/recipe-cost/recipes/<int:recipe_id>/publish` | 平台超管 |  |
 | `recipe_cost.recipe_publish_event_action` | POST | `/recipe-cost/<recipe_type>/<int:recipe_id>/events/<int:event_id>/<action>` | 平台超管 |  |
 | `recipe_cost.recipe_publish_preview` | GET | `/recipe-cost/<recipe_type>/<int:recipe_id>/versions/<int:version_id>/preview` | 权限点 | recipe.rd.edit |
+| `recipe_cost.recipe_sop_bind` | GET,POST | `/recipe-cost/<recipe_type>/<int:recipe_id>/versions/<int:version_id>/sop` | 登录 |  |
+| `recipe_cost.recipe_store_adoptions` | GET,POST | `/recipe-cost/<recipe_type>/<int:recipe_id>/versions/<int:version_id>/adoptions` | 登录 |  |
 | `recipe_cost.recipe_store_versions` | GET | `/recipe-cost/<recipe_type>/<int:recipe_id>/store-versions` | 权限点 | recipe.rd.edit |
 | `recipe_cost.recipe_submit` | POST | `/recipe-cost/<recipe_type>/<int:recipe_id>/versions/<int:version_id>/submit` | 权限点 | recipe.rd.edit |
+| `recipe_cost.recipe_trial_batches` | GET,POST | `/recipe-cost/<recipe_type>/<int:recipe_id>/versions/<int:version_id>/trials` | 权限点 | recipe.rd.edit |
 | `recipe_cost.recipe_versions_history` | GET | `/recipe-cost/<recipe_type>/<int:recipe_id>/versions` | 登录 |  |
 | `recipe_cost.recipes_export_csv` | GET | `/recipe-cost/recipes/export.csv` | 权限点 | report.cost.view |
 | `recipe_cost.recipes_list` | GET | `/recipe-cost/recipes` | 登录 |  |
@@ -401,7 +408,7 @@
 ## 3. 数据层
 
 - `WAREHOUSE_SCHEMA_VERSION = 9`（改 ALTER 块须 bump，见 ARCHITECTURE.md §4）
-- 表 69 张：
+- 表 73 张：
 
 - `adjustment_requests` · `agent_tokens` · `approval_policies` · `audit_log`
 - `bot_agent_config` · `canonical_categories` · `canonical_claim_requests` · `canonical_conflicts`
@@ -414,12 +421,13 @@
 - `notifications` · `outbound_requests` · `owner_approvals` · `permission_routes`
 - `permissions` · `procurement_cache` · `procurement_config` · `product_bom`
 - `production_run_items` · `production_runs` · `products` · `recipe_items`
-- `recipe_publish_event_warehouses` · `recipe_publish_events` · `recipe_versions` · `recipe_versions_new`
-- `recipes` · `replenishment_config` · `restock_requests` · `role_permissions`
-- `roles` · `shipping_rules` · `stock_movements` · `stocktake_batches`
-- `stocktakes` · `store_order_cart_items` · `store_order_carts` · `store_order_deliveries`
-- `store_order_items` · `store_order_payment_proofs` · `store_order_receipts` · `store_order_status_history`
-- `store_orders` · `tenants` · `users` · `warehouse_users`
+- `recipe_publish_event_warehouses` · `recipe_publish_events` · `recipe_sop_bindings` · `recipe_trial_batches`
+- `recipe_versions` · `recipe_versions_new` · `recipes` · `replenishment_config`
+- `restock_requests` · `role_permissions` · `roles` · `shipping_rules`
+- `stock_movements` · `stocktake_batches` · `stocktakes` · `store_inspection_feedback`
+- `store_order_cart_items` · `store_order_carts` · `store_order_deliveries` · `store_order_items`
+- `store_order_payment_proofs` · `store_order_receipts` · `store_order_status_history` · `store_orders`
+- `store_recipe_adoptions` · `tenants` · `users` · `warehouse_users`
 - `warehouses`
 
 ## 4. MCP 工具域

@@ -345,6 +345,15 @@ ROUTE_MATRIX: dict[str, str] = {
     "recipe_cost.recipe_store_versions": perm("recipe.rd.edit"),
     "recipe_cost.recipe_publish_event_action": PLATFORM,
     "recipe_cost.recipe_versions_history": LOGIN,
+    # P1 RD adoption / trials / inspection (synth + scoped grants)
+    # GET: edit OR approve (approver opens same page to food-safety sign); POST bind gated in-view to edit.
+    "recipe_cost.recipe_sop_bind": LOGIN,
+    "recipe_cost.recipe_food_safety_sign": perm("recipe.rd.approve"),
+    "recipe_cost.recipe_store_adoptions": LOGIN,
+    "recipe_cost.recipe_trial_batches": perm("recipe.rd.edit"),
+    "recipe_cost.recipe_inspections": LOGIN,
+    "recipe_cost.recipe_history_packet": LOGIN,
+    "recipe_cost.recipe_gene_handoff": LOGIN,
     # F1 全品牌成本总览（2026-10-16）：读挂 report.cost.view（与 CSV 导出同口径）
     "recipe_cost.overview": perm("report.cost.view"),
     "recipe_cost.overview_export_csv": perm("report.cost.view"),

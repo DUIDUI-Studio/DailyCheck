@@ -1,0 +1,23 @@
+# P1 版本锚点
+
+- 工作树：`/Users/ericmr/orca/workspaces/DailyCheck-GitHub/rd-p1-synth-20261201`
+- 分支：`blairchen819-sudo/rd-p1-synth-20261201`
+- P0 放行候选（C1 tip / H）：`75500e38e12f24760bc3b09949986b5fdf2a80a2`
+- P0 代码 tip（语义封板，C1 tip 祖先）：`e25afc57c212d1200084027c3b6198cbe3f2e51a`
+- 旧旁支基点（已弃用，仅溯源）：`dbc4570e5882c02765e20ae70d8ea14ef9f6a2e1`
+- P1 HEAD：以本工作树 `git rev-parse HEAD` 为准（勿依赖本行硬编码自指）
+- P1 提交列表（均在 C1 tip 之后，未改写 P0 / C1 tip；自 `3b15bc4` 起的最终验收修正如下）：
+  - `c2c350d6d5b728930a389c7014d2d9ad4b3d54d2` feat(rd-p1): add SOP adoption trials and inspection loop
+  - `bb64d011c586f4f28fc10d9a87c89cd60c25c4ed` feat(rd-p1): deliver isolated Carl synth entry and checks
+  - `a762f2a9fbd20144a6655fcc3ef5a79ee5c2a68e` docs(rd-p1): index Carl P1 synth pack in architecture docs
+  - `8737c6b756b4a32eca716f7e63a6be94ed5c9db6` docs(rd-p1): freeze P1 commit list for Carl delivery pack
+  - `e6d355670dfe92c2ce843fbf472e464317ae2985` docs(rd-p1): align version anchor file with actual P1 HEAD
+  - `53faf5b4dc789f3a3cc3621b95fb57d00ed95fbd` docs(rd-p1): rebase version anchors onto C1 P0 tip
+  - `77574de138e276f9f1af24277b50ee1ab8e48f1b` docs(rd-p1): pin rebased P1 HEAD in version anchors
+  - `3b15bc45d111e0079767c2ddb1f45f88b7e1cb25` docs(rd-p1): align version anchors with rebased P1 HEAD
+  - `bf2b8f036af72ff3185b4cfb9cea513198d76aca` feat(rd-p1): isolate inspections and close V3 gene handoff
+  - `d9bbe94f3d5106ded246430d1bb559f11c7a0552` test(rd-p1): cover store isolation publish and gene handoff
+  - `5d768567c2e1aa5bdc3476a7a238c9110a44e20d` docs(rd-p1): refresh Carl pack for isolation and V3 handoff
+  - `4345d61c2fe889d4e12cbd5765fc12119952988c` docs(rd-p1): pin final acceptance HEAD in version anchors
+  - `e820be9aa79eaa1d4855c04a8c78a2a1fd3c1bf3` docs(rd-p1): complete final acceptance commit list
+  - `461ac32ccb080459e92506eacaf8ca3a9faacfd1` fix(rd-p1): point store adoption SOP entry to read-only materials

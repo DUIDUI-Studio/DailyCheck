@@ -1,0 +1,58 @@
+{% extends "recipe_cost/base_recipe.html" %}
+{% block title %}试制批次 · V{{ version.version }}{% endblock %}
+{% block recipe_content %}
+<div class="list-head">
+  <h2>试制批次 · V{{ version.version }}</h2>
+  <a class="btn" href="{{ url_for('recipe_cost.recipe_versions_history', recipe_type=recipe_type, recipe_id=recipe_id) }}">← 版本历史</a>
+</div>
+
+<p class="muted">关联草稿/冻结版本的试制台账：原料、称量单位、目标/实际可用出成、盲评、偏差与处置。合成例：投料 1 kg、可用产出 0.8 kg、采购 40 元 → 50 元/kg。</p>
+
+{% if batches %}
+<table>
+  <tr>
+    <th>批号</th><th>原料</th><th>目标出成</th><th>实际出成</th>
+    <th>盲评</th><th>偏差/处置</th><th>冻结复算</th>
+  </tr>
+  {% for b in batches %}
+  <tr>
+    <td>{{ b.batch_code }}</td>
+    <td>{% for line in b.ingredients %}{{ line.name }} {{ line.qty }}{{ line.unit }}{% if not loop.last %}；{% endif %}{% endfor %}</td>
+    <td>{{ b.target_yield_kg }} kg</td>
+    <td>{{ b.actual_yield_kg }} kg</td>
+    <td>{{ b.blind_score if b.blind_score is not none else '—' }}</td>
+    <td>{{ b.deviation_note or '—' }} / {{ b.disposition or '—' }}
+      {% if b.change_reason %}<div class="muted">理由：{{ b.change_reason }}</div>{% endif %}
+    </td>
+    <td>
+      {% if b.cost.unit_cost_per_kg_purchase is not none %}
+      {{ b.cost.unit_cost_per_kg_purchase }} 元/kg
+      <div class="muted">{{ b.cost.basis }} · 采购批 {{ b.cost.purchase_batch_cost }}</div>
+      {% else %}
+      未产出（{{ b.cost.missing | join(',') }}）
+      {% endif %}
+    </td>
+  </tr>
+  {% endfor %}
+</table>
+{% else %}
+<p class="muted">尚无试制批次。</p>
+{% endif %}
+
+<h3>登记试制</h3>
+<form method="post">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <label>批号 <input name="batch_code" value="TB-SYN-001" required></label>
+  <label>原料名 <input name="ing_name" value="合成全脂奶"></label>
+  <label>用量 <input name="ing_qty" type="number" step="any" value="1"></label>
+  <label>单位 <input name="ing_unit" value="kg"></label>
+  <label>目标出成 kg <input name="target_yield_kg" type="number" step="any" value="0.8"></label>
+  <label>实际出成 kg <input name="actual_yield_kg" type="number" step="any" value="0.8"></label>
+  <label>采购批成本 元 <input name="purchase_batch_cost" type="number" step="any" value="40"></label>
+  <label>盲评分 <input name="blind_score" type="number" step="any" value="4.2"></label>
+  <label>偏差说明 <input name="deviation_note" value="出成达标"></label>
+  <label>处置 <input name="disposition" value="proceed"></label>
+  <label>修改理由 <input name="change_reason" value="合成验收正例"></label>
+  <button class="btn" type="submit">保存试制批次</button>
+</form>
+{% endblock %}

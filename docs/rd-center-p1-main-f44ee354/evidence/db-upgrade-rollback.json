@@ -1,0 +1,43 @@
+{
+  "ok": true,
+  "tmpdir": "/var/folders/k_/pylfrdhx46lgpv226tlpcbnr0000gn/T/rd-p1-migrate-yxxilp2k",
+  "recipe_versions_cols": [
+    "id",
+    "recipe_type",
+    "recipe_id",
+    "source_warehouse_code",
+    "version",
+    "status",
+    "snapshot_json",
+    "notes",
+    "created_by",
+    "created_at",
+    "published_at"
+  ],
+  "before_drop_present": [
+    "recipe_sop_bindings",
+    "recipe_trial_batches",
+    "store_inspection_feedback",
+    "store_recipe_adoptions"
+  ],
+  "after_drop": [],
+  "after_upgrade": [
+    "recipe_sop_bindings",
+    "recipe_trial_batches",
+    "store_inspection_feedback",
+    "store_recipe_adoptions"
+  ],
+  "sample_row_count_before_rollback": 1,
+  "after_rollback": [],
+  "after_reupgrade": [
+    "recipe_sop_bindings",
+    "recipe_trial_batches",
+    "store_inspection_feedback",
+    "store_recipe_adoptions"
+  ],
+  "notes": [
+    "P1 DDL is CREATE IF NOT EXISTS via ensure_p1_tables / MASTER_SCHEMA append",
+    "Rollback for synth = DROP four P1 tables; business version supersession is separate from schema rollback",
+    "Old library without P1 tables remains readable for non-P1 paths; P1 routes call ensure_p1_tables first"
+  ]
+}

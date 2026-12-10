@@ -22,6 +22,7 @@
   </tr>
   {% endfor %}
 </table>
+<p class="muted">本操作仅把获准版本写入门店配方库。Gene 订货目录是否上架由 Gene 侧维护，写入获准门店<strong>不表示</strong>已上架。</p>
 {% if can_publish %}
 <form method="post" action="{{ url_for(endpoint, **args) }}">
   <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
@@ -29,8 +30,9 @@
   {% for target in targets %}
   <input type="hidden" name="warehouse_codes" value="{{ target.warehouse_code }}">
   {% endfor %}
-  <label>发布说明 <input name="summary"></label>
-  <button class="btn btn-primary" type="submit">确认发布</button>
+  <label>发布说明 <input name="summary" placeholder="写入获准门店配方库（非 Gene 上架）"></label>
+  <button class="btn btn-primary" type="submit">确认写入获准门店</button>
 </form>
 {% endif %}
 {% endblock %}
+
