@@ -286,6 +286,7 @@ def _binding_role_of(wh_path, uid, wh_id):
         ("gene_ops", 9),
         ("gene_po", 13),
         ("gene_source", 14),
+        ("gene_source_po", 16),
         ("gene_procurement", 15),
         ("item_ops", 10),
         ("rd_research", 11),
@@ -445,7 +446,8 @@ def test_builtin_package_sizes():
     assert BUILTIN_PACKAGE_SIZES == {
         "staff": 10, "manager": 18, "admin": 19, "viewer": 3, "finance": 4,
         "order_ops": 4, "gene_ops": 6, "gene_po": 8, "gene_source": 7,
-        "gene_procurement": 9, "item_ops": 4, "rd_research": 1, "rd_approver": 1,
+        "gene_source_po": 8, "gene_procurement": 9, "item_ops": 4,
+        "rd_research": 1, "rd_approver": 1,
     }
 
 

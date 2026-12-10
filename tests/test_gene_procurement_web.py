@@ -150,12 +150,17 @@ def test_gene_procurement_packages_enable_by_action():
         "procurement.source.register", "stock.purchase_receive",
     })
     assert "procurement.po.manage" not in ROLE_PACKAGES["gene_source"]
+    assert ROLE_PACKAGES["gene_source_po"] == (
+        ROLE_PACKAGES["gene_source"] | frozenset({"procurement.po.manage"})
+    )
+    assert "procurement.cost.view" not in ROLE_PACKAGES["gene_source_po"]
     assert ROLE_PACKAGES["gene_procurement"] >= frozenset({
         "procurement.po.manage", "procurement.source.register", "procurement.cost.view",
     })
     assert "item.price.view" not in ROLE_PACKAGES["gene_procurement"]
     assert BUILTIN_PACKAGE_SIZES["gene_po"] == 8
     assert BUILTIN_PACKAGE_SIZES["gene_source"] == 7
+    assert BUILTIN_PACKAGE_SIZES["gene_source_po"] == 8
     assert BUILTIN_PACKAGE_SIZES["gene_procurement"] == 9
 
 

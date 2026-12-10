@@ -74,7 +74,7 @@ _GENE_ORDER_INBOUND: frozenset[str] = frozenset({
 })
 
 # ---------------------------------------------------------------------------
-# 13 个内置角色包（Spec 附录 A + order_ops / gene_* / item_ops / RD 旁支）
+# 14 个内置角色包（Spec 附录 A + order_ops / gene_* / item_ops / RD 旁支）
 #   阶梯包 staff ⊆ manager ⊆ admin；viewer / finance / order_ops / gene_* / item_ops / rd_* 为旁支（rank=None）
 #   同仓只能绑一个 builtin 包；新采购动作按独立旁支启用，不写入既有 gene_ops。
 # ---------------------------------------------------------------------------
@@ -123,6 +123,11 @@ ROLE_PACKAGES: dict[str, frozenset[str]] = {
     "gene_source": _GENE_ORDER_INBOUND | frozenset({
         "procurement.source.register",
     }),
+    # 来源 + 采购单经办（无成本）：= gene_source ∪ {procurement.po.manage}。
+    # 供已有 gene_source 试点仓改绑；不自动扩写既有 gene_source / gene_po 包。
+    "gene_source_po": _GENE_ORDER_INBOUND | frozenset({
+        "procurement.source.register", "procurement.po.manage",
+    }),
     # 采购全流程经办：基线 + 采购单 + 来源 + 采购成本（仍不含 stock.restock / 售价）。
     "gene_procurement": _GENE_ORDER_INBOUND | frozenset({
         "procurement.po.manage", "procurement.source.register", "procurement.cost.view",
@@ -137,11 +142,11 @@ ROLE_PACKAGES: dict[str, frozenset[str]] = {
     }),
 }
 
-# 内置包 code（13 个：阶梯 3 + 旁支 10）
+# 内置包 code（14 个：阶梯 3 + 旁支 11）
 BUILTIN_ROLE_CODES: tuple[str, ...] = (
     "staff", "manager", "admin", "viewer", "finance", "order_ops",
-    "gene_ops", "gene_po", "gene_source", "gene_procurement", "item_ops",
-    "rd_research", "rd_approver",
+    "gene_ops", "gene_po", "gene_source", "gene_source_po", "gene_procurement",
+    "item_ops", "rd_research", "rd_approver",
 )
 # 阶梯三包（只此三者参与包含关系断言）
 LADDER_ROLE_CODES: tuple[str, ...] = ("staff", "manager", "admin")
@@ -150,7 +155,8 @@ LADDER_ROLE_CODES: tuple[str, ...] = ("staff", "manager", "admin")
 BUILTIN_PACKAGE_SIZES: dict[str, int] = {
     "staff": 10, "manager": 18, "admin": 19, "viewer": 3, "finance": 4,
     "order_ops": 4, "gene_ops": 6, "gene_po": 8, "gene_source": 7,
-    "gene_procurement": 9, "item_ops": 4, "rd_research": 1, "rd_approver": 1,
+    "gene_source_po": 8, "gene_procurement": 9, "item_ops": 4,
+    "rd_research": 1, "rd_approver": 1,
 }
 
 # 角色显示名 + rank（rank=None 表示旁支，不参与阶梯）
@@ -166,6 +172,7 @@ ROLE_META: dict[str, tuple[str, int | None]] = {
     "gene_ops": ("Gene入库作业", None),
     "gene_po": ("Gene采购单", None),
     "gene_source": ("Gene来源登记", None),
+    "gene_source_po": ("Gene来源+采购单", None),
     "gene_procurement": ("Gene采购全流程", None),
     "item_ops": ("品项作业", None),
 }

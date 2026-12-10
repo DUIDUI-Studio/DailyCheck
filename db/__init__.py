@@ -1672,7 +1672,7 @@ def _seed_permissions_and_roles(conn: sqlite3.Connection) -> None:
     """幂等播种：权限点目录 + 内置角色 + 角色-权限包。
 
     - permissions:      INSERT OR IGNORE（来源 PERMISSION_CATALOG，36 点）
-    - roles:            INSERT OR IGNORE（13 内置，is_builtin=1，tenant_id=1）
+    - roles:            INSERT OR IGNORE（14 内置，is_builtin=1，tenant_id=1）
     - role_permissions: INSERT OR IGNORE（来源 ROLE_PACKAGES）
     - permission_routes: Phase 3 不播种（Phase B 由路由覆盖测试填充，见 ADR-004）
 
