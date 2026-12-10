@@ -33,6 +33,7 @@ def test_same_entry_docker_env_overrides_bind_independent_ports_and_name(monkeyp
     monkeypatch.setenv("SHIPMENT_EXPORT_DOCKER_PRIVATE", "/tmp/dc-ship-docker-private-w2-76896203")
     # Re-exec module bindings the way the script reads os.environ at import time.
     import importlib
+
     import scripts.shipment_export_same_entry_docker as mod
 
     importlib.reload(mod)
