@@ -192,30 +192,13 @@ def po_detail(po_id: int):
 
 
 def _build_revise_lines(*, existing: dict, submitted: list[dict], allow_cost: bool) -> tuple[list[dict], bool]:
-    """组装修订行；返回 (lines, allow_unit_cost_write)。"""
+    """组装修订行；返回 (lines, allow_unit_cost_write)。
+
+    有成本权：表单行即全部明细（与 main 既有语义一致）。
+    无成本权：经 merge_nocost_revise_lines 绑定已计价行并保留未提交兄弟行。
+    """
     if allow_cost:
-        by_sub = {str(s["line_no"]): s for s in submitted}
-        lines = []
-        seen: set[str] = set()
-        for prev in existing.get("lines") or []:
-            key = str(prev["line_no"])
-            if key in by_sub:
-                lines.append(by_sub[key])
-                seen.add(key)
-            else:
-                lines.append({
-                    "line_no": prev["line_no"],
-                    "item_id": prev["item_id"],
-                    "quantity": prev["quantity"],
-                    "unit": prev["unit"],
-                    "factor": prev["factor"],
-                    "unit_cost": prev.get("unit_cost"),
-                    "note": prev.get("note"),
-                })
-        for key, raw in by_sub.items():
-            if key not in seen:
-                lines.append(raw)
-        return lines, True
+        return submitted, True
     lines = merge_nocost_revise_lines(existing.get("lines") or [], submitted)
     return lines, any(ln.get("unit_cost") is not None for ln in lines)
 

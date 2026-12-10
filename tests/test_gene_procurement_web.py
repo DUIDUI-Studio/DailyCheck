@@ -216,6 +216,25 @@ def test_gene_po_create_revise_submit(gene_web_env):
     assert r2.status_code == 200
     assert b"12" in r2.data
 
+    # 有成本权：表单行即全部明细（换号不保留旧行）
+    env["client"].post(f"/procurement/orders/{po_id}/revise", data={
+        "item_id": str(env["item_id"]),
+        "quantity": "8",
+        "unit": "件",
+        "factor": "1",
+        "unit_cost": "3.0",
+        "line_no": "02",
+        "note": "renumber",
+    }, follow_redirects=True)
+    m = sqlite3.connect(str(env["master"]))
+    rows = m.execute(
+        "SELECT line_no, quantity, unit_cost FROM purchase_order_lines WHERE po_id=? ORDER BY line_no",
+        (po_id,),
+    ).fetchall()
+    m.close()
+    assert len(rows) == 1
+    assert rows[0][0] == "02" and float(rows[0][1]) == 8.0 and float(rows[0][2]) == 3.0
+
     r3 = env["client"].post(f"/procurement/orders/{po_id}/submit", follow_redirects=True)
     assert r3.status_code == 200
     assert b"submitted" in r3.data

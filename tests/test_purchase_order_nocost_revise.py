@@ -35,7 +35,7 @@ def test_merge_rejects_item_change_on_priced_line():
             "line_no": "01", "item_id": 2, "quantity": 2, "unit": "件",
             "factor": 1,
         }])
-    assert exc.value.code == "priced_line_item_locked"
+    assert exc.value.code == "revise_line_locked"
 
 
 def test_merge_rejects_basis_change_on_priced_line():
@@ -48,7 +48,7 @@ def test_merge_rejects_basis_change_on_priced_line():
             "line_no": "01", "item_id": 1, "quantity": 2, "unit": "箱",
             "factor": 1,
         }])
-    assert exc.value.code == "priced_line_basis_locked"
+    assert exc.value.code == "revise_line_basis_locked"
 
 
 def test_merge_rejects_delete_priced_line_via_renumber():
@@ -61,7 +61,7 @@ def test_merge_rejects_delete_priced_line_via_renumber():
             "line_no": "02", "item_id": 1, "quantity": 2, "unit": "件",
             "factor": 1,
         }])
-    assert exc.value.code == "priced_line_required"
+    assert exc.value.code == "revise_line_required"
 
 
 def test_merge_unpriced_allows_item_change_and_keeps_sibling():
