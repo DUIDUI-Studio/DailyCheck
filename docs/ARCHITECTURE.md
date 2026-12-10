@@ -3714,9 +3714,10 @@ MCP 侧发货仓须在 token 范围，且绑定非管理员主体持有显式 `o
 下载不参与发货事务，也不生成额外库存流水或保存工作簿副本。
 合成验收入口：`scripts/shipment_export_isolate_up.py`（同提交、双 DC 批次、`order_ops` 仅绑一仓）；
 同候选 Docker 双入口：`scripts/shipment_export_same_entry_docker.py`（Web+MCP 共挂同一
-`DAILYCHECK_SHIPMENT_EXPORT_PROFILE_PATH`，实取并打开 XLSX，校验映射/实发/「资料待补」/越仓拒绝）。
+`DAILYCHECK_SHIPMENT_EXPORT_PROFILE_PATH`，实取并打开 XLSX，校验映射/实发/「资料待补」/越仓拒绝；
+可用 `SHIPMENT_EXPORT_DOCKER_{WEB_PORT,MCP_PORT,NAME}` 避开占用端口/容器名）。
 正式两端一致配置与独立原生投影变更路线见
-`docs/runbooks/shipment-export-web-mcp-parity.md`（发布控制不并入本业务 PR）。
+`docs/runbooks/shipment-export-web-mcp-parity.md`（发布控制不并入本业务 PR；Web 验收默认无头）。
 
 生产如需输出外部门店编码、品牌、收货信息及外部品项编码和规格，可将
 `DAILYCHECK_SHIPMENT_EXPORT_PROFILE_PATH` 指向应用进程可读的私有 JSON 文件，按发货仓配置。示例使用测试值：

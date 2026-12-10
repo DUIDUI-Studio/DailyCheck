@@ -25,6 +25,24 @@
 （同候选镜像挂载源码与合成库；Web+MCP 注入**同一**
 `DAILYCHECK_SHIPMENT_EXPORT_PROFILE_PATH`）。
 
+默认 Web `5200` / MCP `5300` / 容器名 `dailycheck-shipment-export-accept` 可被占用；
+现场验收须用环境变量换独立端口与容器名，例如：
+
+```bash
+export SHIPMENT_EXPORT_DOCKER_WEB_PORT=5320
+export SHIPMENT_EXPORT_DOCKER_MCP_PORT=5330
+export SHIPMENT_EXPORT_DOCKER_NAME=dailycheck-shipment-export-w2-76896203
+```
+
+公开证据只保留 `ok`、文件名、字节数、越仓拒绝码；凭据与 xlsx 路径留在私有目录。
+
+### 同入口结算验收（本单重试）
+
+1. **Docker 同入口**（上表环境变量）：complete 两端文件名/字节一致且无「资料待补」；incomplete 两端均带「资料待补」；越仓 Web 404、MCP `forbidden_warehouse`。
+2. **Web 无头路径**：isolate-up 或等价会话在无头浏览器/HTTP 会话下可见「下载订货单 Excel」，下载为可打开 xlsx，跨 DC 拒绝。
+3. **权限**：Web `order_ops` + 发货仓会话；MCP 绑定主体显式 `order.ship` 且仓在范围内；staff 同字节仅作对照，不扩大角色。
+4. **不得**空提交、不得改共享发布门禁、不得复推已被 failed-head 钉住的旧 H。
+
 ## 正式配置方案（保持数据边界）
 
 目标：MCP 与 Web 读取**同一受保护源文件**的只读投影，不把私有配置写入仓库或业务 PR。
