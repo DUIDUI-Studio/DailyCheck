@@ -1,0 +1,30 @@
+{
+  "ticket": "W2-261207-76896203",
+  "pr": 88,
+  "H": "dd1e0d48fda09cd85e76e5225f33b9e33727b536",
+  "B": "095b8a0d24c3764553fe99ac767a83be097f8101",
+  "tree": "21aa92ead0612eef481be64094d7d2c19ccec264",
+  "generation_note": "prod gen57 settled #85; #88 needs its own attempt row",
+  "installed_control_known": {
+    "relay_pipeline.py": "bea4b1b3d9cf926cc232de76ef1ce6f276aeba5055bca211b0bb6a53b42aeb65",
+    "relay_vps.py": "4e6534433dfc99bc6e1fd60108ce31c8c114c25dd93b6c42b0583988b1ab73d6",
+    "source": "review-a3f4ddd/production-control-a3f4-adoption.json"
+  },
+  "required_for_pr88_cutover": {
+    "relay_pipeline.py": "bdaa47f891d08db6556a7ce117273800ab804b2e8c4eae7a3acd4ef7905bb2aa",
+    "why": "candidate-standby post-promote observe must bind app UID/source_db/DRY_RUN=false; installed a3f4 still isolates preview and conflicts before switch",
+    "relay_vps.py": "unchanged 4e6534433dfc99bc6e1fd60108ce31c8c114c25dd93b6c42b0583988b1ab73d6",
+    "maintenance_commit": "fd73a16c90dfa541c693b793ebd9f27ca18539ae"
+  },
+  "existing_support": {
+    "gen57_status_finalize_receipt": "not transferable (attempt_id/generation gated in relay_vps.status/action)",
+    "a3f4_overlays": "ORDER_CHANGES coexistence, routing lock --groups, first-enable groups fingerprint — already on installed set",
+    "candidate_standby_promoted_observe": "NOT on production; required for #88 promote→observe→switch"
+  },
+  "stage_tests": [
+    "tests/test_relay_status_finalize_readback.py",
+    "tests/test_relay_live_route.py::test_runtime_observation_binds_candidate_standby_to_promoted_live_identity",
+    "tests/test_relay_live_route.py::test_relay_stage_order_observes_promoted_candidate_before_switch"
+  ],
+  "production_action": "none; install overlay only via protected release control path before #88 cutover"
+}

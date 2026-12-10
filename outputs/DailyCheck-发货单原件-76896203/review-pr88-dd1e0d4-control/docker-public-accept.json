@@ -1,0 +1,44 @@
+{
+  "head": "dd1e0d48fda09cd85e76e5225f33b9e33727b536",
+  "ok": true,
+  "failures": [],
+  "web_url": "http://127.0.0.1:5320/",
+  "mcp_url": "http://127.0.0.1:5330/api/mcp/",
+  "container": "dailycheck-shipment-export-w2-76896203",
+  "image": "python:3.12-slim",
+  "db_dir": "/tmp/dc-ship-docker-w2-76896203/db",
+  "evidence_dir": "/tmp/dc-ship-docker-private-w2-76896203/evidence-dd1e0d48fda0",
+  "private_delivery": "/tmp/dc-ship-docker-private-w2-76896203/seed-secrets/secrets-dd1e0d48fda0.json",
+  "complete": {
+    "web_status": 200,
+    "web_filename": "门店订货单20261210-SO-ISO-A-DL-ISO-A.xlsx",
+    "mcp_filename": "门店订货单20261210-SO-ISO-A-DL-ISO-A.xlsx",
+    "marker_web": false,
+    "marker_mcp": false,
+    "mcp_complete": true,
+    "web_bytes": 5707,
+    "mcp_bytes": 5707
+  },
+  "incomplete": {
+    "web_status": 200,
+    "web_filename": "门店订货单20261210-SO-ISO-A-DL-ISO-A-资料待补.xlsx",
+    "mcp_filename": "门店订货单20261210-SO-ISO-A-DL-ISO-A-资料待补.xlsx",
+    "marker_web": true,
+    "marker_mcp": true,
+    "mcp_complete": false,
+    "web_bytes": 5696,
+    "mcp_bytes": 5696
+  },
+  "deny": {
+    "web_status": 404,
+    "web_body_len": 207,
+    "mcp_error": true,
+    "mcp_message": "forbidden_warehouse"
+  },
+  "mapped_sample": {
+    "store_code": "STORE-ISO",
+    "item_code": "EXT-101",
+    "order_qty": 2
+  },
+  "note": "xlsx paths and credentials only under private evidence/delivery; not for chat/PR"
+}

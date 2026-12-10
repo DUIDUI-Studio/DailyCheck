@@ -4022,7 +4022,7 @@ H13 的 CI 世界可写祖先不是产品缺陷：`render-preparation` 测试为
 以及两种回退下的 GID/挂载边界；候选绿始终跟随 opt-in。同文件同时钉住
 `mcp_order_changes_releases` 按版本批准与发货 MCP 投影并存：未批准时 MCP 不带订单变更变量，
 批准 `head`/`runtime_base` 时绿 MCP 渲染注入并现场核验，且不因发货投影关闭既有订单变更。
-同文件钉住 `_runtime_observation_stage`：切流前 `candidate-standby` 与已切流 `green`
+同文件与 `tests/test_relay_status_finalize_readback.py` 钉住 `_runtime_observation_stage`：切流前 `candidate-standby` 与已切流 `green`
 同绑应用 UID / 正式源库 / `DRY_RUN=false`；并源码核对在服 `relay_vps` 的
 up→verify→promote→观察→switch 顺序（不覆盖该文件）。opt-in 真实进程夹具
 `test_live_route_real_proc_and_http` 正例要求蓝承流 + 已转正绿 unit/进程，负例拒绝把
