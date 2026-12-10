@@ -1,0 +1,44 @@
+{
+  "ticket": "W2-261207-76896203",
+  "pr_business": 88,
+  "worktree": "maintenance/pr88-observed-readback-76896203",
+  "production_action": "none; not adopted",
+  "installed_baseline": {
+    "relay_pipeline.py": "4a90f0ef55cf69c7981d80d0bf676f3552c73b6ce745d34ae1b53b7f0e804ecb",
+    "relay_vps.py": "59bc4a32c0dba30299af600f059378bfd994fcb8568df23535becfa74539c44f",
+    "note": "Live VPS readback; bea4/bdaa overlays must not be installed over this set"
+  },
+  "patch": {
+    "file": "scripts/prod_agent/relay_pipeline.py",
+    "before_sha256": "4a90f0ef55cf69c7981d80d0bf676f3552c73b6ce745d34ae1b53b7f0e804ecb",
+    "after_sha256": "239956fc4641db10025a8617a781f79a8c5559eef2b3f6a63112959cd091f763",
+    "change": "_observed_candidate_manifest: drop #85/gen57 hard-gate; keep exact binding for verified/armed/settlement_pending/settled; preserve owned()/settled write gates; gen57 remains compatible"
+  },
+  "unchanged": {
+    "relay_vps.py": "59bc4a32c0dba30299af600f059378bfd994fcb8568df23535becfa74539c44f"
+  },
+  "rollback": {
+    "restore_relay_pipeline_sha256": "4a90f0ef55cf69c7981d80d0bf676f3552c73b6ce745d34ae1b53b7f0e804ecb",
+    "baseline_bytes": "outputs/DailyCheck-发货单原件-76896203/review-pr88-observed-readback/baseline-installed/relay_pipeline.py",
+    "steps": [
+      "Replace installed scripts/prod_agent/relay_pipeline.py with baseline-installed/relay_pipeline.py (sha 4a90f0ef…)",
+      "Confirm relay_vps.py still 59bc4a32…",
+      "No state/profile/process changes"
+    ]
+  },
+  "unused_receipt": {
+    "status": "not_adopted",
+    "reason": "Protected overlay prepared for review only; no production install this turn",
+    "adoption_required_before": "PR #88 cutover status/finalize post-observe readback on non-gen57 attempts"
+  },
+  "tests": {
+    "file": "tests/test_relay_observed_candidate_readback.py",
+    "coverage": [
+      "verified/armed/settlement_pending/settled exact binding allow",
+      "gen57 compatibility",
+      "wrong head/tree/target/generation/attempt/lock/receipt/phase reject",
+      "non-green keeps owner write gate"
+    ]
+  },
+  "recorded_at": "2026-12-10T07:57:47.478631+00:00"
+}

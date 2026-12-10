@@ -1659,6 +1659,11 @@ check6 的固定 collector 在低身份下真正 HTTP 登录并尝试重置一�
 content digest 相等；noop/错误/更新泄漏（即使行数未变）/缺日志均失败。日志落 root 私有目录。
 旧 Gitea 参数/defaults、原 stub 的非 native exit78 及原有 legacy skip 行为保持；严格失败传播
 只在 installed native 路径生效。观察窗用真实 monotonic 时间，不能从调用参数缩短。
+`relay_pipeline._observed_candidate_manifest` 在 post-observe 的
+`verified` / `armed` / `settlement_pending` / `settled` 阶段按 exact target+generation
+绑定读回密封候选（#85/gen57 与后续 attempt 同源；非 green / 非上述阶段仍走 `_owned`
+写门禁）。`tests/test_relay_observed_candidate_readback.py` 覆盖正常绑定与
+wrong head/tree/target/generation/attempt/lock/receipt/phase 拒绝。
 专用 `GitHubGProdGate` 在父进程和实际 HTTP child 中再次验证既有 durable intent、候选/
 proof/request digest、policy epoch 和 App/install identity；H/G child 上下文分离并共用原
 响应校验/fence 生命周期。只有原 reconcile 的实际 main/runtime/PR merge=G 可写锚点。
