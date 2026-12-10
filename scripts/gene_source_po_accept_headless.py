@@ -200,8 +200,8 @@ def _role(master: Path, user_id: int, warehouse_id: int) -> str | None:
 
 def _run_flask_client(db_dir: Path) -> dict:
     seed = seed_synth_db(db_dir)
-    from app import create_app
     import blueprints.audit_pure as audit_pure
+    from app import create_app
 
     # ADMIN_AUDIT_LOG 在 import 时固化；验收库路径需显式回绑。
     audit_pure.ADMIN_AUDIT_LOG = seed["audit_log"]
@@ -218,7 +218,7 @@ def _run_flask_client(db_dir: Path) -> dict:
 
     # G01 bind + rollback audit
     login(seed["admin_id"], seed["pilot_id"])
-    client.post("/users/%d/change-role" % seed["gene_id"], data={
+    client.post(f"/users/{seed['gene_id']}/change-role", data={
         "warehouse_id": str(seed["pilot_id"]), "role": "gene_source_po",
     })
     assert _role(seed["master"], seed["gene_id"], seed["pilot_id"]) == "gene_source_po"
@@ -277,7 +277,7 @@ def _run_flask_client(db_dir: Path) -> dict:
 
     # rollback
     login(seed["admin_id"], seed["pilot_id"])
-    client.post("/users/%d/change-role" % seed["gene_id"], data={
+    client.post(f"/users/{seed['gene_id']}/change-role", data={
         "warehouse_id": str(seed["pilot_id"]), "role": "gene_source",
     })
     assert _role(seed["master"], seed["gene_id"], seed["pilot_id"]) == "gene_source"

@@ -9,7 +9,6 @@ import pytest
 from app import create_app
 from permissions_manifest import ROLE_PACKAGES
 
-
 TS = "2026-12-10 20:00:00"
 
 
@@ -36,9 +35,9 @@ def nocost_env(tmp_path, monkeypatch):
     audit_log.write_text("", encoding="utf-8")
     audit_log.chmod(0o600)
     monkeypatch.setenv("DAILYCHECK_ADMIN_AUDIT_LOG", str(audit_log))
+    import blueprints.audit_pure as audit_pure
     import config as config_module
     import db as db_module
-    import blueprints.audit_pure as audit_pure
     from db import init_master_db, init_warehouse_db
 
     config_module.MASTER_DB = master
