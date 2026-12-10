@@ -513,6 +513,7 @@ def main() -> int:
                 "admin_pass": os.environ["ACCEPT_ADMIN_PASS"],
                 "gene_user": os.environ["ACCEPT_GENE_USER"],
                 "gene_pass": os.environ["ACCEPT_GENE_PASS"],
+                "gene_po_user": os.environ.get("ACCEPT_GENE_PO_USER", "gene_po_accept"),
                 "audit_log": Path(os.environ["ACCEPT_AUDIT_LOG"]),
             }
             result = run_playwright(base_url, seed)
