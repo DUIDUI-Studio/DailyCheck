@@ -331,6 +331,111 @@ def list_purchase_orders(
     return out
 
 
+def _line_factor(value: object) -> float:
+    return _norm_qty(value if value is not None else 1, "factor")
+
+
+def merge_nocost_revise_lines(
+    existing_lines: list[dict],
+    submitted: list[dict],
+) -> list[dict]:
+    """无成本权修订合并：已计价明细成本与原行绑定。
+
+    - 未出现在 submitted 的既有行全部保留（多行草稿）
+    - 已计价行：禁止改品项 / 单位 / factor，禁止删除；允许改数量与备注
+    - 未计价行：可改品项与计价基础；成本保持为空
+    - 新行号：仅允许作为未计价行追加
+    """
+    by_no = {str(ln["line_no"]): ln for ln in existing_lines}
+    submitted_nos: set[str] = set()
+    merged: dict[str, dict] = {}
+
+    for raw in submitted:
+        ln = _norm_text(raw.get("line_no") or "01", "line_no", limit=32)
+        assert ln is not None
+        submitted_nos.add(ln)
+        try:
+            iid = int(raw.get("item_id"))  # type: ignore[arg-type]
+        except (TypeError, ValueError) as exc:
+            raise PurchaseOrderError("invalid_item_id", "invalid_item_id") from exc
+        if iid <= 0:
+            raise PurchaseOrderError("invalid_item_id", "invalid_item_id")
+        qty = _norm_qty(raw.get("quantity"), "quantity")
+        unit_text = _norm_text(raw.get("unit") or "件", "unit", limit=32) or "件"
+        fac = _line_factor(raw.get("factor", 1))
+        note_text = _norm_text(raw.get("note"), "note", required=False, limit=500)
+        prev = by_no.get(ln)
+        priced = prev is not None and prev.get("unit_cost") is not None
+
+        if priced:
+            assert prev is not None
+            if int(prev["item_id"]) != iid:
+                raise PurchaseOrderError(
+                    "priced_line_item_locked", "priced_line_item_locked",
+                )
+            if str(prev["unit"]) != unit_text:
+                raise PurchaseOrderError(
+                    "priced_line_basis_locked", "priced_line_basis_locked",
+                )
+            if float(prev["factor"]) != fac:
+                raise PurchaseOrderError(
+                    "priced_line_basis_locked", "priced_line_basis_locked",
+                )
+            merged[ln] = {
+                "line_no": ln,
+                "item_id": int(prev["item_id"]),
+                "quantity": qty,
+                "unit": prev["unit"],
+                "factor": float(prev["factor"]),
+                "unit_cost": prev["unit_cost"],
+                "note": note_text,
+            }
+        else:
+            merged[ln] = {
+                "line_no": ln,
+                "item_id": iid,
+                "quantity": qty,
+                "unit": unit_text,
+                "factor": fac,
+                "unit_cost": None,
+                "note": note_text,
+            }
+
+    # 保留未提交的既有行（含已计价）；单行表单只改目标行，其余明细原样留下。
+    # 删除已计价行：若 submitted 用新行号「顶替」且未再提交原已计价行号 → 视为删除，拒绝。
+    if submitted_nos and by_no:
+        priced_nos = {
+            ln for ln, prev in by_no.items() if prev.get("unit_cost") is not None
+        }
+        # 仅当本次提交完全不覆盖任何既有行号、却又存在已计价行时，视为删除/换号顶替。
+        if priced_nos and submitted_nos.isdisjoint(by_no.keys()):
+            raise PurchaseOrderError(
+                "priced_line_required", "priced_line_required",
+            )
+        # 原已计价行号未出现在 submitted，且 submitted 含新行号 → 换号顶替删除
+        new_nos = submitted_nos - by_no.keys()
+        omitted_priced = priced_nos - submitted_nos
+        if new_nos and omitted_priced:
+            raise PurchaseOrderError(
+                "priced_line_required", "priced_line_required",
+            )
+
+    for ln, prev in by_no.items():
+        if ln in merged:
+            continue
+        merged[ln] = {
+            "line_no": ln,
+            "item_id": int(prev["item_id"]),
+            "quantity": float(prev["quantity"]),
+            "unit": prev["unit"],
+            "factor": float(prev["factor"]),
+            "unit_cost": prev.get("unit_cost"),
+            "note": prev.get("note"),
+        }
+
+    return [merged[k] for k in sorted(merged.keys())]
+
+
 def revise_draft_purchase_order(
     master,
     *,

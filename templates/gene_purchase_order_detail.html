@@ -35,6 +35,13 @@
 <form method="post" action="{{ url_for('gene_procurement.po_revise', po_id=order.id) }}">
   <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
   <label>备注 <input name="note" value="{{ order.note or '' }}"></label>
+  {% if line_basis_locked %}
+  <input type="hidden" name="line_no" value="{{ order.lines[0].line_no }}">
+  <input type="hidden" name="item_id" value="{{ order.lines[0].item_id }}">
+  <input type="hidden" name="unit" value="{{ order.lines[0].unit }}">
+  <input type="hidden" name="factor" value="{{ order.lines[0].factor }}">
+  <p class="muted">已计价明细：行 {{ order.lines[0].line_no }} · 品项 {{ order.lines[0].item_id }} · {{ order.lines[0].unit }} × {{ order.lines[0].factor }}（计价基础锁定，仅可改数量/备注）</p>
+  {% else %}
   <label>行号 <input name="line_no" value="{{ order.lines[0].line_no if order.lines else '01' }}"></label>
   <label>品项
     <select name="item_id" required>
@@ -45,9 +52,10 @@
       {% endfor %}
     </select>
   </label>
-  <label>数量 <input name="quantity" type="number" step="any" value="{{ order.lines[0].quantity if order.lines else '' }}" required></label>
   <label>单位 <input name="unit" value="{{ order.lines[0].unit if order.lines else '件' }}"></label>
   <label>factor <input name="factor" value="{{ order.lines[0].factor if order.lines else 1 }}"></label>
+  {% endif %}
+  <label>数量 <input name="quantity" type="number" step="any" value="{{ order.lines[0].quantity if order.lines else '' }}" required></label>
   {% if can_cost %}
   <label>成本 <input name="unit_cost" type="number" step="any" value="{{ order.lines[0].unit_cost if order.lines and order.lines[0].unit_cost is not none else '' }}"></label>
   {% endif %}

@@ -34,6 +34,7 @@ from blueprints.purchase_order_pure import (
     get_purchase_order,
     list_purchase_orders,
     list_suppliers,
+    merge_nocost_revise_lines,
     revise_draft_purchase_order,
     submit_purchase_order,
     void_purchase_order,
@@ -173,19 +174,27 @@ def po_create():
 @require_permission("procurement.po.manage")
 def po_detail(po_id: int):
     master = get_master_db()
+    allow_cost = _allow_unit_cost()
     try:
-        order = get_purchase_order(master, po_id=po_id, include_cost=_allow_unit_cost())
+        order = get_purchase_order(master, po_id=po_id, include_cost=allow_cost)
     except PurchaseOrderError:
         flash("采购单不存在")
         return redirect(url_for("gene_procurement.po_list"))
     if order["warehouse_code"] != _warehouse_code():
         flash("越仓：无权查看该采购单")
         return redirect(url_for("gene_procurement.po_list"))
+    # 无成本权不暴露金额；仅下发「计价基础是否锁定」布尔，避免误改已计价行。
+    line_basis_locked = False
+    if not allow_cost and order.get("lines"):
+        full = get_purchase_order(master, po_id=po_id, include_cost=True)
+        first = full["lines"][0] if full.get("lines") else None
+        line_basis_locked = bool(first and first.get("unit_cost") is not None)
     return render_template(
         "gene_purchase_order_detail.html",
         order=order,
         items=_warehouse_items(),
-        can_cost=_allow_unit_cost(),
+        can_cost=allow_cost,
+        line_basis_locked=line_basis_locked,
     )
 
 
@@ -195,24 +204,46 @@ def po_revise(po_id: int):
     master = get_master_db()
     allow_cost = _allow_unit_cost()
     try:
-        # 无成本权仍须服务端读出既有 unit_cost，修订时原样保留，避免整行重建时被静默清空。
         existing = get_purchase_order(master, po_id=po_id, include_cost=True)
         if existing["warehouse_code"] != _warehouse_code():
             flash("越仓：无权修订")
             return redirect(url_for("gene_procurement.po_list"))
-        preserved_cost = (
-            existing["lines"][0].get("unit_cost") if existing.get("lines") else None
-        )
-        unit_cost = request.form.get("unit_cost") if allow_cost else preserved_cost
-        lines = [{
+        submitted = [{
             "line_no": request.form.get("line_no") or "01",
             "item_id": request.form.get("item_id"),
             "quantity": request.form.get("quantity"),
             "unit": request.form.get("unit") or "件",
             "factor": request.form.get("factor") or 1,
-            "unit_cost": unit_cost,
+            "unit_cost": request.form.get("unit_cost") if allow_cost else None,
             "note": request.form.get("line_note"),
         }]
+        if allow_cost:
+            # 有成本权：表单行覆盖同号行，其余既有行保留（多行草稿）。
+            by_sub = {str(s["line_no"]): s for s in submitted}
+            lines = []
+            seen = set()
+            for prev in existing.get("lines") or []:
+                key = str(prev["line_no"])
+                if key in by_sub:
+                    lines.append(by_sub[key])
+                    seen.add(key)
+                else:
+                    lines.append({
+                        "line_no": prev["line_no"],
+                        "item_id": prev["item_id"],
+                        "quantity": prev["quantity"],
+                        "unit": prev["unit"],
+                        "factor": prev["factor"],
+                        "unit_cost": prev.get("unit_cost"),
+                        "note": prev.get("note"),
+                    })
+            for key, raw in by_sub.items():
+                if key not in seen:
+                    lines.append(raw)
+            write_cost = True
+        else:
+            lines = merge_nocost_revise_lines(existing.get("lines") or [], submitted)
+            write_cost = any(ln.get("unit_cost") is not None for ln in lines)
         order = revise_draft_purchase_order(
             master,
             po_id=po_id,
@@ -220,8 +251,7 @@ def po_revise(po_id: int):
             now=_now(),
             note=request.form.get("note"),
             lines=lines,
-            # 有成本权可改写；无成本权仅允许写回服务端保留值（不取表单）。
-            allow_unit_cost=True if allow_cost or preserved_cost is not None else False,
+            allow_unit_cost=write_cost,
         )
         master.commit()
     except PurchaseOrderError as exc:

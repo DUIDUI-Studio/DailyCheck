@@ -214,10 +214,21 @@ def test_source_and_inbound_remain(nocost_env):
 
 
 def test_revise_preserves_existing_cost_without_cost_view(nocost_env):
-    """无成本权修订不得清空既有（由有成本权角色写入的）unit_cost。"""
+    """无成本权修订：数量可改、成本归属原明细；改品项须拒绝。"""
     client = nocost_env["client"]
     master = nocost_env["master"]
-    # costful 先建带成本的草稿
+    # 第二品项，供「改品项」攻击
+    wh = sqlite3.connect(nocost_env["pilot_db"])
+    cat = wh.execute("SELECT id FROM categories ORDER BY id LIMIT 1").fetchone()[0]
+    wh.execute(
+        "INSERT INTO items (sku, name, category_id, quantity, unit, updated_at) "
+        "VALUES ('DC-B', '对照品', ?, 1, '件', ?)",
+        (cat, TS),
+    )
+    wh.commit()
+    item_b = wh.execute("SELECT id FROM items WHERE sku='DC-B'").fetchone()[0]
+    wh.close()
+
     nocost_env["login"](3, nocost_env["pilot_id"])
     client.post("/procurement/orders/new", data={
         "supplier_id": str(nocost_env["supplier_id"]),
@@ -236,14 +247,77 @@ def test_revise_preserves_existing_cost_without_cost_view(nocost_env):
         "warehouse_id": "1", "role": "gene_source_po",
     })
     nocost_env["login"](2, nocost_env["pilot_id"])
-    # 尝试注入成本也应被忽略；既有成本保留
+
+    # 改品项 → 拒绝，行保持原样
+    denied = client.post(f"/procurement/orders/{po_id}/revise", data={
+        "item_id": str(item_b), "quantity": "9", "unit": "件", "factor": "1",
+        "unit_cost": "99", "line_no": "01",
+    }, follow_redirects=True)
+    assert denied.status_code == 200
+    assert b"priced_line_item_locked" in denied.data
+    row = sqlite3.connect(master).execute(
+        "SELECT item_id, quantity, unit_cost FROM purchase_order_lines WHERE po_id=?",
+        (po_id,),
+    ).fetchone()
+    assert int(row[0]) == 1 and float(row[1]) == 2.0 and float(row[2]) == 4.5
+
+    # 仅改数量 + 注入成本 → 数量更新、成本仍属原品项
     client.post(f"/procurement/orders/{po_id}/revise", data={
         "item_id": "1", "quantity": "3", "unit": "件", "factor": "1",
         "unit_cost": "99", "line_no": "01",
     }, follow_redirects=True)
     row = sqlite3.connect(master).execute(
-        "SELECT quantity, unit_cost FROM purchase_order_lines WHERE po_id=?",
+        "SELECT item_id, quantity, unit_cost FROM purchase_order_lines WHERE po_id=?",
         (po_id,),
     ).fetchone()
-    assert float(row[0]) == 3.0
-    assert float(row[1]) == 4.5
+    assert int(row[0]) == 1 and float(row[1]) == 3.0 and float(row[2]) == 4.5
+
+    detail = client.get(f"/procurement/orders/{po_id}")
+    assert detail.status_code == 200
+    assert b'name="unit_cost"' not in detail.data
+    assert "计价基础锁定".encode() in detail.data
+
+
+def test_revise_unpriced_draft_allows_item_change(nocost_env):
+    client = nocost_env["client"]
+    master = nocost_env["master"]
+    wh = sqlite3.connect(nocost_env["pilot_db"])
+    cat = wh.execute("SELECT id FROM categories ORDER BY id LIMIT 1").fetchone()[0]
+    wh.execute(
+        "INSERT INTO items (sku, name, category_id, quantity, unit, updated_at) "
+        "VALUES ('DC-C', '无成本品', ?, 1, '件', ?)",
+        (cat, TS),
+    )
+    wh.commit()
+    item_c = wh.execute("SELECT id FROM items WHERE sku='DC-C'").fetchone()[0]
+    wh.close()
+
+    nocost_env["login"](1, nocost_env["pilot_id"])
+    client.post("/users/2/change-role", data={
+        "warehouse_id": "1", "role": "gene_source_po",
+    })
+    nocost_env["login"](2, nocost_env["pilot_id"])
+    client.post("/procurement/orders/new", data={
+        "supplier_id": str(nocost_env["supplier_id"]),
+        "item_id": "1", "quantity": "1", "unit": "件", "factor": "1",
+        "unit_cost": "9.9", "line_no": "01",
+    }, follow_redirects=True)
+    po_id = sqlite3.connect(master).execute(
+        "SELECT id FROM purchase_orders ORDER BY id DESC LIMIT 1"
+    ).fetchone()[0]
+    assert sqlite3.connect(master).execute(
+        "SELECT unit_cost FROM purchase_order_lines WHERE po_id=?", (po_id,),
+    ).fetchone()[0] is None
+
+    client.post(f"/procurement/orders/{po_id}/revise", data={
+        "item_id": str(item_c), "quantity": "2", "unit": "袋", "factor": "2",
+        "line_no": "01",
+    }, follow_redirects=True)
+    row = sqlite3.connect(master).execute(
+        "SELECT item_id, quantity, unit, factor, unit_cost FROM purchase_order_lines WHERE po_id=?",
+        (po_id,),
+    ).fetchone()
+    assert int(row[0]) == item_c
+    assert float(row[1]) == 2.0
+    assert row[2] == "袋" and float(row[3]) == 2.0
+    assert row[4] is None
