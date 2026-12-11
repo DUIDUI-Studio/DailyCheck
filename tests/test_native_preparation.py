@@ -77,7 +77,7 @@ def render_policy(b, tmp_path: Path) -> InstalledPolicy:
     return InstalledPolicy(path, fixture=b["policy"].fixture)
 
 
-def plan_document(b, policy: InstalledPolicy, records: Path) -> dict:
+def plan_document(b, policy: InstalledPolicy, records: Path, *, shipment_mcp=False) -> dict:
     repo = policy.location("repo")
     base = b["base"]
     tree = git(repo, "rev-parse", base + "^{tree}")
@@ -90,6 +90,9 @@ def plan_document(b, policy: InstalledPolicy, records: Path) -> dict:
     private(application_environment, "\n".join((
         "DAILYCHECK_SECRET_KEY=" + "s" * 40,
         "DAILYCHECK_MCP_TOKEN=" + "t" * 40,
+        *(("DAILYCHECK_SHIPMENT_EXPORT_PROFILE_PATH='/run/dailycheck-web/shipment_export_profile.json'",
+           "DAILYCHECK_SHIPMENT_EXPORT_MCP_ENABLED='true'",
+           "DAILYCHECK_SHIPMENT_EXPORT_MCP_GID='65000'") if shipment_mcp else ()),
         "DAILYCHECK_MULTI_WAREHOUSE='1'",
         "DAILYCHECK_WMS_HOST='wms.internal'",
         "DAILYCHECK_WMS_PORT='1433'",
@@ -252,6 +255,46 @@ def test_render_preparation_is_inert_and_complete(tmp_path, bridge, monkeypatch)
     assert rendered["generated_manifest"][rendered["launcher"]["path"]]["mode"] == "0755"
     for row in rendered["units"]:
         assert rendered["generated_manifest"][row["path"]]["sha256"] == row["sha256"]
+
+
+def test_render_preparation_enables_only_mcp_profile_when_protected_switch_is_true(
+        tmp_path, bridge, monkeypatch):
+    b = bridge
+    policy = render_policy(b, tmp_path)
+    records = records_dir(b)
+    bind_fixture_reader(monkeypatch, records)
+    document = plan_document(b, policy, records, shipment_mcp=True)
+    private(records / "preparation-plan.json", document)
+    profile_source = records / "approved-profile.json"
+    private(profile_source, '{"fixture":"synthetic only"}')
+    monkeypatch.setattr(native_prepare, "SHIPMENT_EXPORT_PROFILE_SOURCE", profile_source)
+    monkeypatch.setattr(native_prepare, "SHIPMENT_EXPORT_MCP_SOURCE",
+                        tmp_path / "approved-profile.mcp.json")
+    monkeypatch.setattr(native_prepare, "shipment_export_web_gid", lambda *_args, **_kwargs: 65430)
+    planned = NativePreparer(policy, records=records, repo=policy.location("repo"),
+                             observer=b["runtime"].observer).plan()
+    units = {row["name"]: row["content"] for row in render_preparation(planned)["units"]}
+    profile_source_path = "/etc/dailycheck-application/shipment_export_profile.json"
+    profile_target = "/run/dailycheck-web/shipment_export_profile.json"
+    mcp_source_path = "/etc/dailycheck-application/shipment_export_profile.mcp.json"
+    mcp_target = "/run/dailycheck-mcp/shipment_export_profile.json"
+    for name in ("dailycheck-mcp.service", "dailycheck-green-mcp.service"):
+        assert f"BindReadOnlyPaths={mcp_source_path}:{mcp_target}" in units[name]
+        assert f"DAILYCHECK_SHIPMENT_EXPORT_PROFILE_PATH={mcp_target}" in units[name]
+        assert "--regid=65000" in units[name]
+        assert "--clear-groups" not in units[name]
+        assert f"--groups={planned.app_gid}" in units[name]
+        for key in ("FEEDBACK_GITEA_TOKEN", "FEEDBACK_LLM_API_KEY", "WECOM_STORE_ORDER_WEBHOOK",
+                    "DAILYCHECK_MULTI_WAREHOUSE"):
+            assert key not in units[name]
+    for name in ("dailycheck.service", "dailycheck-green.service"):
+        assert f"BindReadOnlyPaths={profile_source_path}:{profile_target}" in units[name]
+        assert "--regid=65430" in units[name]
+        assert "--clear-groups" in units[name]
+    rendered = render_preparation(planned)
+    projection = rendered["mcp_profile_projection"]
+    assert projection["gid"] == 65000 and projection["mode"] == "0440"
+    assert projection["sha256"] == hashlib.sha256(b'{"fixture":"synthetic only"}').hexdigest()
 
 
 def test_fixture_reader_rejects_writable_component_without_manifest(tmp_path, bridge, monkeypatch):

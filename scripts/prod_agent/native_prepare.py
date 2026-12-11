@@ -28,9 +28,15 @@ from scripts.ci.merge_group import REPOSITORY, digest, sha
 from scripts.hosting import AccessRole, HostingClient, HostingConfig, Provider
 from scripts.prod_agent.native_pipeline import (
     APPLICATION_ROLE_KEYS,
+    SHIPMENT_EXPORT_MCP_SOURCE,
+    SHIPMENT_EXPORT_PROFILE_KEY,
+    SHIPMENT_EXPORT_PROFILE_SOURCE,
+    ensure_shipment_export_mcp_projection,
     literal_tree,
     parse_application_environment,
     render_unit,
+    shipment_export_mcp_enabled,
+    shipment_export_mcp_gid,
     shipment_export_web_gid,
     write_literal_release,
 )
@@ -330,6 +336,8 @@ def _baseline_units(plan: PreparationPlan) -> list[dict]:
     application_environment = parse_application_environment(
         read_protected(plan.app_environment_file, os.geteuid()))
     web_gid = shipment_export_web_gid(application_environment, plan.app_gid, owner=os.geteuid())
+    mcp_shipment_export = shipment_export_mcp_enabled(application_environment)
+    mcp_gid = shipment_export_mcp_gid(application_environment, plan.app_gid, web_gid)
     recipes = (
         ("dailycheck.service", "DailyCheck production app (protected baseline)",
          8090, plan.source_db, "false", plan.blue_access_log, True, False),
@@ -356,10 +364,17 @@ def _baseline_units(plan: PreparationPlan) -> list[dict]:
                                ("DAILYCHECK_DB_DIR", str(database))],
             read_write_paths=str(database) + (f" {access_log}" if access_log else ""),
             inaccessible_paths=private, module=module, python=str(plan.app_python),
-            app_uid=plan.app_uid, app_gid=web_gid if is_app else plan.app_gid,
+            app_uid=plan.app_uid, app_gid=(web_gid if is_app else
+                                          mcp_gid if mcp_shipment_export else plan.app_gid),
             application_role=role,
             application_inputs=tuple(
-                key for key in APPLICATION_ROLE_KEYS[role] if key in application_environment),
+                key for key in APPLICATION_ROLE_KEYS[role] if key in application_environment
+                and (key != SHIPMENT_EXPORT_PROFILE_KEY or role == "app"
+                     or mcp_shipment_export)),
+            shipment_export_mcp=mcp_shipment_export if role == "mcp" else False,
+            shipment_export_mcp_gid=mcp_gid if role == "mcp" else None,
+            shipment_export_lock_gid=(plan.app_gid if role == "mcp" and mcp_shipment_export
+                                     else None),
             exec_start_pre=() if green else (_stat_check(plan),),
             unit_conditions=() if green else (f"ConditionPathIsMountPoint={plan.source_db}",),
         )
@@ -373,10 +388,25 @@ def render_preparation(plan: PreparationPlan) -> dict:
     """Render inert manifests only; nothing on the host is created or changed."""
     launcher = render_launcher(plan)
     units = _baseline_units(plan)
+    app_env = parse_application_environment(read_protected(
+        plan.app_environment_file, os.geteuid()))
+    web_gid = shipment_export_web_gid(app_env, plan.app_gid, owner=os.geteuid())
+    mcp_gid = shipment_export_mcp_gid(app_env, plan.app_gid, web_gid)
+    projection = None
+    if mcp_gid is not None:
+        projection = {"path": str(SHIPMENT_EXPORT_MCP_SOURCE), "uid": os.geteuid(),
+                      "gid": mcp_gid, "mode": "0440",
+                      "sha256": hashlib.sha256(read_protected(
+                          SHIPMENT_EXPORT_PROFILE_SOURCE, os.geteuid(), private=False)).hexdigest(),
+                      "operation": "prepare-mcp-profile"}
     generated = {str(LAUNCHER_PATH): {"mode": "0755",
                                       "sha256": hashlib.sha256(launcher.encode()).hexdigest()}}
     for row in units:
         generated[row["path"]] = {"mode": row["mode"], "sha256": row["sha256"]}
+    if projection is not None:
+        generated[projection["path"]] = {"mode": projection["mode"],
+                                         "gid": projection["gid"],
+                                         "sha256": projection["sha256"]}
     return {
         "version": 1,
         "status": "PREPARATION_ONLY_INERT",
@@ -386,6 +416,7 @@ def render_preparation(plan: PreparationPlan) -> dict:
         "launcher": {"path": str(LAUNCHER_PATH), "mode": "0755",
                      "sha256": generated[str(LAUNCHER_PATH)]["sha256"], "content": launcher},
         "units": units,
+        "mcp_profile_projection": projection,
         "dropins_remove": [
             str(plan.unit_directory / "dailycheck.service.d" / "10-app-env.conf"),
             str(plan.unit_directory / "dailycheck-green.service.d" / "10-app-env.conf"),
@@ -566,6 +597,13 @@ class NativePreparer:
                 or plan.writer != policy.value["writer"]):
             raise ValueError("preparation plan does not match installed policy")
         return plan
+
+    def prepare_mcp_profile(self) -> dict | None:
+        plan = self.plan()
+        environment = parse_application_environment(read_protected(
+            plan.app_environment_file, self.policy.owner, anchor=self.policy.anchor))
+        return ensure_shipment_export_mcp_projection(
+            environment, plan.app_gid, owner=self.policy.owner, anchor=self.policy.anchor)
 
     # ── initial immutable baseline export ─────────────────────────────────
 
@@ -1098,7 +1136,7 @@ def _controller_main(args) -> int:
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("operation", choices=(
-        "render-preparation", "export-baseline", "publish-runtime", "publish-baseline",
+        "render-preparation", "prepare-mcp-profile", "export-baseline", "publish-runtime", "publish-baseline",
         "prepare-review-request", "publish-review", *CONTROLLER_OPERATIONS))
     parser.add_argument("--kind", choices=("baseline", "green"))
     parser.add_argument("--candidate-digest")
@@ -1122,6 +1160,8 @@ def main(argv=None) -> int:
         preparer = NativePreparer(policy)
         if args.operation == "render-preparation":
             value = render_preparation(preparer.plan())
+        elif args.operation == "prepare-mcp-profile":
+            value = preparer.prepare_mcp_profile()
         elif args.operation in {"export-baseline", "publish-baseline"}:
             # The trusted baseline branches self-acquire the original attempt
             # fence. The observer path never enters this branch, never receives

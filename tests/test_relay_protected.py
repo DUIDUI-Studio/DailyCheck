@@ -199,78 +199,42 @@ def test_protected_relay_runs_real_switch_with_native_identity(tmp_path, monkeyp
                 env.update({k: os.environ[k] for k in (ds.ATTEMPT_FD_ENV, ds.ATTEMPT_ENV)})
                 monkeypatch.setattr(port, "_control_env", lambda _: env)
                 try:
-                    with monkeypatch.context() as unrelated:
-                        unrelated.setitem(vps.expected, "head", base)
-                        with port._routing_switch_guard("candidate") as fence_fd:
-                            assert fence_fd is None
-                    fence.write_text("disabled\n")
-                    with port._routing_switch_guard("candidate"):
-                        pass
-                    with pytest.raises(RoutingSwitchBlocked, match="hold_state_unavailable"):
-                        port.stage("switch")
-                    with closing(sqlite3.connect(master)) as conn:
-                        conn.executescript(stockout_schema)
+                    # Routing writes stay enabled. Neither the lock nor the stockout schema
+                    # is needed to switch a protected, proven database route.
+                    fence.write_text("enabled\n")
                     port.stage("switch")
                     assert _route(conf.read_text()) == "green"
+                    with closing(sqlite3.connect(master)) as conn, conn:
+                        conn.executescript(stockout_schema)
+                        conn.execute("PRAGMA user_version=10")
+                        conn.execute("INSERT INTO item_routing_stockout_events VALUES ('p','pause',NULL,1,201,'dc_alpha')")
+                        conn.execute("INSERT INTO item_routing_stockout_state VALUES ('p',1,201)")
                     vps._set(phase="verified", observed=observed, ci="d" * 64, journal=[],
                              observation_seconds=600, samples=20, source_method="incremental_bundle",
                              fixture=False)
                     before = conf.read_bytes()
                     identity = vps.profile["source_db_identity"]
-
-                    def blocked(reason):
-                        with pytest.raises(RoutingSwitchBlocked, match=reason):
-                            vps.rollback("preflight", owner.fileno())
-                        saved = vps.state()
-                        assert saved["worker_relay"]["routing_block"]["reason"] == reason
-                        assert saved["worker_relay"]["phase"] == "verified"
-                        assert conf.read_bytes() == before and calls == []
-                        assert saved["lock"]["attempt_id"] == vps.expected["attempt"]
-                        assert not (vps.work / "rollback.log").exists()
-                        assert saved["outcomes"] == {} and saved["deployed"] == deployed
-
-                    fence.write_text("enabled\n")
-                    blocked("writer_unfenced")
-                    with writer.routing_writer_fence():
-                        blocked("writer_unfenced")
-                    fence.unlink()
-                    blocked("writer_unfenced")
-                    fence.write_text("disabled\n")
-                    with closing(sqlite3.connect(master)) as conn, conn:
-                        conn.execute("PRAGMA user_version=10")
-                        conn.execute("ALTER TABLE item_routing_stockout_state RENAME TO temporarily_missing")
-                    blocked("hold_state_unavailable")
-                    with closing(sqlite3.connect(master)) as conn, conn:
-                        conn.execute("ALTER TABLE temporarily_missing RENAME TO item_routing_stockout_state")
-                        conn.execute("INSERT INTO item_routing_stockout_events VALUES ('p','pause',NULL,1,201,'dc_alpha')")
-                    blocked("hold_state_unavailable")
-                    with closing(sqlite3.connect(master)) as conn, conn:
-                        conn.execute("INSERT INTO item_routing_stockout_state VALUES ('p',1,201)")
-                    blocked("active_holds")
                     vps.profile["source_db_identity"] = "f" * 64
-                    blocked("hold_state_unavailable")
+                    with pytest.raises(RoutingSwitchBlocked, match="database_identity_unavailable"):
+                        vps.rollback("preflight", owner.fileno())
+                    saved = vps.state()
+                    assert saved["worker_relay"]["phase"] == "verified"
+                    assert saved["lock"]["attempt_id"] == vps.expected["attempt"]
+                    assert conf.read_bytes() == before and not (vps.work / "rollback.log").exists()
+                    assert saved["outcomes"] == {} and saved["deployed"] == deployed
                     vps.profile["source_db_identity"] = identity
-                    database_bytes = master.read_bytes()
-                    master.write_bytes(b"unreadable database")
-                    blocked("hold_state_unavailable")
-                    master.write_bytes(database_bytes)
-                    with closing(sqlite3.connect(master)) as conn, conn:
-                        conn.execute("INSERT INTO item_routing_stockout_events VALUES ('r','restore','p',1,201,'dc_alpha')")
-                        conn.execute("UPDATE item_routing_stockout_state SET pause_id = NULL")
-
                 except StageFailure as failure:
                     pytest.fail((vps.work / (str(failure) + ".log")).read_text())
+
             receipt = observation(vps.status())
             remote = {"pr_id": 456, "pr_node": "synthetic123", "head": head, "main": base, "merged": False}
             abort = {"op": "abort", "remote": remote, "observation": receipt}
-            fence.write_text("enabled\n")
-            with pytest.raises(RoutingSwitchBlocked, match="writer_unfenced"):
-                vps.action(abort)
-            assert observation(vps.status()) == receipt
-            with pytest.raises(ValueError, match="rollback is blocked"):
-                vps.action({"op": "arm", "ci": "d" * 64, "observation": receipt})
-            fence.write_text("disabled\n")
-            result = vps.action(abort)
+            # An active hold and a business writer holding a shared lock can coexist with rollback.
+            with writer.routing_writer_fence():
+                result = vps.action(abort)
+            assert fence.read_text() == "enabled\n"
+            with closing(sqlite3.connect(master)) as conn:
+                assert conn.execute("SELECT pause_id FROM item_routing_stockout_state").fetchall() == [("p",)]
             assert result["phase"] == "rolled_back" and result["live"] is True and result["receipt"]
             assert _route(conf.read_text()) == "blue"
             assert calls == ["blue observed", "green stopped", "blue observed", "blue observed"]

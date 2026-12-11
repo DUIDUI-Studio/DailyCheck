@@ -325,7 +325,50 @@ def observed_units(policy, sha_value: str) -> list[str]:
 
 def observe_processes(policy, observer, sha_value: str) -> list[dict]:
     observed = copy(policy)
-    observed.value = {**policy.value, "units": observed_units(policy, sha_value)}
+    units = observed_units(policy, sha_value)
+    stamped = dict(policy.value)
+    stamped["units"] = units
+    pipeline = policy.value.get("pipeline")
+    if isinstance(pipeline, dict) and pipeline.get("app_environment_file") and pipeline.get(
+            "unit_directory") and type(pipeline.get("app_gid")) is int:
+        from scripts.prod_agent.native_pipeline import (
+            parse_application_environment,
+            shipment_export_mcp_enabled,
+        )
+        from scripts.prod_agent.relay_pipeline import (
+            UNITS,
+            _expected_supplementary_groups,
+            _protected_baseline_mcp_projection,
+        )
+
+        app_env = parse_application_environment(
+            read_protected(Path(pipeline["app_environment_file"]), policy.owner,
+                           anchor=policy.anchor, private=True))
+        app_gid = pipeline["app_gid"]
+        state = deploy_state.load_state(policy.location("directory"))
+        active = (state.get("native_queue") or {}).get("active")
+        # Only the executing candidate green for this sha follows approved opt-in.
+        # Serving old green/blue (and rollbacks onto installed units) use the
+        # protected unit fingerprint, so first-enable may leave env opt-in on
+        # while the live green pair still has --clear-groups.
+        executing_candidate_green = bool(
+            active and active.get("candidate", {}).get("manifest", {}).get("group_sha")
+            == sha_value and set(units) == set(UNITS["green"]))
+        expected_groups = {unit: frozenset() for unit in units}
+        for color, pair in UNITS.items():
+            if set(pair) != set(units):
+                continue
+            if executing_candidate_green and color == "green":
+                mcp_on = shipment_export_mcp_enabled(app_env)
+            else:
+                mcp_on = _protected_baseline_mcp_projection(
+                    color, app_env, app_gid, pipeline)
+            expected_groups.update(_expected_supplementary_groups(
+                color, mcp_enabled=mcp_on, app_gid=app_gid))
+        stamped["expected_groups"] = {
+            unit: set(groups) for unit, groups in expected_groups.items() if unit in units
+        }
+    observed.value = stamped
     return observer.observe(observed)
 
 
@@ -349,10 +392,38 @@ def probe_health(policy, role: str, url: str) -> None:
         connection.close()
 
 
+def _parse_status_groups(status: str) -> set[int]:
+    match = re.search(r"^Groups:\t(.*)$", status, re.M)
+    if match is None:
+        match = re.search(r"^Groups: (.*)$", status, re.M)
+    if match is None:
+        raise ValueError("runtime supplementary groups missing")
+    body = match.group(1).strip()
+    if not body:
+        return set()
+    tokens = body.split()
+    if any(not token.isdigit() for token in tokens):
+        raise ValueError("runtime supplementary groups invalid")
+    return {int(token) for token in tokens}
+
+
 class SystemdObserver:
-    def __init__(self, *, exact_unit=False, expected_gids=None):
+    def __init__(self, *, exact_unit=False, expected_gids=None, expected_groups=None):
         self.exact_unit = exact_unit
         self.expected_gids = expected_gids or {}
+        # unit -> exact supplementary GID set. Absent units default to empty.
+        # Only approved+enabled MCP shipment projection may pass {app_gid}.
+        self.expected_groups = {
+            unit: frozenset(groups) for unit, groups in (expected_groups or {}).items()
+        }
+
+    def _expected_groups_for(self, unit, policy) -> set[int]:
+        if unit in self.expected_groups:
+            return set(self.expected_groups[unit])
+        stamped = (policy.value.get("expected_groups") or {}).get(unit)
+        if stamped is not None:
+            return set(stamped)
+        return set()
 
     def observe(self, policy):
         if sys.platform != "linux":
@@ -374,11 +445,14 @@ class SystemdObserver:
             cwd, exe = (os.readlink(proc / name) for name in ("cwd", "exe"))
             cgroup = (proc / "cgroup").read_text().splitlines()
             start = (proc / "stat").read_text().rsplit(")", 1)[1].split()[19]
+            actual_groups = _parse_status_groups(status)
+            expected_groups = self._expected_groups_for(unit, policy)
+            if actual_groups != expected_groups:
+                raise ValueError("runtime supplementary groups mismatch")
             if (set(uids) != {policy.value["app_uid"]} or fields["WorkingDirectory"] != cwd
                     or fields.get("NoNewPrivileges") != "yes"
                     or not re.search(r"^NoNewPrivs:\s+1$", status, re.M)
                     or not re.search(r"^CapEff:\s+0+$", status, re.M)
-                    or not re.search(r"^Groups:[ \t]*$", status, re.M)
                     or not any(row.endswith(":" + fields["ControlGroup"]) for row in cgroup)):
                 raise ValueError("runtime UID/cgroup/checkout mismatch")
             if self.exact_unit:
