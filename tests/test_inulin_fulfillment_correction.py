@@ -1,13 +1,12 @@
+import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
-import sqlite3
 
 import pytest
 
 from blueprints import inulin_fulfillment_correction as correction
 from blueprints import store_ordering_pure as orders
-from tests.test_ship_op_protocol import _ship, ship_env
-
+from tests.test_ship_op_protocol import _ship
 
 APPROVAL = "A-" + "a" * 32
 GATE = f"{APPROVAL}:4:0"

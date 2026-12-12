@@ -1,17 +1,15 @@
 """Run inside a disposable root container with both exact source trees mounted read-only."""
-from contextlib import closing, contextmanager
 import http.client
 import json
 import os
-from pathlib import Path
 import secrets
 import socket
-import sqlite3
 import subprocess
 import sys
 import tempfile
 import time
-
+from contextlib import closing, contextmanager
+from pathlib import Path
 
 SEED = """
 from pathlib import Path

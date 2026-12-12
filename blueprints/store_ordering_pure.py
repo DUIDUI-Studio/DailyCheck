@@ -20,8 +20,8 @@ from decimal import Decimal
 from typing import Any
 
 import config
-from blueprints import order_changes_pure as ocp
 from blueprints import inulin_fulfillment_correction as inulin_correction
+from blueprints import order_changes_pure as ocp
 from blueprints._helpers import now, parse_qty
 from blueprints.fulfillment_pure import (
     FulfillmentError,

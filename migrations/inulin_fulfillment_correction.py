@@ -1,7 +1,6 @@
 """Master-only audit and durable receipt guard for the scoped correction."""
 import sqlite3
 
-
 DDL = (
     """CREATE TABLE IF NOT EXISTS store_order_fulfillment_corrections (
         correction_key TEXT PRIMARY KEY, order_id INTEGER NOT NULL,

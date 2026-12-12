@@ -1,10 +1,9 @@
 """One-order operational correction for W2-261202-41BD7DEA."""
-from contextlib import closing
 import re
 import sqlite3
+from contextlib import closing
 
 from blueprints import order_changes_pure as changes
-
 
 ORDER_ID = 39
 ORDER_NO = "SO-20261115-0002"
