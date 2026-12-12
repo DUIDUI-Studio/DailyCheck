@@ -269,3 +269,34 @@ def test_mcp_tools_json_is_not_docs_only():
     assert reason and reason.startswith("mcp_ledger:")
     assert not sat.is_docs_path("docs/integrations/dailycheck-mcp/tools.json")
     assert not sat.is_docs_path("requirements.txt")
+
+
+@pytest.mark.parametrize("source", ["routing_mode.py", "scripts/check_routing_web_rollback.py"])
+def test_routing_module_selects_existing_differently_named_test(tmp_path, source):
+    repo = _init_repo(tmp_path)
+    target = repo / "tests/test_routing_stockout_http.py"
+    target.write_text("def test_routing(): pass\n")
+    base = _commit(repo, "routing coverage")
+    changed = repo / source
+    changed.parent.mkdir(parents=True, exist_ok=True)
+    changed.write_text("VERSION = 11\n")
+    head = _commit(repo, "routing change")
+    result = sat.select(repo, base, head)
+    assert result["status"] == "ok"
+    assert result["suite_mode"] == "affected"
+    assert result["selected_paths"] == ["tests/test_routing_stockout_http.py"]
+    target.unlink()
+    assert sat.map_path(repo, source) == (None, None)
+
+
+def test_mapping_audit_reports_unknown_without_running_code(tmp_path):
+    repo = _init_repo(tmp_path)
+    (repo / "routing_mode.py").write_text("raise RuntimeError('must not import')\n")
+    (repo / "other_root.py").write_text("raise RuntimeError('must not import')\n")
+    (repo / "tests/test_routing_stockout_http.py").write_text("raise RuntimeError('must not run')\n")
+    _commit(repo, "tracked sources")
+    audit = sat.audit_mappings(repo)
+    assert "routing_mode.py" not in audit["unmapped_paths"]
+    assert "other_root.py" in audit["unmapped_paths"]
+    assert audit["status"] == "unmapped"
+    assert sat.map_path(repo, "scripts/check_routing_unknown.py") == (None, None)

@@ -62,6 +62,16 @@ CI_SELF_TESTS = (
 )
 
 
+# Business-module associations are explicit when source/test names differ.
+# Keep this in the approved producer closure, never in candidate configuration.
+MODULE_TEST_RULES = {
+    "routing_stockout": {
+        "sources": frozenset({"routing_mode.py", "scripts/check_routing_web_rollback.py"}),
+        "tests": ("tests/test_routing_stockout_http.py",),
+    },
+}
+
+
 def digest(value: object) -> str:
     return hashlib.sha256(
         json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
@@ -289,6 +299,12 @@ def map_path(repo: Path, path: str) -> tuple[list[str] | None, str | None]:
     reason = is_explicit_full(path)
     if reason:
         return ["tests/"], reason
+    for module, rule in MODULE_TEST_RULES.items():
+        if path in rule["sources"]:
+            tests = list(rule["tests"])
+            if not tests or not all((repo / test).is_file() for test in tests):
+                return None, None
+            return tests, f"module:{module}:{path}"
     if path in PROCESS_EXACT:
         return [], f"process:{path}"
     if path == ".github/workflows/ci.yml":
@@ -511,15 +527,37 @@ def pytest_argv(selection: dict) -> list[str] | None:
     raise ValueError(f"unsupported suite_mode: {mode}")
 
 
+def audit_mappings(repo: Path) -> dict:
+    """List tracked paths without a mapping; never execute tests or import code."""
+    paths = sorted(set(filter(None, _git(repo, "ls-files", "-z").split("\0"))))
+    missing = [path for path in paths if map_path(repo, path)[0] is None]
+    return {"status": "unmapped" if missing else "ok", "checked_paths": len(paths),
+            "unmapped_paths": missing}
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", type=Path, default=Path.cwd())
-    parser.add_argument("--base", required=True)
-    parser.add_argument("--head", required=True)
+    parser.add_argument("--base")
+    parser.add_argument("--head")
+    parser.add_argument("--audit-mappings", action="store_true",
+                        help="list tracked unmapped paths without running tests")
     parser.add_argument("--json-out", type=Path)
     parser.add_argument("--require-ok", action="store_true",
                         help="exit 1 on unmapped/no_trusted_range")
     args = parser.parse_args(argv)
+    if args.audit_mappings:
+        if args.base or args.head:
+            parser.error("--audit-mappings cannot be combined with --base/--head")
+        audit = audit_mappings(args.repo.resolve())
+        text = json.dumps(audit, ensure_ascii=False, sort_keys=True, indent=2)
+        if args.json_out:
+            args.json_out.write_text(text + "\n", encoding="utf-8")
+        else:
+            print(text)
+        return int(args.require_ok and audit["status"] != "ok")
+    if not args.base or not args.head:
+        parser.error("--base and --head are required for diff selection")
     selection = select(args.repo.resolve(), args.base, args.head)
     text = json.dumps(selection, ensure_ascii=False, sort_keys=True, indent=2)
     if args.json_out:
