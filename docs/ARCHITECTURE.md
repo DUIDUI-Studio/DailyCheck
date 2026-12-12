@@ -2037,7 +2037,8 @@ auth 优先级；`tests/test_ci_portability.py`
 并发租约、503/429 重试、事务 rollback 和 pre-commit process interruption 的收敛。
 
 **Uncertain typed-report recovery（PR97 gen62 专用）**：`scripts/prod_agent/typed_report_recovery.py`
-复用原 attempt 的 `.guard.lock` / `.worker.lock`、Worker 的 target/source 校验、受保护 SSH
+复用原 attempt 已存在的 `.guard.lock` / `.worker.lock` 文件，以只读 fd 获得同一 OS 独占 flock；
+Worker 的 target/source 校验、受保护 SSH
 `status` / `report_status`、signed `report_link` 和 typed body/marker 生成。固定管理员身份和同一进程凭据、
 仓库权限、已合并 H/main、完整评论分页与固定作者/精确正文均在恢复前核验。独立恢复意图写到保留交付目录
 并 fsync；固定 profile、worker-state 和唯一账本路径不可由 CLI 改写；每个可能 POST 的调用都要求显式
@@ -4355,7 +4356,7 @@ clamp、非法类型的结构化错误、外部 `tools.json` 与运行时的分�
 
 ---
 
-`tests/test_typed_report_recovery.py` 覆盖一次成功 POST 并签名关联、关联后重启、已有唯一准确评论、
+`tests/test_typed_report_recovery.py` 覆盖只读原锁互斥、一次成功 POST 并签名关联、关联后重启、已有唯一准确评论、
 重复标记、冲突作者/正文、超时后重启不重发、未消费意图仍要求显式标志、错误管理员身份和目标漂移；所有 GitHub、Worker
 接口均由测试适配器隔离，不访问真实服务。
 

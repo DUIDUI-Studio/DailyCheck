@@ -1,3 +1,4 @@
+import fcntl
 import hashlib
 import tempfile
 import unittest
@@ -111,6 +112,20 @@ class TypedReportRecoveryTests(unittest.TestCase):
             patch.object(recovery, "RECOVERY_INTENT", self.intent),
         ):
             return recovery.recover(self.worker, gh, execute=execute, guard_fd=10, worker_fd=11)
+
+    def test_original_lock_can_be_exclusively_flocked_read_only(self):
+        lock_path = Path(self.temp.name) / ".guard.lock"
+        lock_path.write_bytes(b"")
+        lock_path.chmod(0o600)
+        first = recovery.existing_lock_file(Path(self.temp.name), ".guard.lock")
+        second = recovery.existing_lock_file(Path(self.temp.name), ".guard.lock")
+        try:
+            fcntl.flock(first, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            with self.assertRaises(BlockingIOError):
+                fcntl.flock(second, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        finally:
+            first.close()
+            second.close()
 
     def test_success_posts_once_links_and_reads_back(self):
         gh = FakeGh()

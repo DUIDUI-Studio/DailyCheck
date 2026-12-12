@@ -64,6 +64,22 @@ def canonical(value):
     return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
 
 
+def existing_lock_file(directory: Path, name: str):
+    """Open the already-created original lock inode read-only for flock fencing."""
+    path = directory / name
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    info = os.fstat(fd)
+    if (
+        not stat.S_ISREG(info.st_mode)
+        or info.st_uid != os.geteuid()
+        or info.st_nlink != 1
+        or info.st_mode & 0o022
+    ):
+        os.close(fd)
+        raise RecoveryError("original lock inode is not protected")
+    return os.fdopen(fd, "rb")
+
+
 def write_once(path: Path, value):
     parent = path.parent.lstat()
     if not stat.S_ISDIR(parent.st_mode) or parent.st_uid != os.geteuid() or parent.st_mode & 0o022:
@@ -465,7 +481,6 @@ def main():
     # Capture the approved GitHub CLI environment before Worker clears ambient env.
     gh = GhClient()
     sys.path.insert(0, str(PROFILE_PATH.resolve().parent / "authority"))
-    from scripts.prod_agent.relay_protocol import lock_file
     from scripts.prod_agent.relay_worker import Worker
 
     worker = Worker(PROFILE_PATH, None)
@@ -476,8 +491,8 @@ def main():
     ):
         raise RecoveryError("operator profile, worker state, or fixed actor changed")
     with (
-        lock_file(worker.directory, ".guard.lock") as guard,
-        lock_file(worker.directory, ".worker.lock") as lock,
+        existing_lock_file(worker.directory, ".guard.lock") as guard,
+        existing_lock_file(worker.directory, ".worker.lock") as lock,
     ):
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
