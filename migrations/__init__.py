@@ -16,6 +16,8 @@ from collections.abc import Callable
 
 from migrations.feedback_receipts import registered_down as feedback_receipts_down
 from migrations.feedback_receipts import registered_up as feedback_receipts_up
+from migrations.inulin_fulfillment_correction import registered_down as inulin_correction_down
+from migrations.inulin_fulfillment_correction import registered_up as inulin_correction_up
 from migrations.mcp_policy_presets import registered_down as mcp_policies_down
 from migrations.mcp_policy_presets import registered_up as mcp_policies_up
 from migrations.multi_warehouse_fulfillment import (
@@ -128,4 +130,6 @@ MIGRATIONS: list[Migration] = [
      mcp_policies_up, mcp_policies_down),
     (10, "scoped routing stockout holds, versions and business audit",
      routing_stockout_up, routing_stockout_down),
+    (11, "scoped fulfillment correction audit and receipt guard",
+     inulin_correction_up, inulin_correction_down),
 ]

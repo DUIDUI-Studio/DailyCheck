@@ -275,13 +275,13 @@
            shipped 为 0 时：仅当整单已转 shipped（v2 legacy 行未记录实发数）
            才回落到订货量；否则该行尚未发货，可收量为 0。 #}
         {% set effective_shipped = shipped_qty if shipped_qty > 0 else (item.quantity if order.status == 'shipped' else 0) %}
-        {% set pending = ([effective_shipped, item.quantity] | min) - fulfilled %}
+        {% set pending = item.receivable_qty %}
         <tr>
           <td>{{ item.canonical_name }}{% if item.ship_blocked_reason %}<br><small class="muted">{{ item.ship_blocked_reason }}</small>{% endif %}{% if item.original_quantity != item.quantity %}<br><small class="muted">原始 {{ item.original_quantity | fmt_qty }} · 有效 {{ item.quantity | fmt_qty }}</small>{% endif %}</td>
           <td>{{ item.unit }}</td>
           {% if not is_transfer %}<td>{% if item.unit_price is not none %}¥ {{ item.unit_price | fmt_money }}{% else %}<span class="muted">待核对</span>{% if item.reference_unit_price is not none %}<br><small class="muted">当前参考价 ¥ {{ item.reference_unit_price | fmt_money }}</small>{% endif %}{% endif %}</td>{% endif %}
           <td>{{ item.quantity | fmt_qty }}</td>
-          <td>{{ shipped_qty | fmt_qty }}</td>
+          <td>{{ shipped_qty | fmt_qty }}{% if item.receipt_on_hold %}<br><small class="muted">已补记实发 · 库存待对账，暂不可收货</small>{% endif %}</td>
           <td>{{ fulfilled | fmt_qty }}</td>
           {% if show_receive_form %}
           <td>
@@ -296,6 +296,7 @@
               <input name="note" placeholder="可选备注" />
               <button type="submit" class="btn-sm">收货</button>
             </form>
+            {% elif item.receipt_on_hold %}<span class="muted">库存待对账</span>
             {% elif effective_shipped <= 0 %}
             <span class="muted">待{{ '总仓' if is_transfer else '配送中心' }}发货</span>
             {% else %}<span class="status-pill ok">已收齐</span>{% endif %}
@@ -416,8 +417,7 @@
      （status 仍为 approved）同样适用，但必须确有货可收才显示按钮。 #}
   {% set ns = namespace(has_receivable=false) %}
   {% for it in order.order_items %}
-    {% set _s = it.shipped_quantity or (it.quantity if order.status == 'shipped' else 0) %}
-    {% if _s > 0 and (it.fulfilled_quantity or 0) < _s %}{% set ns.has_receivable = true %}{% endif %}
+    {% if it.receivable_qty > 0 %}{% set ns.has_receivable = true %}{% endif %}
   {% endfor %}
   {% if can_deliver and ns.has_receivable %}
   <form method="post" action="{{ url_for('store_ordering.deliver_order_route', order_id=order.id) }}" class="inline-form" data-ajax data-ajax-mode="reload-stay">

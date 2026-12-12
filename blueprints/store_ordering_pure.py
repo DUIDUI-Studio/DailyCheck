@@ -21,6 +21,7 @@ from typing import Any
 
 import config
 from blueprints import order_changes_pure as ocp
+from blueprints import inulin_fulfillment_correction as inulin_correction
 from blueprints._helpers import now, parse_qty
 from blueprints.fulfillment_pure import (
     FulfillmentError,
@@ -2755,6 +2756,8 @@ def ship_partial(
     """
     if not op_no:
         raise ValueError("op_no is required")
+    if op_no == inulin_correction.CORRECTION_KEY:
+        raise ValueError("该操作号专用于履约纠正")
     if operator_dc_code is not None and not operator_dc_code:
         raise ValueError('操作仓不能为空')
     # An arbitrary caller transaction may already hold a master write lock.
@@ -3156,7 +3159,7 @@ def order_item_receivable_qty(
 
     Returns a non-negative float; ``0`` means "nothing to receive here".
     """
-    if item.get('status') == ORDER_ITEM_STATUS_CANCELLED:
+    if item.get('status') == ORDER_ITEM_STATUS_CANCELLED or inulin_correction.receipt_on_hold(item):
         return 0.0
     ordered = parse_qty(item["quantity"])
     fulfilled = parse_qty(item.get("fulfilled_quantity") or 0)
@@ -3613,7 +3616,7 @@ def receive_partial(
                     continue
                 needs_work = True
                 line = master_conn.execute(
-                    """SELECT id, quantity, shipped_quantity, fulfilled_quantity
+                    """SELECT id, quantity, shipped_quantity, fulfilled_quantity, ship_op_no
                          FROM store_order_items WHERE id=?""",
                     (order_item_id,),
                 ).fetchone()

@@ -1657,6 +1657,8 @@ def init_master_db() -> None:
 
                 from migrations.order_changes import registered_up as order_changes_up
                 order_changes_up(conn)
+                from migrations.inulin_fulfillment_correction import registered_up as inulin_correction_up
+                inulin_correction_up(conn)
 
                 # 启动断言（防空包全站 403 的沉默失败）：告警而非 raise，
                 # 避免单点数据问题让 gunicorn 拒绝启动、放大故障面。

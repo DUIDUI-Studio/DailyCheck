@@ -2328,7 +2328,7 @@ flowchart LR
 - **新增 items 列只加到 `migrate_warehouse_db_columns()`，不加进 `WAREHOUSE_SCHEMA`**（tests 断言 WAREHOUSE_SCHEMA 不含 is_orderable）。
 - **`init_master_db()`** 用 `fcntl.flock` 保护 gunicorn 多 worker 并发 ALTER。
 - **所有绕过 `get_warehouse_db()` 直连 sqlite3 的代码（CLI / 测试 / MCP）必须先调 migrate**。
-- **P0-6（2026-10-10 起）**：master.db 显式迁移走 `flask migrate status|up|down`（`migrations/__init__.py` 注册表 + `migrations_runner.py`，PRAGMA user_version 门控，每步前 sqlite3 backup API 热备到 `backups/migrations/`）。`init_master_db()` 幂等 ALTER 降级为兜底；**新 schema 变更一律加迁移条目**。回归 `tests/test_migration_runner.py`（9 用例）。当前 master 注册表到 **v10**（原仓停订和恢复记录）；仓库有独立的 v8 注册表。
+- **P0-6（2026-10-10 起）**：master.db 显式迁移走 `flask migrate status|up|down`（`migrations/__init__.py` 注册表 + `migrations_runner.py`，PRAGMA user_version 门控，每步前 sqlite3 backup API 热备到 `backups/migrations/`）。`init_master_db()` 幂等 ALTER 降级为兜底；**新 schema 变更一律加迁移条目**。回归 `tests/test_migration_runner.py`（9 用例）。当前 master 注册表到 **v11**（单行履约纠正审计和待对账收货保护）；仓库有独立的 v8 注册表。
 
 ---
 
@@ -3597,6 +3597,16 @@ B 的 `_contract_quantity` 将持久数量导出为既有 HALF_UP 两位 Decimal
 B 回退到 A 保留有效 quantity、快照、追加行和 active/recovering 占用，不能回到
 不识别 claim 的 pre-A 写者。开放提议前所有 Web 写者必须支持 claim、旧执行者
 排空；生产何时启用由 Prod 标准流程决定，当前不改 CI/部署脚本。
+
+**韩国街单行履约纠正（W2-261202-41BD7DEA）**。专用管理员入口由
+`inulin_fulfillment_correction` 绑定原订单、行、来源仓和仓品，写入默认关闭。
+审核后的启用提交必须固定审批制品、执行人及预览行版本。主库在同一事务中记录
+实发纠正审计、更新该行累计已发并按各行重算订单状态。已知有同单行的占用、
+配送、收货或疑似来源库存事件时拒绝纠正。仓库连接只读。补记不生成常规配送批次，
+实收和库存继续按原账，门店详情标明库存待对账并隐藏该行收货动作。
+master v11 收货插入触发器在代码回退后持续生效，已写入审计后拒绝卸载该迁移。
+`tests/test_inulin_fulfillment_correction.py` 覆盖合成订单的两仓、原发货重试、
+重复与并发提交、失败回滚、已知流水拒绝和门店收货隔离。
 
 ### 10.3.1 总仓调货（2026-10-19）
 

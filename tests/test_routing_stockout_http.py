@@ -114,7 +114,7 @@ def _seed(db_dir, monkeypatch, *, approvals=True):
         if approvals:
             conn.execute("PRAGMA user_version=10")
     if not approvals:
-        assert migrate_up(master, MIGRATIONS, db_dir.parent / "master-bootstrap-backups")[-1] == 10
+        assert migrate_up(master, MIGRATIONS, db_dir.parent / "master-bootstrap-backups")[-1] == 11
     return env, credentials
 
 
@@ -550,7 +550,7 @@ def test_v9_upgrade_and_guard(lab):
         conn.execute("PRAGMA user_version=9")
     old_rows = _sql(legacy, "SELECT * FROM item_routing")
     assert check_rollback(["--db", str(legacy)]) == 2
-    assert migrate_up(legacy, MIGRATIONS, root / "backups") == [10]
+    assert migrate_up(legacy, MIGRATIONS, root / "backups") == [10, 11]
     assert migrate_up(legacy, MIGRATIONS, root / "backups") == []
     assert _sql(legacy, "SELECT * FROM item_routing") == old_rows
     backup, = (root / "backups").glob("*9-to-10*")

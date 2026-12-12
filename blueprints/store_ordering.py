@@ -28,6 +28,7 @@ from flask import (
 
 import config as config_module
 from blueprints import dc_transfer_pure as dtp
+from blueprints import inulin_fulfillment_correction as inulin_correction
 from blueprints import order_changes_pure as ocp
 from blueprints import payment_proofs_pure as ppp
 from blueprints import shipment_export
@@ -1007,6 +1008,23 @@ def store_orders_list() -> str:
     )
 
 
+@bp.route("/admin/fulfillment-corrections/w2-261202-41bd7dea", methods=["GET", "POST"])
+@require_login
+def correct_inulin_fulfillment():
+    """Read the fixed correction or apply it with the reviewed activation approval."""
+    if not _is_admin() or _current_warehouse_code() != inulin_correction.SOURCE:
+        abort(403)
+    if request.method == "POST" and request.form:
+        abort(400)
+    gate = inulin_correction.FROZEN_APPROVAL_GATE if request.method == "POST" else None
+    try:
+        return inulin_correction.correct(get_master_db(), operator_id=int(g.user["id"]), gate=gate)
+    except PermissionError:
+        abort(403)
+    except ValueError as exc:
+        return {"status": "blocked", "reason": str(exc)}, 409
+
+
 @bp.route("/orders/<int:order_id>")
 @require_login
 def order_detail(order_id: int) -> str:
@@ -1034,6 +1052,8 @@ def order_detail(order_id: int) -> str:
         info = dc_items_info.get(int(item["id"]), {})
         item['reference_unit_price'] = info.get('unit_price') if item.get('price_state') == 'unknown' else None
         item["dc_available"] = info.get("dc_available", 0.0)
+        item["receipt_on_hold"] = inulin_correction.receipt_on_hold(item)
+        item["receivable_qty"] = sop.order_item_receivable_qty(order["status"], item)
 
     # v3 A4: 订单总金额 = Σ(item.quantity × item.unit_price)，2dp 量化。
     total_amount = Decimal(order['goods_amount']) if order.get('goods_amount') is not None else None
