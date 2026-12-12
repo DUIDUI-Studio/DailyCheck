@@ -2275,6 +2275,7 @@ def get_order_detail(
     names = _warehouse_name_map(master_conn)
     for item in order["order_items"]:
         source = item.get("source_warehouse_code") or order["dc_warehouse_code"]
+        inulin_correction.project_receipt_release(master_conn, item)
         item["effective_source_warehouse_code"] = source
         item["source_warehouse_name"] = names.get(str(source), source) if source else None
     ocp.project_order(order)
@@ -3622,7 +3623,9 @@ def receive_partial(
                 ).fetchone()
                 if line is None:
                     raise ValueError(f"order_item_id={order_item_id} not found")
-                remaining = order_item_receivable_qty(status, dict(line))
+                line = dict(line)
+                inulin_correction.project_receipt_release(master_conn, line)
+                remaining = order_item_receivable_qty(status, line)
                 if qty > remaining + 1e-9:
                     raise ValueError(f"收货数量 {qty:g} 超过待收 {remaining:g}")
                 ceiling = parse_qty(line["fulfilled_quantity"]) + remaining

@@ -1008,21 +1008,32 @@ def store_orders_list() -> str:
     )
 
 
-@bp.route("/admin/fulfillment-corrections/w2-261202-41bd7dea", methods=["GET", "POST"])
-@require_login
-def correct_inulin_fulfillment():
-    """Read the fixed correction or apply it with the reviewed activation approval."""
+def _run_inulin_operation(operation, frozen_gate):
     if not _is_admin() or _current_warehouse_code() != inulin_correction.SOURCE:
         abort(403)
-    if request.method == "POST" and request.form:
+    if request.method == "POST" and (request.form or request.get_data()):
         abort(400)
-    gate = inulin_correction.FROZEN_APPROVAL_GATE if request.method == "POST" else None
+    gate = frozen_gate if request.method == "POST" else None
     try:
-        return inulin_correction.correct(get_master_db(), operator_id=int(g.user["id"]), gate=gate)
+        return operation(get_master_db(), operator_id=int(g.user["id"]), gate=gate)
     except PermissionError:
         abort(403)
     except ValueError as exc:
         return {"status": "blocked", "reason": str(exc)}, 409
+
+
+@bp.route("/admin/fulfillment-corrections/w2-261202-41bd7dea", methods=["GET", "POST"])
+@require_login
+def correct_inulin_fulfillment():
+    return _run_inulin_operation(inulin_correction.correct, inulin_correction.FROZEN_APPROVAL_GATE)
+
+
+@bp.route("/admin/fulfillment-corrections/w2-261202-41bd7dea/receipt-release", methods=["GET", "POST"])
+@require_login
+def release_inulin_receipt():
+    return _run_inulin_operation(
+        inulin_correction.release_receipt, inulin_correction.FROZEN_RECEIPT_RELEASE_GATE,
+    )
 
 
 @bp.route("/orders/<int:order_id>")

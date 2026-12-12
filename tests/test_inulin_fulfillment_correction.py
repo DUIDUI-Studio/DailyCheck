@@ -246,3 +246,145 @@ def test_routing_writer_schema_admission_is_explicit(version, expected, monkeypa
     })
     monkeypatch.setattr(routing_mode, "routing_writer_fence", nullcontext)
     assert routing_mode.routing_modes(tmp_path / "master.db", schema_version=version)["writes_enabled"] is expected
+
+
+RECONCILIATION = "A-" + "b" * 32
+RELEASE_APPROVAL = "A-" + "c" * 32
+RELEASE_ROUTE = ROUTE + "/receipt-release"
+
+
+def add_reconciled_debit(line, *, item_id=1, delta=-1, key=None, note=None):
+    with closing(orders.open_warehouse_db("A")) as warehouse, warehouse:
+        cur = warehouse.execute(
+            """INSERT INTO stock_movements(item_id,action,delta,note,op_no,created_at)
+               VALUES (?,'对账凭证',?,?,?,'2026-12-12 00:00:00')""",
+            (item_id, delta, note, key or f"reconciled:{line}"),
+        )
+        return cur.lastrowid
+
+
+def release_gate(movement, *, approval=RELEASE_APPROVAL, revision=0, actor=4):
+    return f"{approval}:{actor}:{revision}:{RECONCILIATION}:{movement}"
+
+
+def test_clearance_has_its_own_evidence_and_enables_only_the_normal_receipt(incident):
+    env, order, line = incident
+    with pytest.raises(ValueError, match="须先完成"):
+        correction.release_receipt(env["master"], operator_id=4, gate=release_gate(1))
+    correction_audit = apply(env)
+    receipt_audit_before = dict(env["master"].execute(
+        "SELECT * FROM store_order_fulfillment_corrections"
+    ).fetchone())
+    assert correction.release_receipt(env["master"], operator_id=4)["status"] == "pending_reconciliation"
+    movement_id = add_reconciled_debit(line)
+    gate = release_gate(movement_id)
+
+    def unlock():
+        with closing(sqlite3.connect(env["master_path"])) as conn:
+            return correction.release_receipt(conn, operator_id=4, gate=gate)
+
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        first, second = workers.map(lambda _: unlock(), range(2))
+    assert first == second
+    assert first["status"] == "released" and first["movement_id"] == movement_id
+    assert first["reconciliation_ref"] == RECONCILIATION and first["approval_ref"] == RELEASE_APPROVAL
+    assert first["actor_id"] == 4
+    assert count(env["master"], "store_order_fulfillment_receipt_releases") == 1
+    assert count(env["master"], "store_order_receipts") == 0
+    assert count(env["master"], "store_order_status_history") == 2
+    assert env["stock"]("A", 101) == env["stock"]("store_test", 101) == 0
+    assert dict(env["master"].execute("SELECT * FROM store_order_fulfillment_corrections").fetchone()) == receipt_audit_before
+    assert correction_audit["approval_ref"] == APPROVAL
+    with closing(orders.open_warehouse_db("A")) as warehouse:
+        assert count(warehouse, "stock_movements") == 1
+
+    args = dict(order_id=order, item_qty={line: 1}, op_no="real-store-receipt", received_by=1)
+    orders.receive_partial(env["master"], orders.open_warehouse_db, **args)
+    orders.receive_partial(env["master"], orders.open_warehouse_db, **args)
+    assert env["stock"]("store_test", 101) == 1
+    assert env["stock"]("A", 101) == 0
+    assert count(env["master"], "store_order_receipts") == 1
+    assert unlock() == first  # Replay still works after real receiving changes fulfilled quantity.
+
+
+@pytest.mark.parametrize("case", ["missing", "foreign", "quantity", "unrelated", "reversed", "duplicate"])
+def test_bad_stock_evidence_keeps_hold(incident, case):
+    env, order, line = incident
+    apply(env)
+    movement = {
+        "missing": lambda: 9000,
+        "foreign": lambda: add_reconciled_debit(line, item_id=2),
+        "quantity": lambda: add_reconciled_debit(line, delta=-2),
+        "unrelated": lambda: add_reconciled_debit(line, key="another-order:987"),
+        "reversed": lambda: add_reconciled_debit(line),
+        "duplicate": lambda: add_reconciled_debit(line),
+    }[case]()
+    if case == "reversed":
+        add_reconciled_debit(line, key=f"REV:reconciled:{line}", delta=1)
+    if case == "duplicate":
+        add_reconciled_debit(line)
+    with pytest.raises(ValueError, match="保持收货限制"):
+        correction.release_receipt(env["master"], operator_id=4, gate=release_gate(movement))
+    with pytest.raises(ValueError, match="超过待收 0"):
+        orders.receive_partial(env["master"], orders.open_warehouse_db, order_id=order,
+                               item_qty={line: 1}, op_no="blocked", received_by=1)
+    assert count(env["master"], "store_order_fulfillment_receipt_releases") == 0
+
+
+def test_clearance_gate_is_separate_and_rolls_back_with_audit(incident, monkeypatch):
+    env, _, line = incident
+    apply(env)
+    movement = add_reconciled_debit(line)
+    with pytest.raises(PermissionError):
+        correction.release_receipt(env["master"], operator_id=4, gate="")
+    with pytest.raises(ValueError, match="独立审批"):
+        correction.release_receipt(env["master"], operator_id=4, gate=release_gate(movement, approval=APPROVAL))
+    with pytest.raises(ValueError, match="行版本"):
+        correction.release_receipt(env["master"], operator_id=4, gate=release_gate(movement, revision=1))
+
+    def fail(*args):
+        raise RuntimeError("simulated clearance audit failure")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(orders, "_insert_status_history", fail)
+        with pytest.raises(RuntimeError, match="audit failure"):
+            correction.release_receipt(env["master"], operator_id=4, gate=release_gate(movement))
+    assert count(env["master"], "store_order_fulfillment_receipt_releases") == 0
+    assert correction.release_receipt(env["master"], operator_id=4)["status"] == "pending_reconciliation"
+    assert correction.release_receipt(env["master"], operator_id=4, gate=release_gate(movement))["status"] == "released"
+    with pytest.raises(ValueError, match="其他对账授权"):
+        correction.release_receipt(env["master"], operator_id=4, gate=release_gate(movement, approval="A-" + "d" * 32))
+
+
+def test_clearance_web_role_csrf_and_store_ui(incident, monkeypatch):
+    env, order, line = incident
+    apply(env)
+    movement = add_reconciled_debit(line)
+    client = env["client"]
+    with env["master"]:
+        env["master"].execute("UPDATE warehouse_users SET role='manager' WHERE user_id=1 AND warehouse_id=3")
+
+    def login(user_id, warehouse_id):
+        with client.session_transaction() as session:
+            session["user_id"] = user_id
+            session["warehouse_id"] = warehouse_id
+
+    login(1, 3)
+    assert client.post(RELEASE_ROUTE).status_code == 403
+    assert "暂不可收货" in client.get(f"/store-ordering/orders/{order}").get_data(as_text=True)
+    login(4, 2)
+    assert client.get(RELEASE_ROUTE).status_code == 403
+    login(4, 1)
+    assert client.get(RELEASE_ROUTE).get_json()["status"] == "pending_reconciliation"
+    assert client.post(RELEASE_ROUTE).status_code == 403
+    monkeypatch.setattr(correction, "FROZEN_RECEIPT_RELEASE_GATE", release_gate(movement))
+    assert client.post(RELEASE_ROUTE, json={"order_id": 7}).status_code == 400
+    client.application.config["WTF_CSRF_FORCE_ENABLED"] = True
+    assert client.post(RELEASE_ROUTE).status_code == 400
+    client.application.config["WTF_CSRF_FORCE_ENABLED"] = False
+    assert client.post(RELEASE_ROUTE).get_json()["status"] == "released"
+    login(1, 3)
+    released_html = client.get(f"/store-ordering/orders/{order}").get_data(as_text=True)
+    assert "暂不可收货" not in released_html
+    assert 'name="order_item_id"' in released_html
+    assert count(env["master"], "store_order_receipts") == 0
