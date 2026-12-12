@@ -1,31 +1,36 @@
+import hashlib
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
-import hashlib
 
 from scripts.prod_agent import typed_report_recovery as recovery
-
 
 ACTOR = recovery.EXPECTED["actor"]
 BODY = "typed deployment outcome\n<!-- exact marker -->"
 MARKER = "<!-- exact marker -->"
 ISSUE = recovery.ISSUE_URL
-PLAN = {"state": "uncertain", "comment_id": 0, "intent": "a" * 32,
-        "outcome": "b" * 64, "facts": {}}
-REMOTE = {"pr_id": recovery.EXPECTED["pr_id"], "pr_node": recovery.EXPECTED["pr_node"],
-          "head": recovery.EXPECTED["head"], "main": recovery.EXPECTED["head"],
-          "merged_at": "2026-12-12T15:41:20Z"}
+PLAN = {"state": "uncertain", "comment_id": 0, "intent": "a" * 32, "outcome": "b" * 64, "facts": {}}
+REMOTE = {
+    "pr_id": recovery.EXPECTED["pr_id"],
+    "pr_node": recovery.EXPECTED["pr_node"],
+    "head": recovery.EXPECTED["head"],
+    "main": recovery.EXPECTED["head"],
+    "merged_at": "2026-12-12T15:41:20Z",
+}
 
 
 def row(comment_id=11, *, body=BODY, actor=ACTOR):
-    return {"id": comment_id, "body": body, "issue_url": ISSUE,
-            "user": {"id": actor}}
+    return {"id": comment_id, "body": body, "issue_url": ISSUE, "user": {"id": actor}}
 
 
 class FakeWorker:
-    expected = {"pr": 97, "generation": 62, "attempt": recovery.EXPECTED["attempt"],
-                "head": recovery.EXPECTED["head"]}
+    expected = {
+        "pr": 97,
+        "generation": 62,
+        "attempt": recovery.EXPECTED["attempt"],
+        "head": recovery.EXPECTED["head"],
+    }
 
     def __init__(self):
         self.linked = []
@@ -41,10 +46,16 @@ class FakeWorker:
             self.publication = {**PLAN, "state": "linked", "comment_id": kwargs["comment_id"]}
             return {"publication": self.publication.copy()}
         if op == "status":
-            return {"phase": "settled", "live": True,
-                    "remote": REMOTE.copy(),
-                    "publication": ({"state": "linked", "comment_id": self.linked[-1]}
-                                    if self.linked else {"state": "uncertain", "comment_id": 0})}
+            return {
+                "phase": "settled",
+                "live": True,
+                "remote": REMOTE.copy(),
+                "publication": (
+                    {"state": "linked", "comment_id": self.linked[-1]}
+                    if self.linked
+                    else {"state": "uncertain", "comment_id": 0}
+                ),
+            }
         if op == "report_status":
             return {"phase": "settled", "publication": self.publication.copy()}
         raise AssertionError(op)
@@ -59,7 +70,9 @@ class FakeGh:
 
     def verify_admin(self):
         if self.actor != ACTOR:
-            raise recovery.RecoveryError("configured GitHub identity is not the approved report administrator")
+            raise recovery.RecoveryError(
+                "configured GitHub identity is not the approved report administrator"
+            )
 
     def pages(self):
         return list(self.comments)
@@ -89,11 +102,15 @@ class TypedReportRecoveryTests(unittest.TestCase):
 
     def run_recovery(self, gh, execute=False):
         status = {"phase": "settled", "remote": REMOTE.copy()}
-        with patch.object(recovery, "publication_facts", return_value=(
-                status, self.worker.publication.copy(), BODY, MARKER)), \
-                patch.object(recovery, "RECOVERY_INTENT", self.intent):
-            return recovery.recover(self.worker, gh, execute=execute,
-                                    guard_fd=10, worker_fd=11)
+        with (
+            patch.object(
+                recovery,
+                "publication_facts",
+                return_value=(status, self.worker.publication.copy(), BODY, MARKER),
+            ),
+            patch.object(recovery, "RECOVERY_INTENT", self.intent),
+        ):
+            return recovery.recover(self.worker, gh, execute=execute, guard_fd=10, worker_fd=11)
 
     def test_success_posts_once_links_and_reads_back(self):
         gh = FakeGh()
@@ -136,19 +153,35 @@ class TypedReportRecoveryTests(unittest.TestCase):
 
     def test_target_drift_is_rejected_before_post(self):
         gh = FakeGh()
-        with patch.object(recovery, "publication_facts", side_effect=recovery.RecoveryError("target drift")), \
-                patch.object(recovery, "RECOVERY_INTENT", self.intent):
+        with (
+            patch.object(
+                recovery, "publication_facts", side_effect=recovery.RecoveryError("target drift")
+            ),
+            patch.object(recovery, "RECOVERY_INTENT", self.intent),
+        ):
             with self.assertRaisesRegex(recovery.RecoveryError, "target drift"):
                 recovery.recover(self.worker, gh, execute=True)
         self.assertEqual(gh.posts, 0)
 
     def test_unconsumed_intent_still_requires_explicit_admin_flag(self):
         from scripts.prod_agent.relay_protocol import digest
-        binding = {"target": self.worker.expected, "outcome": PLAN["outcome"],
-                   "intent": PLAN["intent"], "body_sha256": hashlib.sha256(BODY.encode()).hexdigest(),
-                   "actor": ACTOR}
-        recovery.write_once(self.intent, {"version": 1, "binding": binding,
-                                          "binding_sha256": digest(binding), "post_consumed": False})
+
+        binding = {
+            "target": self.worker.expected,
+            "outcome": PLAN["outcome"],
+            "intent": PLAN["intent"],
+            "body_sha256": hashlib.sha256(BODY.encode()).hexdigest(),
+            "actor": ACTOR,
+        }
+        recovery.write_once(
+            self.intent,
+            {
+                "version": 1,
+                "binding": binding,
+                "binding_sha256": digest(binding),
+                "post_consumed": False,
+            },
+        )
         gh = FakeGh()
         with self.assertRaisesRegex(recovery.RecoveryError, "explicit administrator"):
             self.run_recovery(gh)
