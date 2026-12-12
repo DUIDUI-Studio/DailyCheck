@@ -1,0 +1,131 @@
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from scripts.prod_agent import typed_report_recovery as recovery
+
+
+ACTOR = recovery.EXPECTED["actor"]
+BODY = "typed deployment outcome\n<!-- exact marker -->"
+MARKER = "<!-- exact marker -->"
+ISSUE = recovery.ISSUE_URL
+PLAN = {"state": "uncertain", "comment_id": 0, "intent": "a" * 32,
+        "outcome": "b" * 64, "facts": {}}
+
+
+def row(comment_id=11, *, body=BODY, actor=ACTOR):
+    return {"id": comment_id, "body": body, "issue_url": ISSUE,
+            "user": {"id": actor}}
+
+
+class FakeWorker:
+    expected = {"pr": 97, "generation": 62, "attempt": recovery.EXPECTED["attempt"],
+                "head": recovery.EXPECTED["head"]}
+
+    def __init__(self):
+        self.linked = []
+
+    def ssh(self, op, **kwargs):
+        if op == "report_link":
+            self.linked.append(kwargs["comment_id"])
+            return {"publication": {"state": "linked", "comment_id": kwargs["comment_id"]}}
+        if op == "status":
+            return {"phase": "settled", "live": True,
+                    "publication": ({"state": "linked", "comment_id": self.linked[-1]}
+                                    if self.linked else {"state": "uncertain", "comment_id": 0})}
+        if op == "report_status":
+            return {"publication": {"state": "linked", "comment_id": self.linked[-1]}
+                    if self.linked else PLAN.copy()}
+        raise AssertionError(op)
+
+
+class FakeGh:
+    def __init__(self, comments=(), *, post_error=False, actor=ACTOR):
+        self.comments = list(comments)
+        self.post_error = post_error
+        self.actor = actor
+        self.posts = 0
+
+    def verify_admin(self):
+        if self.actor != ACTOR:
+            raise recovery.RecoveryError("configured GitHub identity is not the approved report administrator")
+
+    def pages(self):
+        return list(self.comments)
+
+    def comment(self, comment_id):
+        return next(item for item in self.comments if item["id"] == comment_id)
+
+    def post(self, body, guard_fd):
+        self.posts += 1
+        if self.post_error:
+            raise recovery.UncertainTransport("unknown")
+        new = row(comment_id=22, body=body)
+        self.comments.append(new)
+        return new
+
+
+class TypedReportRecoveryTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.intent = Path(self.temp.name) / "restore.json"
+        self.worker = FakeWorker()
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def run_recovery(self, gh, execute=False):
+        with patch.object(recovery, "publication_facts", return_value=(
+                {"phase": "settled"}, PLAN.copy(), BODY, MARKER)):
+            return recovery.recover(self.worker, gh, self.intent, execute=execute)
+
+    def test_success_posts_once_links_and_reads_back(self):
+        gh = FakeGh()
+        result = self.run_recovery(gh, execute=True)
+        self.assertEqual(gh.posts, 1)
+        self.assertEqual(result["publication"], {"state": "linked", "comment_id": 22})
+        self.assertEqual(recovery.read_intent(self.intent)["state"], "complete")
+
+    def test_existing_exact_comment_links_without_post(self):
+        gh = FakeGh([row()])
+        result = self.run_recovery(gh, execute=True)
+        self.assertEqual(gh.posts, 0)
+        self.assertEqual(result["publication"], {"state": "linked", "comment_id": 11})
+
+    def test_conflicting_author_or_body_is_rejected(self):
+        for conflict in (row(actor=123), row(body="different body\n" + MARKER)):
+            with self.subTest(conflict=conflict):
+                with self.assertRaisesRegex(recovery.RecoveryError, "conflicting"):
+                    recovery.matching_comment([conflict], MARKER, BODY, ISSUE, ACTOR)
+
+    def test_timeout_then_restart_only_reconciles_and_never_reposts(self):
+        gh = FakeGh(post_error=True)
+        result = self.run_recovery(gh, execute=True)
+        self.assertEqual(result["recovery"], "post_consumed_reconciliation_only")
+        self.assertEqual(gh.posts, 1)
+        gh.comments.append(row(comment_id=33))
+        result = self.run_recovery(gh, execute=True)
+        self.assertEqual(gh.posts, 1)
+        self.assertEqual(result["publication"], {"state": "linked", "comment_id": 33})
+
+    def test_wrong_administrator_is_rejected_before_post(self):
+        gh = FakeGh(actor=123)
+        with self.assertRaisesRegex(recovery.RecoveryError, "identity"):
+            self.run_recovery(gh, execute=True)
+        self.assertEqual(gh.posts, 0)
+
+    def test_target_drift_is_rejected_before_post(self):
+        gh = FakeGh()
+        with patch.object(recovery, "publication_facts", side_effect=recovery.RecoveryError("target drift")):
+            with self.assertRaisesRegex(recovery.RecoveryError, "target drift"):
+                recovery.recover(self.worker, gh, self.intent, execute=True)
+        self.assertEqual(gh.posts, 0)
+
+    def test_duplicate_exact_markers_are_rejected(self):
+        with self.assertRaisesRegex(recovery.RecoveryError, "multiple"):
+            recovery.matching_comment([row(1), row(2)], MARKER, BODY, ISSUE, ACTOR)
+
+
+if __name__ == "__main__":
+    unittest.main()

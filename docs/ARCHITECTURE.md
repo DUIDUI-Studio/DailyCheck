@@ -2036,6 +2036,14 @@ auth 优先级；`tests/test_ci_portability.py`
 后续通过真实 entrypoint/HMAC/SQLite 验证严格解析、K=32 进度、双 duplicate-ingest、
 并发租约、503/429 重试、事务 rollback 和 pre-commit process interruption 的收敛。
 
+**Uncertain typed-report recovery（PR97 gen62 专用）**：`scripts/prod_agent/typed_report_recovery.py`
+复用原 attempt 的 `.guard.lock` / `.worker.lock`、Worker 的 target/source 校验、signed
+`status` / `report_status` / `report_link` 和 typed body/marker 生成。管理员身份、仓库权限、
+已合并 H/main、完整评论分页与固定作者/精确正文均在恢复前核验。独立恢复意图写在任务 `.tmp`
+并 fsync；`post_consumed` 在唯一 POST 前持久化，超时、断连或重启后只分页对账，永不重发。
+唯一精确评论只执行关联；多条或作者/正文冲突拒绝。原服务器 uncertain 意图保持不变，只有
+签名 `report_link` 成功后才成为 linked。该入口只绑定 PR97/gen62/原 attempt，不是通用重试器。
+
 ## 4. 数据架构
 
 ### 4.1 整体形态
@@ -4346,6 +4354,10 @@ clamp、非法类型的结构化错误、外部 `tools.json` 与运行时的分�
 
 ---
 
+`tests/test_typed_report_recovery.py` 覆盖一次成功 POST 并签名关联、已有唯一准确评论、重复标记、
+冲突作者/正文、超时后重启不重发、错误管理员身份和目标漂移的拒绝路径；所有 GitHub、Worker
+接口均由测试适配器隔离，不访问真实服务。
+
 ## 13. 关键约定与坑
 
 ### 13.1 Schema 迁移
@@ -4583,6 +4595,10 @@ with app.test_client() as c, c.session_transaction() as s:
 
 ---
 
+PR97 gen62 的旧不确定回执由专用、一次性恢复入口处置；恢复状态保存在任务目录而非通用发布账本，
+以避免旧 attempt 的未知 POST 状态被误当作普通重试授权。未来其他 attempt 的恢复能力需按其授权与
+状态单独处理；不能复用本工具的 PR/attempt 固定绑定。
+
 ## 15. 文档索引
 
 ### 必读
@@ -4597,6 +4613,7 @@ with app.test_client() as c, c.session_transaction() as s:
 
 ### 部署 / 运维
 
+- [`scripts/prod_agent/typed_report_recovery.py`](../scripts/prod_agent/typed_report_recovery.py) — PR97 gen62 专用的 uncertain typed report 管理员恢复入口
 - [`deploy/native/README.md`](../deploy/native/README.md) — protected native preparation/publisher 固定入口、生成 manifest 与最小 Prod 操作契约（本地 inert，未安装/未激活）
 - [`scripts/blue_green/README.md`](../scripts/blue_green/README.md) — 蓝绿部署操作手册（6 脚本用法 / 验证矩阵 / **「绿转正」标准步骤**，2026-10-15 事故后增补）
 - [`docs/superpowers/specs/2026-10-25-deploy-before-merge-design.md`](superpowers/specs/2026-10-25-deploy-before-merge-design.md) — deploy-first 设计稿（2026-10-25：候选部署 → verify/切流/观察 → FF-only merge）
