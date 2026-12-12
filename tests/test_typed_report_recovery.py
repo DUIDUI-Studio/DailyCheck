@@ -110,6 +110,7 @@ class TypedReportRecoveryTests(unittest.TestCase):
         result = self.run_recovery(gh, execute=True)
         self.assertEqual(gh.posts, 0)
         self.assertEqual(result["publication"], {"state": "linked", "comment_id": 11})
+        self.assertTrue(recovery.read_intent(self.intent)["post_consumed"])
 
     def test_conflicting_author_or_body_is_rejected(self):
         for conflict in (row(actor=123), row(body="different body\n" + MARKER)):

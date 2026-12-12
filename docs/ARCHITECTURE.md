@@ -2038,9 +2038,9 @@ auth 优先级；`tests/test_ci_portability.py`
 
 **Uncertain typed-report recovery（PR97 gen62 专用）**：`scripts/prod_agent/typed_report_recovery.py`
 复用原 attempt 的 `.guard.lock` / `.worker.lock`、Worker 的 target/source 校验、signed
-`status` / `report_status` / `report_link` 和 typed body/marker 生成。管理员身份、仓库权限、
-已合并 H/main、完整评论分页与固定作者/精确正文均在恢复前核验。独立恢复意图写在任务 `.tmp`
-并 fsync；固定原 attempt 的唯一 `.tmp` 路径不可由 CLI 改写；每个可能 POST 的调用都要求显式
+`status` / `report_status` / `report_link` 和 typed body/marker 生成。固定管理员身份和同一进程凭据、
+仓库权限、已合并 H/main、完整评论分页与固定作者/精确正文均在恢复前核验。独立恢复意图写到保留交付目录
+并 fsync；固定 profile、worker-state 和唯一账本路径不可由 CLI 改写；每个可能 POST 的调用都要求显式
 管理员恢复标志。`post_consumed` 在唯一 POST 前持久化，超时、断连或重启后只分页对账，永不重发。
 唯一精确评论只执行关联；多条或作者/正文冲突拒绝。原服务器 uncertain 意图保持不变，只有
 签名 `report_link` 成功后才成为 linked。该入口只绑定 PR97/gen62/原 attempt，不是通用重试器。

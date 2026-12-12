@@ -15,6 +15,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import stat
 import tempfile
 import time
 
@@ -38,7 +39,15 @@ COMMENT_ROUTE = PROJECT + "/issues/97/comments"
 ISSUE_URL = "https://api.github.com/repos/DUIDUI-Studio/DailyCheck/issues/97"
 RECOVERY_INTENT = Path(
     "/Users/ericmr/Library/Application Support/LucyV2/state/runs/"
-    "W2-261212-DA5607F4.T005/attempt-2/.tmp/pr97-gen62-report-recovery.json"
+    "W2-261212-DA5607F4.T005/attempt-2/outputs/pr97-gen62-recovery-intent.json"
+)
+PROFILE_PATH = Path(
+    "/Users/ericmr/.local/state/dailycheck/release-relay/pr97-prepared-20261212/"
+    "operator-pr97-bf11e68-gen62/profile.json"
+)
+WORKER_STATE_PATH = Path(
+    "/Users/ericmr/.local/state/dailycheck/release-relay/pr97-prepared-20261212/"
+    "operator-pr97-bf11e68-gen62/state"
 )
 
 
@@ -55,7 +64,10 @@ def canonical(value):
 
 
 def write_once(path: Path, value):
-    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    parent = path.parent.lstat()
+    if (not stat.S_ISDIR(parent.st_mode) or parent.st_uid != os.geteuid()
+            or parent.st_mode & 0o022):
+        raise RecoveryError("recovery artifact directory is writable by another user")
     payload = canonical(value)
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     try:
@@ -92,8 +104,18 @@ def replace_durable(path: Path, value):
 
 
 def read_intent(path: Path):
-    with path.open("rb") as stream:
-        value = json.loads(stream.read(65536))
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    try:
+        info = os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+                or info.st_nlink != 1 or info.st_mode & 0o077):
+            raise RecoveryError("recovery intent file is not private and owned")
+        with os.fdopen(fd, "rb") as stream:
+            value = json.loads(stream.read(65536))
+            fd = -1
+    finally:
+        if fd >= 0:
+            os.close(fd)
     if not isinstance(value, dict) or value.get("version") != 1:
         raise RecoveryError("recovery intent malformed")
     return value
@@ -117,6 +139,18 @@ class GhClient:
     """Thin gh adapter. It never includes credential values in errors or output."""
     def __init__(self):
         self.env = {k: os.environ[k] for k in ("HOME", "GH_CONFIG_DIR", "PATH", "LANG") if k in os.environ}
+        self.env.pop("GH_TOKEN", None)
+        self.env.pop("GITHUB_TOKEN", None)
+        try:
+            token = subprocess.run(["/opt/homebrew/bin/gh", "auth", "token", "--hostname", "github.com"],
+                                   env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                   timeout=10, check=True).stdout.decode().strip()
+        except (OSError, subprocess.SubprocessError, UnicodeDecodeError) as exc:
+            raise RecoveryError("approved GitHub session unavailable") from exc
+        if not re.fullmatch(r"[A-Za-z0-9._~+/-]+=*", token):
+            raise RecoveryError("approved GitHub session malformed")
+        # Pin one in-memory credential for the entire invocation; never print or persist it.
+        self.env["GH_TOKEN"] = token
 
     def api(self, path, *args, payload=None, paginate=False, pass_fds=()):
         cmd = ["/opt/homebrew/bin/gh", "api", "--hostname", "github.com", path]
@@ -242,8 +276,11 @@ def recover(worker, gh, *, execute=False, guard_fd=None, worker_fd=None):
         if not execute:
             raise RecoveryError("explicit administrator recovery execution flag required")
         intent = {"version": 1, "binding": binding, "binding_sha256": binding_hash,
-                  "prior_uncertain_preserved": True, "post_consumed": False,
-                  "created_at": int(time.time()), "marker": marker, "body": body}
+                  "prior_uncertain_preserved": True, "post_consumed": comment_id is not None,
+                  "created_at": int(time.time()), "marker": marker, "body": body,
+                  "state": "exact_comment_observed" if comment_id is not None else "recovery_authorized"}
+        if comment_id is not None:
+            intent["comment_id"] = comment_id
         write_once(intent_path, intent)
 
     if comment_id is None and intent["post_consumed"] is False:
@@ -269,6 +306,15 @@ def recover(worker, gh, *, execute=False, guard_fd=None, worker_fd=None):
         comments = gh.pages()
         comment_id = matching_comment(comments, marker, body, ISSUE_URL, EXPECTED["actor"])
 
+    if comment_id is not None and intent["post_consumed"] is False:
+        # Observing any exact candidate permanently consumes POST entitlement, even if
+        # a later link attempt fails or the comment is subsequently removed.
+        intent["post_consumed"] = True
+        intent["state"] = "exact_comment_observed"
+        intent["comment_id"] = comment_id
+        intent["last_reconciled_at"] = int(time.time())
+        replace_durable(intent_path, intent)
+
     if comment_id is None:
         intent["state"] = "awaiting_reconciliation"
         intent["last_reconciled_at"] = int(time.time())
@@ -287,6 +333,9 @@ def recover(worker, gh, *, execute=False, guard_fd=None, worker_fd=None):
     replace_durable(intent_path, intent)
     if worker.remote(gh, merged=True) != status["remote"]:
         raise RecoveryError("GitHub target drifted before linking")
+    final_comment = matching_comment(gh.pages(), marker, body, ISSUE_URL, EXPECTED["actor"])
+    if final_comment != comment_id:
+        raise RecoveryError("complete comment reconciliation changed before linking")
     if pub["state"] == "linked":
         linked = {"publication": pub}
     else:
@@ -312,17 +361,20 @@ def recover(worker, gh, *, execute=False, guard_fd=None, worker_fd=None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--profile", type=Path, required=True)
     parser.add_argument("--execute-admin-recovery", action="store_true",
                         help="explicitly authorize the one reserved POST when no exact comment exists")
     args = parser.parse_args()
     # Capture the approved GitHub CLI environment before Worker clears ambient env.
     gh = GhClient()
-    sys.path.insert(0, str(args.profile.resolve().parent / "authority"))
+    sys.path.insert(0, str(PROFILE_PATH.resolve().parent / "authority"))
     from scripts.prod_agent.relay_protocol import lock_file
     from scripts.prod_agent.relay_worker import Worker
 
-    worker = Worker(args.profile, None)
+    worker = Worker(PROFILE_PATH, None)
+    if (worker.directory != WORKER_STATE_PATH
+            or worker.profile.get("report_actor_id") != EXPECTED["actor"]
+            or worker.profile.get("target", {}).get("attempt") != EXPECTED["attempt"]):
+        raise RecoveryError("operator profile, worker state, or fixed actor changed")
     with lock_file(worker.directory, ".guard.lock") as guard, lock_file(worker.directory, ".worker.lock") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
