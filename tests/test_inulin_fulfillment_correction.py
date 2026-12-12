@@ -228,3 +228,21 @@ def test_schema_rollback_cannot_remove_a_posted_hold(incident, tmp_path):
         migrate_down(master, 10, MIGRATIONS, backup)
     assert count(env["master"], "store_order_fulfillment_corrections") == 1
     assert env["master"].execute("PRAGMA user_version").fetchone()[0] == 11
+
+
+@pytest.mark.parametrize(("version", "expected"), [(10, True), (11, True), (12, False)])
+def test_routing_writer_schema_admission_is_explicit(version, expected, monkeypatch, tmp_path):
+    from contextlib import nullcontext
+
+    import config
+    import routing_mode
+
+    monkeypatch.setattr(config, "IS_PRODUCTION", True)
+    monkeypatch.setattr(routing_mode, "_snapshot", lambda *args, **kwargs: {
+        "database": "same", "multi_warehouse": True, "dry_run": False,
+    })
+    monkeypatch.setattr(routing_mode, "_web_mode", lambda database: {
+        "database": database, "multi_warehouse": True, "dry_run": False,
+    })
+    monkeypatch.setattr(routing_mode, "routing_writer_fence", nullcontext)
+    assert routing_mode.routing_modes(tmp_path / "master.db", schema_version=version)["writes_enabled"] is expected

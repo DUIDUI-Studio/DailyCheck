@@ -3959,6 +3959,8 @@ flowchart LR
 
 ## 12. 测试架构
 
+单行履约纠正回归明确核对路由写入门禁兼容 master v10/v11，并拒绝未知的 v12。
+
 研发中心 P0 用独立临时 SQLite 执行 `python -m scripts.rd_center_carl_replay`，
 由 Flask 测试客户端回放双价与冻结、两级读权限、陈旧写入、三门店部分失败、重试与撤回。
 并发批准和发布中断恢复由 `tests/test_rd_center_remediation_pure.py` 覆盖。
