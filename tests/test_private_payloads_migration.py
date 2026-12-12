@@ -117,18 +117,18 @@ def test_registered_migration_up_installs_receipt_table_on_pre162_master(
     print(json.dumps(observed, indent=2))
 
     assert status.exit_code == up.exit_code == 0
-    assert "待应用: [8, 9, 10]" in status.output
-    assert "applied: [8, 9, 10]" in up.output
+    assert "待应用: [8, 9, 10, 11]" in status.output
+    assert "applied: [8, 9, 10, 11]" in up.output
     assert "feedback_delivery_receipts" in tables
     assert POLICY_TABLES <= tables
     assert columns == EXPECTED_COLUMNS
-    assert version == 10
+    assert version == 11
     assert pending_versions(legacy, MIGRATIONS) == []
-    assert len(backups) == 3
+    assert len(backups) == 4
     assert ticket == expected_ticket
     assert comment == expected_comment
     backups_by_version = {state[2]: state for state in map(_table_state, backups)}
-    assert set(backups_by_version) == {7, 8, 9}
+    assert set(backups_by_version) == {7, 8, 9, 10}
     assert "mcp_policy_routing_admin_events" in tables
     assert "mcp_policy_routing_admin_events" not in backups_by_version[9][0]
     intermediate_tables, intermediate_columns, _, intermediate_ticket, intermediate_comment = backups_by_version[8]

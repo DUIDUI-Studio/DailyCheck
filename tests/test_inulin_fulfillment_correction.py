@@ -8,6 +8,8 @@ from blueprints import inulin_fulfillment_correction as correction
 from blueprints import store_ordering_pure as orders
 from tests.test_ship_op_protocol import _ship
 
+pytest_plugins = ("tests.test_ship_op_protocol",)
+
 APPROVAL = "A-" + "a" * 32
 GATE = f"{APPROVAL}:4:0"
 ROUTE = "/store-ordering/admin/fulfillment-corrections/w2-261202-41bd7dea"

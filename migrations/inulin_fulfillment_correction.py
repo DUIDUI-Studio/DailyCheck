@@ -35,13 +35,18 @@ DDL = (
 
 
 def registered_up(conn: sqlite3.Connection) -> None:
-    for statement in DDL:
+    for statement in DDL[:2]:
         conn.execute(statement)
+    receipts_exist = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='store_order_receipts'"
+    ).fetchone()
+    if receipts_exist:
+        conn.execute(DDL[2])
 
 
 def registered_down(conn: sqlite3.Connection) -> None:
     if conn.execute("SELECT 1 FROM store_order_fulfillment_corrections LIMIT 1").fetchone():
         raise RuntimeError("已补记审计及收货保护必须保留；使用兼容代码回退")
-    conn.execute("DROP TRIGGER order_fulfillment_correction_receipt_guard")
+    conn.execute("DROP TRIGGER IF EXISTS order_fulfillment_correction_receipt_guard")
     conn.execute("DROP TABLE store_order_fulfillment_receipt_releases")
     conn.execute("DROP TABLE store_order_fulfillment_corrections")
