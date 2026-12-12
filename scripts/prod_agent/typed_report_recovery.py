@@ -25,10 +25,21 @@ EXPECTED = {
     "head": "bf11e68192d326d4acade3a6c6a5dde06a73dfc6",
     "receipt": "8d74ed02-951b-4ffe-9dc3-ec70d25465f9",
     "actor": 345924843,
+    "outcome": "8be9ab14b6b488f75f87008c787d467772251be5df08428aa2f71e5612b701cb",
+    "base": "f406e44cd68a55ae523d9d69d20f30a1e2639304",
+    "ref": "refs/heads/fix/issue-94-compat-ci",
+    "source": "4e3715b8741e4d176612dd146088ec580668a82544cec4159be0e7d917b7f943",
+    "tree": "d63654321bc2d6d81375f7d306914c1452c0542d",
+    "pr_id": 5793448331,
+    "pr_node": "PR_kwDOVl3HNc8AAAABWVEBiw",
 }
 PROJECT = "repos/DUIDUI-Studio/DailyCheck"
 COMMENT_ROUTE = PROJECT + "/issues/97/comments"
 ISSUE_URL = "https://api.github.com/repos/DUIDUI-Studio/DailyCheck/issues/97"
+RECOVERY_INTENT = Path(
+    "/Users/ericmr/Library/Application Support/LucyV2/state/runs/"
+    "W2-261212-DA5607F4.T005/attempt-2/.tmp/pr97-gen62-report-recovery.json"
+)
 
 
 class RecoveryError(RuntimeError):
@@ -108,7 +119,7 @@ class GhClient:
         self.env = {k: os.environ[k] for k in ("HOME", "GH_CONFIG_DIR", "PATH", "LANG") if k in os.environ}
 
     def api(self, path, *args, payload=None, paginate=False, pass_fds=()):
-        cmd = ["/opt/homebrew/bin/gh", "api", path]
+        cmd = ["/opt/homebrew/bin/gh", "api", "--hostname", "github.com", path]
         if paginate:
             cmd += ["--paginate", "--slurp"]
         cmd += list(args)
@@ -125,7 +136,7 @@ class GhClient:
         except (ValueError, UnicodeDecodeError) as exc:
             raise UncertainTransport("GitHub response malformed") from exc
 
-    def verify_admin(self):
+    def verify_repository(self):
         actor = self.api("user")
         repo = self.api(PROJECT)
         if (actor.get("login"), actor.get("id")) != ("blairchen819-sudo", EXPECTED["actor"]):
@@ -133,6 +144,10 @@ class GhClient:
         if (repo.get("id") != 1448986421 or repo.get("visibility") != "public"
                 or repo.get("permissions", {}).get("admin") is not True):
             raise RecoveryError("report destination identity or admin permission changed")
+        return repo
+
+    def verify_admin(self):
+        self.verify_repository()
 
     def get(self, path):
         return self.api(path.lstrip("/"))
@@ -146,12 +161,12 @@ class GhClient:
     def comment(self, comment_id):
         return self.api(PROJECT + "/issues/comments/" + str(comment_id))
 
-    def post(self, body, guard_fd):
-        # gh's API request is child-scoped to the already-held original guard.
-        if guard_fd is None:
-            raise RecoveryError("original report guard is required for POST")
+    def post(self, body, guard_fd, worker_fd):
+        # gh inherits both original locks; the parent retains them through reconciliation.
+        if guard_fd is None or worker_fd is None:
+            raise RecoveryError("original report and worker locks are required for POST")
         return self.api(COMMENT_ROUTE, "--method", "POST", "--input", "-",
-                        payload={"body": body}, pass_fds=(guard_fd,))
+                        payload={"body": body}, pass_fds=(guard_fd, worker_fd))
 
 
 def publication_facts(worker, gh):
@@ -161,8 +176,12 @@ def publication_facts(worker, gh):
     from scripts.prod_agent.relay_protocol import digest, require
 
     target = worker.expected
-    if any(target[k] != EXPECTED[v] for k, v in (("pr", "pr"), ("generation", "generation"),
-                                                ("attempt", "attempt"), ("head", "head"))):
+    target_expected = {"pr": EXPECTED["pr"], "generation": EXPECTED["generation"],
+                       "attempt": EXPECTED["attempt"], "head": EXPECTED["head"],
+                       "base": EXPECTED["base"], "ref": EXPECTED["ref"],
+                       "source": EXPECTED["source"], "tree": EXPECTED["tree"],
+                       "pr_id": EXPECTED["pr_id"], "pr_node": EXPECTED["pr_node"]}
+    if target != target_expected:
         raise RecoveryError("bound release target changed")
     worker.source()
     status = worker.ssh("status")
@@ -172,25 +191,30 @@ def publication_facts(worker, gh):
             or status.get("live") is not True or status.get("receipt") != EXPECTED["receipt"]
             or snapshot.get("phase") != status.get("phase")
             or pub.get("state") not in {"uncertain", "linked"}
-            or pub.get("comment_id") != 0 or not re.fullmatch(r"[0-9a-f]{32}", pub.get("intent", ""))):
+            or not re.fullmatch(r"[0-9a-f]{32}", pub.get("intent", ""))):
         raise RecoveryError("signed terminal/report status is not the approved uncertain outcome")
+    expected_comment = status.get("publication", {}).get("comment_id", 0)
+    if ((pub["state"] == "uncertain" and (pub.get("comment_id") != 0 or expected_comment != 0))
+            or (pub["state"] == "linked" and (pub.get("comment_id") <= 0
+                                                 or expected_comment != pub.get("comment_id")))):
+        raise RecoveryError("signed publication readback changed")
     facts = PublicDeployFacts(**pub["facts"])
     body = render_public(facts)
     if (facts.pr != EXPECTED["pr"] or facts.sha != EXPECTED["head"]
             or facts.receipt != EXPECTED["receipt"]
+            or pub.get("outcome") != EXPECTED["outcome"]
             or pub.get("outcome") != digest({"target": target, "payload": _payload_digest(body),
                                                "receipt": facts.receipt})):
         raise RecoveryError("typed outcome does not match the signed target and body")
-    if pub["state"] == "linked":
-        raise RecoveryError("publication is already linked; readback only")
     remote = worker.remote(gh, merged=True)
-    if remote.get("head") != EXPECTED["head"] or remote.get("main") != EXPECTED["head"]:
+    if (remote.get("head") != EXPECTED["head"] or remote.get("main") != EXPECTED["head"]
+            or status.get("remote") != remote):
         raise RecoveryError("GitHub target or main drifted")
     marker = publication_marker(facts)
     return status, pub, body, marker
 
 
-def recover(worker, gh, intent_path: Path, *, execute=False, guard_fd=None):
+def recover(worker, gh, *, execute=False, guard_fd=None, worker_fd=None):
     from scripts.prod_agent.relay_protocol import digest
 
     gh.verify_admin()
@@ -201,7 +225,10 @@ def recover(worker, gh, intent_path: Path, *, execute=False, guard_fd=None):
     binding_hash = digest(binding)
     comments = gh.pages()
     comment_id = matching_comment(comments, marker, body, ISSUE_URL, EXPECTED["actor"])
+    if pub["state"] == "linked" and comment_id != pub["comment_id"]:
+        raise RecoveryError("linked signed comment is missing or changed")
 
+    intent_path = RECOVERY_INTENT
     if intent_path.exists():
         intent = read_intent(intent_path)
         if intent.get("binding_sha256") != binding_hash or intent.get("binding") != binding:
@@ -220,6 +247,8 @@ def recover(worker, gh, intent_path: Path, *, execute=False, guard_fd=None):
         write_once(intent_path, intent)
 
     if comment_id is None and intent["post_consumed"] is False:
+        if not execute:
+            raise RecoveryError("explicit administrator recovery execution flag required for POST")
         current_status, current_pub, current_body, current_marker = publication_facts(worker, gh)
         if (current_status != status or current_pub != pub or current_body != body
                 or current_marker != marker):
@@ -229,8 +258,11 @@ def recover(worker, gh, intent_path: Path, *, execute=False, guard_fd=None):
         intent["post_reserved_at"] = int(time.time())
         intent["state"] = "post_consumed_uncertain"
         replace_durable(intent_path, intent)
+        # Pagination is repeated immediately before the sole POST under both held locks.
+        comment_id = matching_comment(gh.pages(), marker, body, ISSUE_URL, EXPECTED["actor"])
         try:
-            gh.post(body, guard_fd)
+            if comment_id is None:
+                gh.post(body, guard_fd, worker_fd)
         except UncertainTransport:
             # A POST response can be lost after GitHub committed it. Never replay.
             pass
@@ -253,12 +285,18 @@ def recover(worker, gh, intent_path: Path, *, execute=False, guard_fd=None):
     intent["comment_id"] = comment_id
     intent["last_reconciled_at"] = int(time.time())
     replace_durable(intent_path, intent)
-    linked = worker.ssh("report_link", outcome=pub["outcome"], intent=pub["intent"],
-                        comment_id=comment_id, author=EXPECTED["actor"])
+    if worker.remote(gh, merged=True) != status["remote"]:
+        raise RecoveryError("GitHub target drifted before linking")
+    if pub["state"] == "linked":
+        linked = {"publication": pub}
+    else:
+        linked = worker.ssh("report_link", outcome=pub["outcome"], intent=pub["intent"],
+                            comment_id=comment_id, author=EXPECTED["actor"])
     signed_status = worker.ssh("status")
     signed_report = worker.ssh("report_status")
     fresh = matching_comment(gh.pages(), marker, body, ISSUE_URL, EXPECTED["actor"])
-    if (linked.get("publication") != {"state": "linked", "comment_id": comment_id}
+    if (linked.get("publication", {}).get("state") != "linked"
+            or linked.get("publication", {}).get("comment_id") != comment_id
             or signed_status.get("phase") != "settled" or signed_status.get("live") is not True
             or signed_status.get("publication") != {"state": "linked", "comment_id": comment_id}
             or signed_report.get("publication", {}).get("state") != "linked"
@@ -275,21 +313,21 @@ def recover(worker, gh, intent_path: Path, *, execute=False, guard_fd=None):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--profile", type=Path, required=True)
-    parser.add_argument("--intent", type=Path, required=True)
     parser.add_argument("--execute-admin-recovery", action="store_true",
                         help="explicitly authorize the one reserved POST when no exact comment exists")
     args = parser.parse_args()
+    # Capture the approved GitHub CLI environment before Worker clears ambient env.
+    gh = GhClient()
     sys.path.insert(0, str(args.profile.resolve().parent / "authority"))
     from scripts.prod_agent.relay_protocol import lock_file
     from scripts.prod_agent.relay_worker import Worker
 
     worker = Worker(args.profile, None)
-    gh = GhClient()
     with lock_file(worker.directory, ".guard.lock") as guard, lock_file(worker.directory, ".worker.lock") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        result = recover(worker, gh, args.intent, execute=args.execute_admin_recovery,
-                         guard_fd=guard.fileno())
+        result = recover(worker, gh, execute=args.execute_admin_recovery,
+                         guard_fd=guard.fileno(), worker_fd=lock.fileno())
     print(json.dumps(result, sort_keys=True))
 
 

@@ -2,6 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+import hashlib
 
 from scripts.prod_agent import typed_report_recovery as recovery
 
@@ -12,6 +13,9 @@ MARKER = "<!-- exact marker -->"
 ISSUE = recovery.ISSUE_URL
 PLAN = {"state": "uncertain", "comment_id": 0, "intent": "a" * 32,
         "outcome": "b" * 64, "facts": {}}
+REMOTE = {"pr_id": recovery.EXPECTED["pr_id"], "pr_node": recovery.EXPECTED["pr_node"],
+          "head": recovery.EXPECTED["head"], "main": recovery.EXPECTED["head"],
+          "merged_at": "2026-12-12T15:41:20Z"}
 
 
 def row(comment_id=11, *, body=BODY, actor=ACTOR):
@@ -25,18 +29,24 @@ class FakeWorker:
 
     def __init__(self):
         self.linked = []
+        self.publication = PLAN.copy()
+
+    def remote(self, gh, *, merged):
+        self.assert_merge = merged
+        return REMOTE.copy()
 
     def ssh(self, op, **kwargs):
         if op == "report_link":
             self.linked.append(kwargs["comment_id"])
-            return {"publication": {"state": "linked", "comment_id": kwargs["comment_id"]}}
+            self.publication = {**PLAN, "state": "linked", "comment_id": kwargs["comment_id"]}
+            return {"publication": self.publication.copy()}
         if op == "status":
             return {"phase": "settled", "live": True,
+                    "remote": REMOTE.copy(),
                     "publication": ({"state": "linked", "comment_id": self.linked[-1]}
                                     if self.linked else {"state": "uncertain", "comment_id": 0})}
         if op == "report_status":
-            return {"publication": {"state": "linked", "comment_id": self.linked[-1]}
-                    if self.linked else PLAN.copy()}
+            return {"phase": "settled", "publication": self.publication.copy()}
         raise AssertionError(op)
 
 
@@ -57,7 +67,9 @@ class FakeGh:
     def comment(self, comment_id):
         return next(item for item in self.comments if item["id"] == comment_id)
 
-    def post(self, body, guard_fd):
+    def post(self, body, guard_fd, worker_fd):
+        if guard_fd != 10 or worker_fd != 11:
+            raise AssertionError("original report and worker locks not inherited")
         self.posts += 1
         if self.post_error:
             raise recovery.UncertainTransport("unknown")
@@ -76,9 +88,12 @@ class TypedReportRecoveryTests(unittest.TestCase):
         self.temp.cleanup()
 
     def run_recovery(self, gh, execute=False):
+        status = {"phase": "settled", "remote": REMOTE.copy()}
         with patch.object(recovery, "publication_facts", return_value=(
-                {"phase": "settled"}, PLAN.copy(), BODY, MARKER)):
-            return recovery.recover(self.worker, gh, self.intent, execute=execute)
+                status, self.worker.publication.copy(), BODY, MARKER)), \
+                patch.object(recovery, "RECOVERY_INTENT", self.intent):
+            return recovery.recover(self.worker, gh, execute=execute,
+                                    guard_fd=10, worker_fd=11)
 
     def test_success_posts_once_links_and_reads_back(self):
         gh = FakeGh()
@@ -86,6 +101,9 @@ class TypedReportRecoveryTests(unittest.TestCase):
         self.assertEqual(gh.posts, 1)
         self.assertEqual(result["publication"], {"state": "linked", "comment_id": 22})
         self.assertEqual(recovery.read_intent(self.intent)["state"], "complete")
+        result = self.run_recovery(gh)
+        self.assertEqual(gh.posts, 1)
+        self.assertEqual(result["publication"], {"state": "linked", "comment_id": 22})
 
     def test_existing_exact_comment_links_without_post(self):
         gh = FakeGh([row()])
@@ -117,9 +135,22 @@ class TypedReportRecoveryTests(unittest.TestCase):
 
     def test_target_drift_is_rejected_before_post(self):
         gh = FakeGh()
-        with patch.object(recovery, "publication_facts", side_effect=recovery.RecoveryError("target drift")):
+        with patch.object(recovery, "publication_facts", side_effect=recovery.RecoveryError("target drift")), \
+                patch.object(recovery, "RECOVERY_INTENT", self.intent):
             with self.assertRaisesRegex(recovery.RecoveryError, "target drift"):
-                recovery.recover(self.worker, gh, self.intent, execute=True)
+                recovery.recover(self.worker, gh, execute=True)
+        self.assertEqual(gh.posts, 0)
+
+    def test_unconsumed_intent_still_requires_explicit_admin_flag(self):
+        from scripts.prod_agent.relay_protocol import digest
+        binding = {"target": self.worker.expected, "outcome": PLAN["outcome"],
+                   "intent": PLAN["intent"], "body_sha256": hashlib.sha256(BODY.encode()).hexdigest(),
+                   "actor": ACTOR}
+        recovery.write_once(self.intent, {"version": 1, "binding": binding,
+                                          "binding_sha256": digest(binding), "post_consumed": False})
+        gh = FakeGh()
+        with self.assertRaisesRegex(recovery.RecoveryError, "explicit administrator"):
+            self.run_recovery(gh)
         self.assertEqual(gh.posts, 0)
 
     def test_duplicate_exact_markers_are_rejected(self):
