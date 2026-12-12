@@ -1736,6 +1736,13 @@ venv/helper。approved bootstrap 生成空 package init，防止 candidate `scri
 初始化代码进入 verifier。closure 包括 capture/session/checker/baseline/binding/summary/member/
 report/MCP/preview helpers、`select_affected_tests.py` 及未修改的 hosting 依赖。
 
+**路由模块选测关联（W2-261212-DA5607F4）**：受保护选择器以模块关系明确关联
+`routing_mode.py`、`scripts/check_routing_web_rollback.py` 到已有的
+`tests/test_routing_stockout_http.py`，不依赖源文件与测试同名。关联目标缺失时继续拒绝。
+新增 `--audit-mappings` 只读扫描 Git 跟踪文件，列出未匹配路径，不运行测试；
+正常 PR 继续按实际变更选测，新建/移动到未覆盖路径的文件仍拒绝。模块关系留在
+批准的 producer 闭包，不能由 PR 配置自行声明免测。扫描不证明语义覆盖完整。
+
 **Issue #65 受影响测试选择（GitHub CI）**：`pull_request`、`merge_group`、流程维护的
 `workflow_dispatch` 和专用维护分支的 `push` 均按可信比较范围选测。维护运行以当前
 `main` 为基线，GitHub 事件提交为候选，两个检查分别核对身份。诊断制品仍仅在原生作业失败时上传。
