@@ -26,6 +26,7 @@ from scripts.prod_agent.lightweight_release_source_run import (
     Pipeline,
 )
 from scripts.prod_agent.relay_protocol import canonical, digest
+from tests.test_lightweight_release_cutover import ssh_keygen as ssh_keygen
 from tests.test_lightweight_release_lucy import OWNER, TICKET
 from tests.test_lightweight_release_lucy import fixture as fixture
 from tests.test_lightweight_release_lucy import human_instruction as human_instruction
@@ -516,7 +517,7 @@ def test_vps_preferred_binding_port_requires_exact_pr_and_repository(fixture, mo
         admin.relay_facts(99, binding_source=lambda m, p: {**fixed(m, p), "pr": 100})
 
 
-def test_detached_signature_uses_only_local_synthetic_key_and_rejects_tamper(tmp_path, request):
+def test_detached_signature_uses_only_local_synthetic_key_and_rejects_tamper(tmp_path, request, ssh_keygen):
     if sys.platform == "linux" and os.geteuid() == 0:
         # The relay container starts as root. Exercise the real signer under a
         # distinct non-root identity so the production's UID gate stays active.
@@ -527,6 +528,7 @@ def test_detached_signature_uses_only_local_synthetic_key_and_rejects_tamper(tmp
             timeout=30, check=True,
         )
         return
+    ssh_keygen()
     root = tmp_path.resolve()
     key = root / "synthetic-key"
     subprocess.run(["/usr/bin/ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(key)],
@@ -643,13 +645,14 @@ def test_worker_signers_match_the_protected_legacy_relay_enrollment(monkeypatch)
     assert seen == [original]
 
 
-def test_worker_uses_existing_signer_for_read_only_registry_query(flow, monkeypatch):
+def test_worker_uses_existing_signer_for_read_only_registry_query(flow, monkeypatch, ssh_keygen):
     from scripts.prod_agent import lightweight_release_source_operator as operator
     from scripts.prod_agent.relay_protocol import sign, verify
 
     registry, body, _ = operator_registry(flow)
     assert registry.update(body) == expected_delivery(body["material"]["record"])
     monkeypatch.setattr(subprocess, "run", REAL_RUN)
+    ssh_keygen()
     trusted = flow.f.root / "writer"
     other = flow.f.root / "stage"
     for key in (trusted, other):

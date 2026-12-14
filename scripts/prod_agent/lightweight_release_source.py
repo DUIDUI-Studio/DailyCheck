@@ -17,7 +17,6 @@ from scripts.prod_agent import lightweight_release_request as release
 from scripts.prod_agent.native_ports import protected_path
 from scripts.prod_agent.relay_protocol import canonical, digest, hex_id, positive, require
 
-OWNER_PROFILE = lucy.LUCY_ROOT / "dailycheck-release-bridge/owner-source.json"
 VPS_PROFILE = Path("/etc/dailycheck-relay/lightweight-release-source.json")
 MAX_RECORD = 32768
 SCOPE = "dailycheck-production-release"
@@ -276,7 +275,7 @@ class VpsSource:
 def installed_owner():
     require(sys.platform == "darwin" and os.geteuid() != 0, "existing owner identity required")
     uid = os.geteuid()
-    profile = private_document(OWNER_PROFILE, uid)
+    profile = private_document(lucy.owner_profile("owner-source.json"), uid)
     keys = {"version", "owner", "workspace", "records"}
     require(set(profile) in (keys, keys | {"review"}), "invalid installed owner source profile")
     require(version(profile["version"]) and isinstance(profile["owner"], str) and bool(profile["owner"])

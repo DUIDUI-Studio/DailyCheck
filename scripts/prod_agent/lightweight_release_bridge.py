@@ -34,7 +34,6 @@ from scripts.prod_agent.relay_protocol import (
     target,
 )
 
-OWNER_PROFILE = lucy.LUCY_ROOT / "dailycheck-release-bridge/owner.json"
 PROXY_PROFILE = Path("/etc/dailycheck-relay/lucy-bridge-transport.json")
 FIXED_RELEASE = PROXY_PROFILE.with_name("dailycheck-release-fixed")
 SESSION_COMMAND = "dailycheck-release-owner-session-v1"
@@ -395,7 +394,9 @@ class Evidence:
 
 
 class Owner:
-    def __init__(self, path=OWNER_PROFILE, *, anchor=None, work_v2=None, github=None):
+    def __init__(self, path=None, *, anchor=None, work_v2=None, github=None):
+        if path is None:
+            path = lucy.owner_profile("owner.json")
         self.profile = private_object(path, anchor=anchor)
         require(set(self.profile) == {
             "version", "owner", "workspace", "permit_dir", "binding_dir", "result_dir",

@@ -41,7 +41,6 @@ from scripts.prod_agent.relay_protocol import (
     save_file,
 )
 
-ADMIN = source.OWNER_PROFILE.with_name("source-admin.json")
 INTAKE = Path("/etc/dailycheck-relay/lightweight-source-admin.json")
 NAMESPACE = "dailycheck-reviewed-source-v1"
 ADMIN_COMMAND = "dailycheck-reviewed-source-publish-v1"
@@ -425,7 +424,7 @@ def reader_store():
         raise
     with trust_path.open("rb") as stream:
         trust = strict_json_loads(stream.read(8193), max_bytes=8192)
-    policy = intake_policy() if on_vps else profile(ADMIN.with_name("source-review-cache.json"), {"receipts"})
+    policy = intake_policy() if on_vps else profile(lucy.owner_profile("source-review-cache.json"), {"receipts"})
     directory = issuer.private_directory(policy["receipts"], None)
     signed = SignedReview(trust, directory)
     if on_vps:
@@ -438,14 +437,14 @@ def reader_store():
 
 def mac_admin():
     require(sys.platform == "darwin" and os.geteuid() != 0, "existing Mac administrator identity required")
-    policy = profile(ADMIN, {"workspace", "signing_key", "operator_ssh", "actor_id"})
+    policy = profile(lucy.owner_profile("source-admin.json"), {"workspace", "signing_key", "operator_ssh", "actor_id"})
     require(Path.cwd() == protected_path(Path(policy["workspace"]), os.geteuid())
             and positive(policy["actor_id"]), "registered administrator workspace required")
     cache = reader_store()
     require(os.geteuid() == cache.signatures.policy["administrator_uid"], "existing administrator account required")
     cache.signatures.signer = policy["signing_key"]
     remote = Outbound(policy["operator_ssh"])
-    gh = ports.profile(ports.GITHUB_PROFILE, {"gh"})
+    gh = ports.profile(lucy.owner_profile("issuer-github.json"), {"gh"})
     token = ports.existing_gh_token(gh["gh"])
     reader = HostingClient(HostingConfig(Provider.GITHUB, ports.API_URL, release.REPO, AccessRole.READ, token))
     return Administrator(lucy.WorkV2(), lambda head: exact_github(reader, head),

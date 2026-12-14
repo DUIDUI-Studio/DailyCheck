@@ -27,13 +27,27 @@ from scripts.prod_agent.relay_protocol import (
     save_file,
 )
 
-LUCY_ROOT = Path(pwd.getpwuid(os.geteuid()).pw_dir) / "Library/Application Support/LucyV2"
-WORK_V2 = LUCY_ROOT / "bin/work-v2"
-STATE = LUCY_ROOT / "state"
 APPROVAL_QUERY = {"version", "nonce", "attempt", "ticket", "approval", "permit_sha256"}
 RESULT_FIELDS = {"run_id", "candidate", "outcome", "evidence"}
 TERMINAL_FIELDS = {"outcome", "phase", "target", "receipt", "publication", "actual_main", "result"}
 WAKE_FIELDS = RESULT_FIELDS | {"wait_revision", "fallback_at_utc", "recorded_at_utc"}
+
+
+def owner_home() -> Path:
+    try:
+        home = Path(pwd.getpwuid(os.geteuid()).pw_dir)
+    except KeyError as exc:
+        raise ValueError("registered Lucy account has no system user record") from exc
+    require(home.is_absolute(), "registered Lucy account requires an absolute home")
+    return home
+
+
+def lucy_root() -> Path:
+    return owner_home() / "Library/Application Support/LucyV2"
+
+
+def owner_profile(name: str) -> Path:
+    return lucy_root() / "dailycheck-release-bridge" / name
 
 
 @dataclass(frozen=True)
@@ -149,7 +163,13 @@ def instruction_goal_digest(ticket, criteria):
 class WorkV2:
     """Use the installed launcher identity and state. Test paths are injected in process."""
 
-    def __init__(self, executable=WORK_V2, state=STATE):
+    def __init__(self, executable=None, state=None):
+        if executable is None or state is None:
+            root = lucy_root()
+            if executable is None:
+                executable = root / "bin/work-v2"
+            if state is None:
+                state = root / "state"
         self.executable, self.state = Path(executable), Path(state)
         require(self.executable.is_absolute() and self.state.is_absolute(),
                 "absolute work-v2 executable and state are required")

@@ -38,8 +38,6 @@ from scripts.prod_agent.relay_protocol import (
     verify,
 )
 
-OPERATOR_PROFILE = source.OWNER_PROFILE.with_name("source-operator.json")
-WORKER_PROFILE = source.OWNER_PROFILE.with_name("source-worker.json")
 WORKER_FIELDS = {"ssh_host", "ssh_user", "ssh_port", "ssh_identity", "ssh_known_hosts", "worker_signing_key"}
 MANAGEMENT_ENTRY = "/usr/local/sbin/lightweight_release_source-operator"
 WORKER_COMMAND = "dailycheck-reviewed-source-worker-v1"
@@ -228,7 +226,7 @@ class WorkerAuthority:
 
 
 def installed_worker():
-    return WorkerAuthority(admin.profile(WORKER_PROFILE, WORKER_FIELDS))
+    return WorkerAuthority(admin.profile(lucy.owner_profile("source-worker.json"), WORKER_FIELDS))
 
 
 def registered_signers(policy):
@@ -409,13 +407,13 @@ def serve_watch(channel, profile, registry, key, *, anchor=None, clock=time.time
 
 
 def mac_operator(mode, value):
-    policy = admin.profile(OPERATOR_PROFILE, {"workspace", "operator_ssh", "actor_id"})
+    policy = admin.profile(lucy.owner_profile("source-operator.json"), {"workspace", "operator_ssh", "actor_id"})
     require(Path.cwd() == protected_path(Path(policy["workspace"]), os.geteuid()),
             "registered workflow management workspace required")
     remote = OperatorSSH(policy["operator_ssh"])
     if mode == "revoke":
         return operator_action(mode, value, None, remote)
-    gh = ports.profile(ports.GITHUB_PROFILE, {"gh"})
+    gh = ports.profile(lucy.owner_profile("issuer-github.json"), {"gh"})
     token = ports.existing_gh_token(gh["gh"])
     reader = HostingClient(HostingConfig(Provider.GITHUB, ports.API_URL, release.REPO, AccessRole.READ, token))
     operator = admin.Administrator(lucy.WorkV2(), lambda head: admin.exact_github(reader, head),
@@ -439,7 +437,7 @@ def serve(argv, stdin, stdout):
         if mode == "worker-review":
             data = installed_worker().review(value)
         elif mode == "watch-local":
-            policy = admin.profile(OPERATOR_PROFILE, {"workspace", "operator_ssh", "actor_id"})
+            policy = admin.profile(lucy.owner_profile("source-operator.json"), {"workspace", "operator_ssh", "actor_id"})
             require(Path.cwd() == protected_path(Path(policy["workspace"]), os.geteuid()),
                     "registered workflow management workspace required")
             OperatorSSH(policy["operator_ssh"]).watch(value, lucy.WorkV2(), stdout)

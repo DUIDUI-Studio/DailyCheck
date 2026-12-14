@@ -1,6 +1,7 @@
 """Isolated checks for the fixed Worker route and its durable cutover."""
 from __future__ import annotations
 
+import base64
 import fcntl
 import os
 import sqlite3
@@ -25,6 +26,73 @@ from tests.test_lightweight_release_handover import commit, dependency_files
 ROOT = Path(__file__).resolve().parents[1]
 OLD = b"synthetic protected legacy entry"
 NEW = (ROOT / ingress.INGRESS_SOURCE).read_bytes()
+
+
+@pytest.fixture
+def ssh_keygen(monkeypatch):
+    """Exercise the subprocess contract, including real Ed25519 with a test-only envelope."""
+    executable = "/usr/bin/ssh-keygen"
+
+    def use():
+        if Path(executable).is_file():
+            return
+        from cryptography.exceptions import InvalidSignature
+        from cryptography.hazmat.primitives import serialization
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+        run = subprocess.run
+        header = b"-----BEGIN SSH SIGNATURE-----"
+        footer = b"-----END SSH SIGNATURE-----"
+
+        def private(path):
+            return serialization.load_ssh_private_key(Path(path).read_bytes(), password=None)
+
+        def public(key):
+            return key.public_key().public_bytes(serialization.Encoding.OpenSSH, serialization.PublicFormat.OpenSSH)
+
+        def signable(namespace, data):
+            return b"synthetic SSH test\0" + namespace.encode("ascii") + b"\0" + data
+
+        def simulate(argv, **kwargs):
+            if not isinstance(argv, list) or argv[0] != executable:
+                return run(argv, **kwargs)
+            response = b""
+            match argv[1:]:
+                case ["-q", "-t", "ed25519", "-N", "", "-f", filename]:
+                    key = Ed25519PrivateKey.generate()
+                    path = Path(filename)
+                    path.write_bytes(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.OpenSSH,
+                                                       serialization.NoEncryption()))
+                    path.chmod(0o600)
+                    path.with_suffix(".pub").write_bytes(public(key) + b"\n")
+                case ["-y", "-f", filename]:
+                    response = public(private(filename)) + b"\n"
+                case ["-Y", "sign", "-f", filename, "-n", namespace]:
+                    raw = private(filename).sign(signable(namespace, kwargs["input"]))
+                    response = b"\n".join((header, base64.b64encode(raw), footer, b""))
+                case ["-Y", "verify", "-f", signers, "-I", identity, "-n", namespace, "-s", signature]:
+                    enrolled, *identity_key = Path(signers).read_bytes().split()
+                    if identity_key[0].startswith(b'namespaces='):
+                        permitted = identity_key.pop(0)
+                    else:
+                        permitted = None
+                    if enrolled != identity.encode() or (permitted is not None
+                            and permitted != f'namespaces="{namespace}"'.encode()):
+                        raise subprocess.CalledProcessError(1, argv)
+                    public_key = serialization.load_ssh_public_key(b" ".join(identity_key[:2]))
+                    start, raw, end = Path(signature).read_bytes().splitlines()
+                    assert start == header and end == footer
+                    try:
+                        public_key.verify(base64.b64decode(raw, validate=True), signable(namespace, kwargs["input"]))
+                    except InvalidSignature as error:
+                        raise subprocess.CalledProcessError(1, argv) from error
+                case _:
+                    pytest.fail(f"unexpected ssh-keygen call: {argv[1:3]}")
+            return subprocess.CompletedProcess(argv, 0, response, b"")
+
+        monkeypatch.setattr(subprocess, "run", simulate)
+
+    return use
 
 
 def port(tokens):
@@ -269,7 +337,8 @@ def test_cutover_accepts_exactly_the_first_install_authority(tmp_path):
     assert installed.launcher_data == (0o555, launcher)
 
 
-def test_existing_worker_lookup_uses_ed25519_and_only_reads_reviewed_registry(tmp_path):
+def test_existing_worker_lookup_uses_ed25519_and_only_reads_reviewed_registry(tmp_path, ssh_keygen):
+    ssh_keygen()
     key = tmp_path / "fixture"
     subprocess.run(["/usr/bin/ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(key)],
                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
@@ -287,6 +356,9 @@ def test_existing_worker_lookup_uses_ed25519_and_only_reads_reviewed_registry(tm
     assert value == {"nonce": body["nonce"], "grant": {"fixture": True}} and calls == [body["key"]]
     with pytest.raises(subprocess.CalledProcessError):
         operator.worker_lookup({**body, "nonce": "c" * 32, "signature": sign(body, key)}, registry, check)
+    signers.write_text(f'{SIGNER} namespaces="different-test-scope" ' + key.with_suffix(".pub").read_text())
+    with pytest.raises(subprocess.CalledProcessError):
+        operator.worker_lookup({**body, "signature": sign(body, key)}, registry, check)
     assert calls == [body["key"]]
 
 

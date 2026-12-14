@@ -2,6 +2,8 @@ import ast
 import hashlib
 import os
 import socket
+import subprocess
+import sys
 import time
 from contextlib import nullcontext
 from copy import deepcopy
@@ -28,6 +30,37 @@ STEP = "S-" + "8" * 32
 ACTOR = 25
 RECEIPT = "12345678-1234-1234-1234-123456789abc"
 FALLBACK = "2026-12-30T00:00:00.000Z"
+
+
+def test_owner_entry_rejects_uid_without_system_account(monkeypatch, tmp_path):
+    from scripts.prod_agent.lightweight_release_bridge import Owner
+
+    def missing(_uid):
+        raise KeyError("no system account")
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(lucy.pwd, "getpwuid", missing)
+    with pytest.raises(ValueError, match="no system user record"):
+        Owner()
+    with pytest.raises(ValueError, match="no system user record"):
+        lucy.WorkV2()
+    injected = lucy.WorkV2(tmp_path / "work-v2", tmp_path / "state")
+    assert injected.state == tmp_path / "state"
+
+    # Re-import from a fresh process so developer systems with a passwd entry
+    # still catch import-time lookups.
+    script = """
+import pwd
+import sys
+def missing(uid):
+    raise KeyError(uid)
+pwd.getpwuid = missing
+sys.path.insert(0, sys.argv[1])
+from scripts.prod_agent import lightweight_release_cutover_ingress, lightweight_release_forge, lightweight_release_source_run
+lightweight_release_cutover_ingress.verify_contracts()
+"""
+    subprocess.run([sys.executable, "-I", "-B", "-c", script, str(Path(__file__).resolve().parents[1])],
+                   check=True, capture_output=True, timeout=15)
 
 
 class Fixture:

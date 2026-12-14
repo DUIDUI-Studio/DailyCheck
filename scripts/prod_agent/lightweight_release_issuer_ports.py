@@ -6,7 +6,6 @@ import fcntl
 import hashlib
 import http.client
 import os
-import pwd
 import re
 import subprocess
 import sys
@@ -19,6 +18,7 @@ from pathlib import Path
 
 from scripts.hosting import AccessRole, HostingClient, HostingConfig, Provider, strict_json_loads
 from scripts.prod_agent import lightweight_release_issuer as issuer
+from scripts.prod_agent import lightweight_release_lucy as lucy
 from scripts.prod_agent import lightweight_release_request as release
 from scripts.prod_agent.native_ports import protected_path
 from scripts.prod_agent.relay_github import _github_preconditions
@@ -33,9 +33,6 @@ from scripts.prod_agent.relay_protocol import (
     require,
 )
 
-PROFILE_DIR = issuer.OWNER_PROFILE.parent
-GITHUB_PROFILE = PROFILE_DIR / "issuer-github.json"
-SSH_PROFILE = PROFILE_DIR / "issuer-ssh.json"
 SSH_COMMANDS = {"stage": "dailycheck-issuer-admission-stage-v1", "verify": "dailycheck-issuer-admission-verify-v1"}
 SSH_MODES = {SSH_COMMANDS["stage"]: "vps-project", SSH_COMMANDS["verify"]: "vps-verify"}
 GITHUB_MODES = {"preflight", "dispatch", "list", "read"}
@@ -107,7 +104,7 @@ def existing_gh_token(spec):
     require(path.is_file() and os.access(path, os.X_OK)
             and hashlib.sha256(path.read_bytes()).hexdigest() == spec["sha256"], "installed gh executable differs")
     env = {
-        **SYSTEM_ENV, "HOME": pwd.getpwuid(os.geteuid()).pw_dir, "GH_HOST": "github.com",
+        **SYSTEM_ENV, "HOME": str(lucy.owner_home()), "GH_HOST": "github.com",
         "GH_PROMPT_DISABLED": "1", "GH_NO_UPDATE_NOTIFIER": "1", "GH_NO_EXTENSION_UPDATE_NOTIFIER": "1",
     }
     result = subprocess.run(
@@ -290,14 +287,14 @@ class GitHubPort:
 
 
 def installed_github():
-    policy = profile(issuer.OWNER_PROFILE, {
+    policy = profile(lucy.owner_profile("issuer.json"), {
         "owner", "workspace", "permit_dir", "binding_dir", "journal_dir", "source",
         "vps", "github", "workflow_id", "workflow_blob", "actor_id",
     })
     workspace = protected_path(Path(policy["workspace"]), os.geteuid())
     require(Path.cwd() == workspace, "start from the registered owner's workspace")
     require(positive(policy["workflow_id"]), "fixed workflow ID required")
-    token = existing_gh_token(profile(GITHUB_PROFILE, {"gh"})["gh"])
+    token = existing_gh_token(profile(lucy.owner_profile("issuer-github.json"), {"gh"})["gh"])
     actors = ActionsHTTPS(token, f"{release.API}/actions/workflows/{policy['workflow_id']}")
     reader = HostingClient(HostingConfig(Provider.GITHUB, API_URL, release.REPO, AccessRole.OPS_READ, token))
     return GitHubPort(actors=actors, reader=reader, policy=policy, permits=policy["permit_dir"],
@@ -325,7 +322,7 @@ def attach_instruction_reader(bridge, source):
 def result_owner(mode, body):
     attempt = issuer.request_id(body)
     require(hasattr(issuer.transport.Owner, "run"), "installed result owner session is unavailable")
-    policy = profile(issuer.OWNER_PROFILE, {
+    policy = profile(lucy.owner_profile("issuer.json"), {
         "owner", "workspace", "permit_dir", "binding_dir", "journal_dir", "source",
         "vps", "github", "workflow_id", "workflow_blob", "actor_id",
     })
@@ -373,7 +370,7 @@ def serve(argv, stdin, stdout):
         issuer.transport.write(stdout, result)
         return result.get("status") == "unknown"
     if mode in SSH_COMMANDS:
-        port = AdmissionSSH(profile(SSH_PROFILE, {"operator_ssh"})["operator_ssh"])
+        port = AdmissionSSH(profile(lucy.owner_profile("issuer-ssh.json"), {"operator_ssh"})["operator_ssh"])
     else:
         require(mode in GITHUB_MODES, "invalid issuer port mode")
         port = installed_github()

@@ -1962,6 +1962,10 @@ package，而 authority 导出带空 `__init__` 的常规 `scripts` package 会�
 collection ERROR）。capture 只把 pinned `dc_approved_evidence.py`（blob 必须等于 manifest 的
 `scripts/ci/pytest_evidence.py`）放入独立只读 `/trusted-evidence`，`PYTHONPATH` 只指向它；
 candidate 根仍由 pytest 按 prepend 规则插入，lint/report capture 继续使用 `/authority`。
+UID65532 可以没有系统账户记录。发布模块在实际调用 Mac 岗位入口时才从系统账户解析
+LucyV2 目录。缺少账户仍拒绝入口，环境变量 HOME 不提供替代身份。固定 CI 镜像用合成
+Ed25519 正反例执行签名调用契约，完整 OpenSSH 环境另验证原生签名，生产入口继续使用
+固定 `ssh-keygen`。
 便宜回归另验证 safe-path 父环境下被测 Python 子进程的显式导入根，以及 source 无 main
 branch 时 snapshot 对绑定 public base 的保留（独立 tiny Git repo）；这些控制不运行全仓或
 600 秒 observation。

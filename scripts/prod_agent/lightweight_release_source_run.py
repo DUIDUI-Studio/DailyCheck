@@ -36,7 +36,6 @@ from scripts.prod_agent.relay_protocol import (
     save_file,
 )
 
-OWNER_RUN = source.OWNER_PROFILE.with_name("source-run.json")
 STATES = {"prepared", "running", "waiting", "delivered"}
 
 
@@ -202,11 +201,11 @@ def installed_pipeline():
     from scripts.prod_agent import lightweight_release_source_operator as operator
 
     require(sys.platform == "darwin" and os.geteuid() != 0, "original owner identity required")
-    workflow = ports.profile(issuer.OWNER_PROFILE, {
+    workflow = ports.profile(lucy.owner_profile("issuer.json"), {
         "owner", "workspace", "permit_dir", "binding_dir", "journal_dir", "source", "vps",
         "github", "workflow_id", "workflow_blob", "actor_id",
     })
-    policy = ports.profile(OWNER_RUN, {"plans", "poll_seconds"})
+    policy = ports.profile(lucy.owner_profile("source-run.json"), {"plans", "poll_seconds"})
     native = source.installed_owner()
     require(native.records.review is not None and workflow["owner"] == native.owner, "managed owner authority required")
     driver = bridge.Owner()
@@ -220,7 +219,7 @@ def installed_pipeline():
     def github():
         # The same existing identity and issuer's journalled POST. Delay
         # credential loading so completed local readback needs no GitHub access.
-        token = ports.existing_gh_token(ports.profile(ports.GITHUB_PROFILE, {"gh"})["gh"])
+        token = ports.existing_gh_token(ports.profile(lucy.owner_profile("issuer-github.json"), {"gh"})["gh"])
         reader = HostingClient(HostingConfig(Provider.GITHUB, ports.API_URL, release.REPO, AccessRole.READ, token))
         actor = ports.ActionsHTTPS(token, f"{release.API}/actions/workflows/{workflow['workflow_id']}")
         return ports.GitHubPort(
@@ -265,7 +264,7 @@ def installed_pipeline():
 
 def installed_readback(key):
     require(sys.platform == "darwin" and os.geteuid() != 0, "original owner identity required")
-    policy = ports.profile(OWNER_RUN, {"plans", "poll_seconds"})
+    policy = ports.profile(lucy.owner_profile("source-run.json"), {"plans", "poll_seconds"})
     driver = bridge.Owner()
     driver.check_workspace()
     return readback(key, policy["plans"], driver)

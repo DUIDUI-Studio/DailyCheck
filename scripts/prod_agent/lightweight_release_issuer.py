@@ -33,7 +33,6 @@ from scripts.prod_agent.relay_protocol import (
     sync_dir,
 )
 
-OWNER_PROFILE = lucy.LUCY_ROOT / "dailycheck-release-bridge/issuer.json"
 VPS_PROFILE = Path("/etc/dailycheck-relay/lightweight-release-issuer.json")
 SCOPE = "dailycheck-production-release"
 PERMIT_FIELDS = {
@@ -448,7 +447,7 @@ def serve(argv, stdin, stdout):
     else:
         require(mode in ("issue", "reconcile") and sys.platform == "darwin" and os.geteuid() != 0,
                 "installed original release owner required")
-        profile = exact(transport.private_object(OWNER_PROFILE), {
+        profile = exact(transport.private_object(lucy.owner_profile("issuer.json")), {
             "version", "owner", "workspace", "permit_dir", "binding_dir", "journal_dir",
             "source", "vps", "github", "workflow_id", "workflow_blob", "actor_id",
         }, "invalid owner issuer profile")
