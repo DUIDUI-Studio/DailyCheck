@@ -27,6 +27,9 @@
 `permissions.*.configurable_channels`。新增入口同时更新 `ROUTE_MATRIX` 或
 `REGISTRY` 及相应授权、范围、字段和正反测试。只在后台实际能执行所声明范围时才登记为可配置。
 目录目前保留部分旧入口的登录/阶梯意图及端点内部授权，渠道说明不能代替行为测试。
+项目 CI 根据 PR 中的 `permission-coverage:v1` 声明核对实际映射、渠道理由和已经通过的正反用例。
+字段和仓库范围分别按声明验证。声明与用例的格式见
+[权限覆盖门禁](agent-framework/ci-affected-tests-adoption.md#业务权限覆盖门禁)。
 
 ## 渠道和字段边界
 

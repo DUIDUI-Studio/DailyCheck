@@ -12,8 +12,8 @@
 
 ## 0. 一览
 
-- 蓝图 28 个（已装配 27 / 未装配 1）
-- 路由 **228** 条（按鉴权强度：平台超管 65 · 登录 58 · 权限点 55 · 角色 29 · 配送中心 11 · 公开 6 · Agent 令牌 3 · 任一权限 1）
+- 蓝图 29 个（已装配 27 / 未装配 2）
+- 路由 **233** 条（按鉴权强度：平台超管 70 · 登录 58 · 权限点 55 · 角色 29 · 配送中心 11 · 公开 6 · Agent 令牌 3 · 任一权限 1）
 - 数据表 **77** 张，`WAREHOUSE_SCHEMA_VERSION = 9`
 - MCP 工具域 12 个
 - ⚠️ 静态解析到但矩阵未登记的路由 5 条（见 §5）
@@ -23,7 +23,7 @@
 | 蓝图 | 文件 | 路由数 | 装配 |
 |---|---|---|---|
 | `recipe_cost` | `recipe_cost.py` | 38 | 在役 |
-| `store_ordering` | `store_ordering.py` | 30 | 在役 |
+| `store_ordering` | `store_ordering.py` | 32 | 在役 |
 | `canonical` | `canonical.py` | 20 | 在役 |
 | `production` | `production.py` | 12 | 在役 |
 | `stocktake` | `stocktake.py` | 12 | 在役 |
@@ -50,8 +50,17 @@
 | `inbound_sources` | `inbound_sources.py` | 2 | 在役 |
 | `wms` | `wms.py` | 2 | 在役 |
 | `ops` | `ops.py` | 1 | 在役 |
+| `access_admin` | `access_admin.py` | 0 | **未装配** |
 
 ## 2. 路由 × 鉴权（唯一事实来源：`permissions_manifest.ROUTE_MATRIX`）
+
+### `access_admin`
+
+| endpoint | 方法 | 规则 | 鉴权 | 明细 |
+|---|---|---|---|---|
+| `access_admin.change` | ? | `?` | 平台超管 |  |
+| `access_admin.index` | ? | `?` | 平台超管 |  |
+| `access_admin.preview` | ? | `?` | 平台超管 |  |
 
 ### `admin_suppliers`
 
@@ -385,6 +394,7 @@
 | `store_ordering.cart_view` | GET | `/cart` | 登录 |  |
 | `store_ordering.catalog` | GET | `/catalog` | 登录 |  |
 | `store_ordering.clear_cart_route` | POST | `/cart/clear` | 权限点 | order.create |
+| `store_ordering.correct_inulin_fulfillment` | GET,POST | `/admin/fulfillment-corrections/w2-261202-41bd7dea` | 平台超管 |  |
 | `store_ordering.create_order_change` | POST | `/orders/<int:order_id>/changes` | 登录 |  |
 | `store_ordering.deliver_order_route` | POST | `/orders/<int:order_id>/deliver` | 权限点 | order.ship |
 | `store_ordering.manage_dc_items` | GET,POST | `/dc/items` | 配送中心 | role:manager |
@@ -395,6 +405,7 @@
 | `store_ordering.payment_proof_download` | GET | `/orders/<int:order_id>/payment-proofs/<int:proof_id>` | 登录 |  |
 | `store_ordering.receive_order_route` | POST | `/orders/<int:order_id>/receive` | 权限点 | order.receive |
 | `store_ordering.reject_order_change` | POST | `/orders/<int:order_id>/changes/<int:proposal_id>/reject` | 登录 |  |
+| `store_ordering.release_inulin_receipt` | GET,POST | `/admin/fulfillment-corrections/w2-261202-41bd7dea/receipt-release` | 平台超管 |  |
 | `store_ordering.remove_cart_item_route` | POST | `/cart/remove/<int:cart_item_id>` | 权限点 | order.create |
 | `store_ordering.review_list` | GET | `/review` | 配送中心 | role:staff |
 | `store_ordering.review_order_route` | POST | `/orders/<int:order_id>/review` | 配送中心 | perm:order.approve |
@@ -476,7 +487,7 @@
 
 ## 5. 未装配 / 未登记（死代码与漏网）
 
-**未装配蓝图的路由**（所属蓝图未注册到 app，访问即 404，属死代码；当前：`adjustment`）
+**未装配蓝图的路由**（所属蓝图未注册到 app，访问即 404，属死代码；当前：`access_admin`, `adjustment`）
 
 - `adjustment.adjustment_list` ← `/adjustment` (GET)
 - `adjustment.adjustment_session` ← `/adjustment/session` (GET)
@@ -486,6 +497,9 @@
 
 **矩阵已登记、代码中未解析到 URL 规则**（应用级路由或动态注册，非缺陷）
 
+- `access_admin.change`
+- `access_admin.index`
+- `access_admin.preview`
 - `health`
 - `static`
 
