@@ -1766,6 +1766,15 @@ daemon socket/credentials/host PID 的固定 image 容器按选择结果运行 p
 和 tmp 可写。controller 从 daemon wait/inspect/logs 捕获实际 exit/output，session 文件仍是
 待核验数据；容器退出并删除后才验证/发布。candidate 日志绝不原样进入 Actions log command
 或 attestation channel。timeout/OOM/不明 exit/缺 session/logs 均失败，controller 死亡无 proof。
+权限覆盖声明列出需要验真的 pytest 节点。受信任捕获只把这些节点中实际通过的精确
+nodeid 写入会话证明。reports 控制器对拉取请求或并组成员各自的提交和基线运行已固定的
+覆盖检测器。新版生产者闭包使用 manifest v2，读者可继续校验旧的 v1 回执。
+并组复用已绑定的组测试，逐成员核对授权覆盖声明。
+仅一个渠道提供的业务动作须提交明确原因。报告控制器核对当前提交上独立评审人
+的 GitHub 批准及针对例外声明的摘要。命令和声明格式见
+[权限覆盖门禁](agent-framework/ci-affected-tests-adoption.md#业务权限覆盖门禁)。
+动态权限目录、服务和管理后台入口各自映射到同一组管理、凭证、采购和收货契约测试。
+按配方或版本配置的研发权限只按其显式 Web 处理器关联验真，并保留仓级兼容授权。
 hosted pytest 每次 capture 使用独立 disk-backed untrusted scratch（与 authority/evidence 分开），
 pytest wait 预算 3600s，只用于正式 GitHub `pull_request` / `merge_group` 的 hosted capture。
 这两种事件的 `test` job 为 75min，普通 Gitea 和 GitHub 非 native `test` 保留 60min。

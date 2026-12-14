@@ -19,6 +19,8 @@ OUTCOMES = ("passed", "failed", "skipped", "xfailed", "xpassed", "error")
 
 def pytest_addoption(parser):
     parser.addoption("--dc-evidence", metavar="PATH", help="write DailyCheck session evidence")
+    parser.addoption("--dc-passed-nodeid", action="append", default=[], metavar="NODEID",
+                     help="record this exact test if it passed")
     parser.addoption("--dc-progress", metavar="PATH", help="write advisory DailyCheck progress")
 
 
@@ -105,6 +107,8 @@ def pytest_sessionfinish(session, exitstatus):
         relative = Path(relpath(session.config.rootpath / path, session.config.invocation_params.dir)).as_posix()
         return relative + separator + suffix
 
+    requested = set(session.config.getoption("--dc-passed-nodeid"))
+    passed = {display_nodeid(report) for report in reports["passed"]} & requested
     evidence = {
         "schema_version": 1,
         "pytest_exit": int(exitstatus),
@@ -114,6 +118,7 @@ def pytest_sessionfinish(session, exitstatus):
         "uncompleted": sorted(selected - completed),
         "unexpected": sorted(completed - selected),
         "counts": {name: len(items) for name, items in reports.items()},
+        "passed_nodeids": sorted(passed),
         "failed_nodeids": [display_nodeid(report) for report in reports["failed"]],
         "error_nodeids": [display_nodeid(report) for report in reports["error"]],
     }

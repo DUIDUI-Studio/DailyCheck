@@ -1,0 +1,719 @@
+"""C4 merge-admission: permission coverage for newly added business actions.
+
+This gate runs inside the existing required ``agent-framework-reports`` check
+(via ``check_reports.py``); it is not a new optional check. It judges only what
+the candidate introduces relative to the main merge-base (B...H), so a compatible
+baseline is never retroactively failed.
+
+Design contract (see docs/agent-framework/permission-coverage.md):
+
+* New business actions/entrypoints are discovered INDEPENDENTLY of any
+  self-declared list, from four real boundaries:
+    - registration: ``permissions_manifest.ROUTE_MATRIX`` keys added (Web),
+    - registration: the MCP registry ledger ``registry.json`` tools added,
+    - touches/decorators: added ``@bp.route``-style decorators in blueprints/app,
+    - field/scope: added implementation lines touching sensitive-field or
+      warehouse-isolation tokens.
+  A self-declared permission list alone is never accepted.
+* Coverage is explicit and fail-closed. Each new action must declare a registered
+  permission action, its channel(s) with an explicit reason for any absent
+  channel, a coherent Web/MCP mapping, runtime admin configurability (not a mere
+  test declaration), positive AND negative tests, and sensitive-field /
+  warehouse-isolation tests when those boundaries apply.
+* Reviewed Web-only / MCP-only exceptions are allowed only with an explicit,
+  non-placeholder reason plus test evidence.
+* It reuses the real MCP ledger reader and PR impact parser helpers
+  (``check_mcp_impact``), the trusted test selector (``select_affected_tests``)
+  and the same-run pytest evidence / known-failure baseline. It never imports
+  application code from either revision and never runs pytest itself.
+
+Detector limits are reported honestly (``limits``); an unknown is never converted
+into a pass. Unsupported manifest syntax, missing references, missing evidence or
+an unmappable selection fail closed.
+"""
+from __future__ import annotations
+
+import argparse
+import ast
+import hashlib
+import json
+import os
+import re
+import sys
+from pathlib import Path
+from typing import Any
+
+# Standalone CLI execution puts scripts/ci/ on sys.path[0], not the repo root;
+# bootstrap the root so the trusted sibling helpers import (mirrors check_reports).
+REPO_ROOT = Path(__file__).resolve().parent.parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.append(str(REPO_ROOT))
+
+from scripts.agent_framework import check_mcp_impact as impact  # noqa: E402
+
+START = "<!-- permission-coverage:v1 -->"
+END = "<!-- /permission-coverage -->"
+MANIFEST = "permissions_manifest.py"
+CHANNELS = {"web", "mcp", "web+mcp"}
+# These authorization administration and fixed, rollout-specific routes are
+# platform controls. Granting them from their own editor would be recursive.
+PLATFORM_CONTROL_ENDPOINTS = {
+    "access_admin.index", "access_admin.preview", "access_admin.change",
+    "store_ordering.correct_inulin_fulfillment", "store_ordering.release_inulin_receipt",
+}
+PLACEHOLDERS = impact.PLACEHOLDERS
+
+# Heuristic boundary tokens. These are a conservative static scan, not a proof of
+# absence; see the documented detector limits.
+SENSITIVE_TOKENS = (
+    "unit_cost", "unit_price", "selling_price", "sale_price", "purchase_price",
+    "procurement.cost", "report.cost.view", "item.price", "成本", "售价", "进价",
+)
+WAREHOUSE_TOKENS = (
+    "warehouse_id", "warehouse_code", "allowed_warehouses", "warehouse_scope",
+    "_current_warehouse_code", "current_warehouse", "warehouse_users",
+    "participating", "跨仓", "隔离",
+)
+
+ROUTE_DECORATORS = {"route", "get", "post", "put", "delete", "patch", "head", "options"}
+ADD_URL_RULE = re.compile(r"\badd_url_rule\s*\(")
+
+
+def meaningful(value: Any) -> bool:
+    return impact.meaningful(value)
+
+
+def _git(root: Path, *args: str) -> str:
+    return impact.git(root, *args)
+
+
+# ---------------------------------------------------------------------------
+# Restricted, data-only reading of permissions_manifest.py (no import/exec).
+# ---------------------------------------------------------------------------
+
+class _ManifestError(ValueError):
+    pass
+
+
+def _eval(node: ast.AST, env: dict[str, Any]) -> Any:
+    """Evaluate the manifest's closed data DSL; fail closed on anything else."""
+    if isinstance(node, ast.Constant):
+        if isinstance(node.value, (str, int, float, bool)) or node.value is None:
+            return node.value
+        raise _ManifestError(f"unsupported constant: {node.value!r}")
+    if isinstance(node, ast.Name):
+        if node.id in env:
+            return env[node.id]
+        raise _ManifestError(f"unknown name: {node.id}")
+    if isinstance(node, ast.Dict):
+        return {_eval(k, env): _eval(v, env) for k, v in zip(node.keys, node.values, strict=True)}
+    if isinstance(node, (ast.Set, ast.List, ast.Tuple)):
+        return [_eval(e, env) for e in node.elts]
+    if isinstance(node, ast.JoinedStr):
+        parts = []
+        for value in node.values:
+            if isinstance(value, ast.Constant):
+                parts.append(str(value.value))
+            elif isinstance(value, ast.FormattedValue):
+                parts.append(str(_eval(value.value, env)))
+            else:
+                raise _ManifestError("unsupported f-string part")
+        return "".join(parts)
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr):
+        left, right = _eval(node.left, env), _eval(node.right, env)
+        return frozenset(left) | frozenset(right)
+    if isinstance(node, ast.Call):
+        if not isinstance(node.func, ast.Name) or node.keywords:
+            raise _ManifestError("unsupported call")
+        name = node.func.id
+        args = [_eval(a, env) for a in node.args]
+        if name == "frozenset":
+            if len(args) > 1:
+                raise _ManifestError("frozenset arity")
+            return frozenset(args[0]) if args else frozenset()
+        if name == "ToolGrant":
+            if len(args) not in {1, 2} or not isinstance(args[0], list):
+                raise _ManifestError("ToolGrant arity")
+            return args[0]
+        if name == "perm":
+            if len(args) != 1:
+                raise _ManifestError("perm arity")
+            return f"perm:{args[0]}"
+        if name == "anyperm":
+            return "any:" + "|".join(args)
+        raise _ManifestError(f"unsupported call: {name}")
+    raise _ManifestError(f"unsupported syntax: {type(node).__name__}")
+
+
+def load_manifest(root: Path, ref: str) -> dict[str, Any]:
+    """Read the data-only manifest at ``ref`` as data (AST), never importing it."""
+    if not _git(root, "ls-tree", "--name-only", ref, "--", MANIFEST).strip():
+        raise _ManifestError(f"missing {MANIFEST} at {ref}")
+    source = _git(root, "show", f"{ref}:{MANIFEST}")
+    try:
+        tree = ast.parse(source)
+    except SyntaxError as exc:
+        raise _ManifestError(f"cannot parse {MANIFEST} at {ref}: {exc}") from exc
+    env: dict[str, Any] = {}
+    for stmt in tree.body:
+        if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 \
+                and isinstance(stmt.targets[0], ast.Name):
+            env[stmt.targets[0].id] = _eval(stmt.value, env)
+        elif isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name) \
+                and stmt.value is not None:
+            env[stmt.target.id] = _eval(stmt.value, env)
+        elif isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Expr,
+                               ast.Import, ast.ImportFrom)):
+            continue
+        else:
+            raise _ManifestError(f"unsupported top-level statement: {type(stmt).__name__}")
+    required = ("ROUTE_MATRIX", "PERMISSION_CATALOG", "ROLE_PACKAGES", "PLATFORM_ONLY_PERMS")
+    for key in required:
+        if key not in env:
+            raise _ManifestError(f"manifest missing {key} at {ref}")
+    return {
+        "route_matrix": env["ROUTE_MATRIX"],
+        "catalog": env["PERMISSION_CATALOG"],
+        "packages": env["ROLE_PACKAGES"],
+        "platform_only": frozenset(env["PLATFORM_ONLY_PERMS"]),
+    }
+
+
+def _authorization_values(root: Path, ref: str, file: str, names: set[str]) -> dict:
+    if not _git(root, "ls-tree", "--name-only", ref, "--", file).strip():
+        return {}
+    tree = ast.parse(_git(root, "show", f"{ref}:{file}"))
+    values = {}
+    for statement in tree.body:
+        if isinstance(statement, ast.Assign) and len(statement.targets) == 1:
+            target, value = statement.targets[0], statement.value
+        elif isinstance(statement, ast.AnnAssign):
+            target, value = statement.target, statement.value
+        else:
+            continue
+        if isinstance(target, ast.Name) and target.id in names:
+            values[target.id] = _eval(value, values)
+    return values
+
+
+def intent_permissions(intent: str) -> frozenset[str]:
+    """Mirror permissions_manifest.required_permissions without importing it."""
+    core = intent.split(">", 1)[1] if intent.startswith("dc>") else intent
+    if core.startswith("perm:"):
+        return frozenset({core[len("perm:"):]})
+    if core.startswith("any:"):
+        return frozenset(core[len("any:"):].split("|"))
+    return frozenset()
+
+
+# ---------------------------------------------------------------------------
+# Independent discovery from the B...H diff.
+# ---------------------------------------------------------------------------
+
+def _added_lines_by_file(root: Path, merge_base: str, head: str) -> dict[str, list[str]]:
+    """Added lines per touched implementation file (blueprints/, mcp_server/, app.py)."""
+    patch = _git(root, "diff", "--no-renames", "-U0", merge_base, head,
+                 "--", "blueprints", "mcp_server", "app.py")
+    result: dict[str, list[str]] = {}
+    current: str | None = None
+    for line in patch.splitlines():
+        if line.startswith("+++ b/"):
+            current = line[len("+++ b/"):]
+            result.setdefault(current, [])
+        elif line.startswith("+") and not line.startswith("+++"):
+            if current is not None:
+                result[current].append(line[1:])
+    return result
+
+
+def _file_routes(root: Path, ref: str, source_path: str) -> set[tuple[str, str]]:
+    if not _git(root, "ls-tree", "--name-only", ref, "--", source_path).strip():
+        return set()
+    tree = ast.parse(_git(root, "show", f"{ref}:{source_path}"))
+    receivers = {}
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Assign) or not isinstance(node.value, ast.Call):
+            continue
+        call = node.value
+        if not isinstance(call.func, ast.Name) or call.func.id not in {"Blueprint", "Flask"}:
+            continue
+        for target in node.targets:
+            if isinstance(target, ast.Name):
+                if call.func.id == "Flask":
+                    receivers[target.id] = ""
+                elif call.args and isinstance(call.args[0], ast.Constant) and isinstance(call.args[0].value, str):
+                    receivers[target.id] = call.args[0].value + "."
+    routes = set()
+    for function in ast.walk(tree):
+        if not isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        for decorator in function.decorator_list:
+            if not isinstance(decorator, ast.Call) or not isinstance(decorator.func, ast.Attribute):
+                continue
+            receiver = decorator.func.value
+            if not isinstance(receiver, ast.Name) or decorator.func.attr not in ROUTE_DECORATORS:
+                continue
+            if receiver.id not in receivers:
+                # Dot-names on non-Flask decorators are not an entrypoint.
+                continue
+            endpoint = next((keyword.value for keyword in decorator.keywords
+                             if keyword.arg == "endpoint"), ast.Constant(function.name))
+            name = endpoint.value if isinstance(endpoint, ast.Constant) else None
+            key = receivers[receiver.id] + name if isinstance(name, str) else "<dynamic endpoint>"
+            routes.add((key, ast.dump(decorator, include_attributes=False)))
+    return routes
+
+
+def discover(root: Path, merge_base: str, head: str) -> dict[str, Any]:
+    before = load_manifest(root, merge_base)
+    after = load_manifest(root, head)
+    ledger_before = impact.ledger(root, merge_base, allow_missing=True)
+    ledger_after = impact.ledger(root, head)
+    after["configurable"] = _authorization_values(
+        root, head, "permission_catalog.py", {"WEB_CODES", "MCP_CODES", "RD_SCOPED_CODES", "RD_SCOPED_ACTIONS"},
+    )
+    after["tool_codes"] = _authorization_values(
+        root, head, "mcp_server/protocol/tool_grants.py", {"TOOL_GRANTS"}
+    ).get("TOOL_GRANTS", {})
+    added = _added_lines_by_file(root, merge_base, head)
+
+    new_endpoints = set(after["route_matrix"]) - set(before["route_matrix"])
+    new_tools = set(ledger_after) - set(ledger_before)
+    new_perms = set(after["catalog"]) - set(before["catalog"])
+
+    changed = impact.changed_paths(root, merge_base, head)
+    new_decorators: set[str] = set()
+    dynamic = False
+    for path in changed:
+        if not path.endswith(".py") or not (path.startswith("blueprints/") or path == "app.py"):
+            continue
+        new_decorators.update(
+            endpoint for endpoint, _ in _file_routes(root, head, path) - _file_routes(root, merge_base, path)
+        )
+        dynamic |= any(ADD_URL_RULE.search(line) is not None for line in added.get(path, ()))
+    return {
+        "before": before, "after": after,
+        "ledger_after": ledger_after,
+        "new_endpoints": new_endpoints, "new_tools": new_tools, "new_perms": new_perms,
+        "new_decorators": new_decorators, "dynamic_registration": dynamic,
+        "added_lines": added,
+        "changed_paths": changed,
+    }
+
+
+def _impl_lines_for(action: str, channel: str, disc: dict[str, Any]) -> list[str] | None:
+    """Best-effort added implementation lines for an action; None if unscannable."""
+    added = disc["added_lines"]
+    files: list[str] = []
+    if channel in {"web", "web+mcp"} and "." in action:
+        files.append(f"blueprints/{action.split('.', 1)[0]}.py")
+    if channel in {"mcp", "web+mcp"}:
+        record = disc["ledger_after"].get(action) or {}
+        handler = record.get("handler", "")
+        module = handler.split(":", 1)[0]
+        if module:
+            files.append(module.replace(".", "/") + ".py")
+    lines: list[str] = []
+    scanned = False
+    for file in files:
+        if file in added:
+            scanned = True
+            lines.extend(added[file])
+    return lines if scanned else None
+
+
+# ---------------------------------------------------------------------------
+# PR declaration parsing (narrowly typed; mirrors the MCP impact contract).
+# ---------------------------------------------------------------------------
+
+def _unique_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"duplicate JSON key: {key}")
+        result[key] = value
+    return result
+
+
+def _nodeids(value: Any) -> bool:
+    return (isinstance(value, list) and bool(value)
+            and all(isinstance(n, str) and n.startswith("tests/") and "::" in n
+                    and n.split("::", 1)[0].endswith(".py")
+                    and all(character.isprintable() for character in n) for n in value))
+
+
+def _boundary(value: Any) -> bool:
+    if not isinstance(value, dict) or set(value) != {"required", "tests", "reason"}:
+        return False
+    if type(value["required"]) is not bool:
+        return False
+    if value["required"]:
+        return _nodeids(value["tests"])
+    return value["tests"] == [] and meaningful(value["reason"])
+
+
+def declaration(body: str) -> list[dict[str, Any]] | None:
+    if START not in body and END not in body:
+        return None
+    if body.count(START) != 1 or body.count(END) != 1:
+        raise ValueError("permission-coverage declaration requires exactly one start/end marker")
+    if body.index(END) < body.index(START):
+        raise ValueError("permission-coverage declaration markers are reversed")
+    region = body.split(START)[1].split(END)[0]
+    match = re.fullmatch(r"\s*```json\s*\n(.*?)\n```\s*", region, re.S)
+    if not match:
+        raise ValueError("permission-coverage declaration must contain one JSON fenced block")
+    data = json.loads(match[1], object_pairs_hook=_unique_object)
+    if not isinstance(data, dict) or set(data) != {"version", "actions"} \
+            or type(data["version"]) is not int or data["version"] != 1:
+        raise ValueError("permission-coverage declaration requires version=1 and actions")
+    actions = data["actions"]
+    if not isinstance(actions, list) or not actions:
+        raise ValueError("permission-coverage actions must be a nonempty array")
+    required = {"action", "channel", "permission", "web_endpoint", "mcp_tool",
+                "absent_channel_reason", "admin_configurable", "tests",
+                "sensitive_fields", "warehouse_isolation", "evidence"}
+    for entry in actions:
+        if not isinstance(entry, dict) or set(entry) - {"non_delegable_reason"} != required:
+            raise ValueError("permission-coverage entry has missing/unknown fields")
+        if not isinstance(entry["action"], str) or not entry["action"].strip():
+            raise ValueError("permission-coverage action must be a nonempty string")
+        if entry["channel"] not in CHANNELS:
+            raise ValueError("permission-coverage channel must be web/mcp/web+mcp")
+        if not isinstance(entry["permission"], str) or not entry["permission"].strip():
+            raise ValueError("permission-coverage permission must be a nonempty string")
+        if type(entry["admin_configurable"]) is not bool:
+            raise ValueError("permission-coverage admin_configurable must be a boolean")
+        for key in ("web_endpoint", "mcp_tool", "absent_channel_reason"):
+            if entry[key] is not None and not isinstance(entry[key], str):
+                raise ValueError(f"permission-coverage {key} must be a string or null")
+        reason = entry.get("non_delegable_reason")
+        if reason is not None and not meaningful(reason):
+            raise ValueError("permission-coverage non-delegable reason must be explicit")
+        tests = entry["tests"]
+        if not isinstance(tests, dict) or set(tests) != {"positive", "negative"}:
+            raise ValueError("permission-coverage tests requires positive and negative")
+        if not _nodeids(tests["positive"]) or not _nodeids(tests["negative"]):
+            raise ValueError("permission-coverage positive/negative tests must be test nodeids")
+        if not _boundary(entry["sensitive_fields"]) or not _boundary(entry["warehouse_isolation"]):
+            raise ValueError("permission-coverage boundary requires required/tests/reason")
+        evidence = entry["evidence"]
+        if not isinstance(evidence, list) or not evidence or not all(meaningful(e) for e in evidence):
+            raise ValueError("permission-coverage evidence must list concrete commands/results")
+    return actions
+
+
+# ---------------------------------------------------------------------------
+# Test-execution verification against the same-run evidence + trusted selection.
+# ---------------------------------------------------------------------------
+
+def exception_review_marker(body: str) -> str | None:
+    entries = declaration(body) or []
+    exceptions = [entry for entry in entries if entry["channel"] != "web+mcp"]
+    if not exceptions:
+        return None
+    payload = json.dumps(exceptions, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return "Permission-Coverage-Review: " + hashlib.sha256(payload.encode()).hexdigest()
+
+
+def has_exception_review(reviews, head: str, author_id: int, marker: str) -> bool:
+    decisions = {}
+    for review in reviews:
+        user = review.get("user") or {}
+        if type(user.get("id")) is not int or user["id"] == author_id:
+            continue
+        if user.get("type") != "User" or review.get("author_association") not in {
+            "OWNER", "MEMBER", "COLLABORATOR"
+        }:
+            continue
+        if review.get("state") in {"APPROVED", "CHANGES_REQUESTED", "DISMISSED"}:
+            decisions[user["id"]] = review
+    return any(
+        review["state"] == "APPROVED" and review.get("commit_id") == head
+        and marker in (review.get("body") or "").splitlines()
+        for review in decisions.values()
+    )
+
+
+def requested_coverage_tests(bodies) -> list[str]:
+    nodeids: set[str] = set()
+    for body in bodies:
+        for entry in declaration(body) or ():
+            nodeids.update(entry["tests"]["positive"])
+            nodeids.update(entry["tests"]["negative"])
+            for key in ("sensitive_fields", "warehouse_isolation"):
+                nodeids.update(entry[key]["tests"])
+    return sorted(nodeids)
+
+
+def _evidence_context(root: Path, merge_base: str, head: str, reports_dir: Path) -> dict[str, Any]:
+    from scripts.check_known_failures import load_known_ids
+    from scripts.ci import select_affected_tests as selector
+
+    selection = selector.select(root, merge_base, head)
+    if selection.get("status") not in {"ok", "empty_diff"}:
+        raise ValueError(f"coverage selection not attest-ready: {selection.get('error') or selection.get('status')}")
+    evidence_path = reports_dir / "pytest-evidence.json"
+    if not evidence_path.exists():
+        raise ValueError("missing pytest evidence for coverage tests (reports/pytest-evidence.json)")
+    evidence = json.loads(evidence_path.read_text(encoding="utf-8"))
+    session = evidence.get("session", evidence)
+    if session.get("completed") != session.get("selected") or session.get("uncompleted"):
+        raise ValueError("coverage pytest evidence is incomplete")
+    return {
+        "selected_paths": selection.get("selected_paths") or [],
+        "suite_mode": selection.get("suite_mode"),
+        "known_ids": set(load_known_ids()),
+        "passed_nodeids": set(session.get("passed_nodeids", [])),
+        "failed_files": {n.split("::", 1)[0] for n in session.get("failed_nodeids", [])}
+        | {n.split("::", 1)[0] for n in session.get("error_nodeids", [])},
+    }
+
+
+def _test_ok(nodeid: str, ctx: dict[str, Any], root: Path) -> str | None:
+    file = nodeid.split("::", 1)[0]
+    if not (root / file).is_file():
+        return f"coverage test file missing at head: {file}"
+    selected = ctx["selected_paths"]
+    covered = (selected == ["tests/"] or file in selected
+               or any(p.endswith("/") and file.startswith(p) for p in selected))
+    if not covered:
+        return f"coverage test not selected by trusted selection: {nodeid}"
+    base = nodeid.split("[", 1)[0]
+    if base in ctx["known_ids"]:
+        return f"coverage test is a known failure (cannot count as coverage): {nodeid}"
+    if file in ctx["failed_files"]:
+        return f"coverage test file failed in this run: {file}"
+    if nodeid not in ctx["passed_nodeids"]:
+        return f"coverage test has no exact passed node in this run: {nodeid}"
+    return None
+
+
+# ---------------------------------------------------------------------------
+# Pure policy.
+# ---------------------------------------------------------------------------
+
+def _scoped_web_permission(endpoint: str | None, after: dict[str, Any]) -> str | None:
+    config = after["configurable"]
+    code = config.get("RD_SCOPED_ACTIONS", {}).get(endpoint)
+    return code if code in config.get("RD_SCOPED_CODES", ()) else None
+
+
+def _web_permission_matches(endpoint: str, permission: str, after: dict[str, Any]) -> bool:
+    intent = after["route_matrix"][endpoint]
+    return (
+        permission == intent or permission in intent_permissions(intent)
+        or permission == _scoped_web_permission(endpoint, after)
+    )
+
+
+def _admin_configurable(permission: str, channel: str, after: dict[str, Any], web_endpoint: str | None) -> bool:
+    config = after["configurable"]
+    web = permission in config.get("WEB_CODES", ()) or permission == _scoped_web_permission(web_endpoint, after)
+    mcp = permission in config.get("MCP_CODES", ())
+    return permission in after["catalog"] and {"web": web, "mcp": mcp, "web+mcp": web and mcp}[channel]
+
+
+def assess(body: str, disc: dict[str, Any], ctx: dict[str, Any] | None,
+           root: Path) -> tuple[list[str], list[str]]:
+    findings: list[str] = []
+    limits: list[str] = []
+    after = disc["after"]
+    matrix = after["route_matrix"]
+    ledger = disc["ledger_after"]
+
+    try:
+        entries = declaration(body)
+    except (ValueError, TypeError, RecursionError) as exc:
+        return [str(exc)], limits
+    if entries is None:
+        entries = []
+
+    declared: dict[str, dict] = {}
+    for entry in entries:
+        action = entry["action"]
+        if action in declared:
+            findings.append(f"action declared more than once: {action}")
+        declared[action] = entry
+
+    # Independent discovery must be covered by the declaration (not vice versa).
+    # A web+mcp entry covers both its endpoint and its tool identity.
+    covered = set(declared)
+    for entry in entries:
+        if entry["web_endpoint"]:
+            covered.add(entry["web_endpoint"])
+        if entry["mcp_tool"]:
+            covered.add(entry["mcp_tool"])
+    for endpoint in sorted(disc["new_endpoints"]):
+        if endpoint not in covered:
+            findings.append(f"new Web endpoint lacks coverage declaration: {endpoint}")
+    for tool in sorted(disc["new_tools"]):
+        if tool not in covered:
+            findings.append(f"new MCP tool lacks coverage declaration: {tool}")
+    for endpoint in sorted(disc["new_decorators"]):
+        if endpoint not in matrix:
+            findings.append(f"new route decorator not registered in ROUTE_MATRIX: {endpoint}")
+        elif endpoint not in covered:
+            findings.append(f"new Web entrypoint lacks coverage declaration: {endpoint}")
+    if disc["dynamic_registration"]:
+        limits.append("add_url_rule dynamic registration cannot be statically resolved; "
+                      "declare the endpoint explicitly and verify registration by review")
+        findings.append("add_url_rule added; static coverage cannot confirm registration")
+    covered_perms = {e["permission"] for e in entries}
+    for perm in sorted(disc["new_perms"]):
+        if perm not in covered_perms:
+            findings.append(f"new permission code not covered by any declared action: {perm}")
+
+    for action, entry in declared.items():
+        channel = entry["channel"]
+        permission = entry["permission"]
+        web_endpoint = entry["web_endpoint"]
+        mcp_tool = entry["mcp_tool"]
+
+        if action not in matrix and action not in ledger:
+            findings.append(f"unknown action (not registered at head): {action}")
+            continue
+
+        # Channel shape + coherent Web/MCP mapping.
+        if channel == "web":
+            if web_endpoint != action or mcp_tool is not None:
+                findings.append(f"incoherent Web/MCP mapping for web action: {action}")
+            if action not in matrix:
+                findings.append(f"web action not in ROUTE_MATRIX: {action}")
+            elif not _web_permission_matches(action, permission, after):
+                findings.append(f"declared permission contradicts route intent: {action}")
+        elif channel == "mcp":
+            if mcp_tool != action or web_endpoint is not None:
+                findings.append(f"incoherent Web/MCP mapping for mcp action: {action}")
+            if action not in ledger:
+                findings.append(f"mcp action not in registry ledger: {action}")
+            else:
+                access = ledger[action].get("access") or {}
+                if not access.get("path") or not access.get("warehouse_scope"):
+                    findings.append(f"mcp action lacks access contract (path/warehouse_scope): {action}")
+        else:  # web+mcp
+            if not web_endpoint or not mcp_tool:
+                findings.append(f"web+mcp action requires both web_endpoint and mcp_tool: {action}")
+            if web_endpoint not in matrix:
+                findings.append(f"web+mcp web_endpoint not in ROUTE_MATRIX: {web_endpoint}")
+            elif not _web_permission_matches(web_endpoint, permission, after):
+                findings.append(f"declared permission contradicts route intent: {web_endpoint}")
+            if mcp_tool not in ledger:
+                findings.append(f"web+mcp mcp_tool not in registry ledger: {mcp_tool}")
+            if web_endpoint != action and mcp_tool != action:
+                findings.append(f"web+mcp action identity must match an endpoint or tool: {action}")
+
+        if mcp_tool in ledger and permission not in after["tool_codes"].get(mcp_tool, ()):
+            findings.append(f"declared permission contradicts MCP tool authorization: {mcp_tool}")
+
+        # Absent channel needs an explicit reviewed reason.
+        if channel != "web+mcp" and not meaningful(entry["absent_channel_reason"]):
+            findings.append(f"absent channel without explicit reason: {action}")
+
+        # Runtime admin configurability (not a mere test declaration).
+        platform_control = (
+            channel == "web" and web_endpoint in PLATFORM_CONTROL_ENDPOINTS
+            and permission == "platform" and matrix.get(web_endpoint) == "platform"
+            and meaningful(entry.get("non_delegable_reason"))
+        )
+        if entry["admin_configurable"]:
+            if not _admin_configurable(permission, channel, after, web_endpoint):
+                findings.append(f"permission not admin-configurable at runtime: {action} ({permission})")
+        elif not platform_control:
+            findings.append(f"missing admin configurability: {action}")
+
+        # Positive AND negative tests, executed and passing in this run.
+        positive = entry["tests"]["positive"]
+        negative = entry["tests"]["negative"]
+        if set(positive) & set(negative):
+            findings.append(f"positive and negative tests overlap: {action}")
+        if ctx is None:
+            findings.append(f"missing test evidence context for coverage tests: {action}")
+        else:
+            for nodeid in positive + negative:
+                problem = _test_ok(nodeid, ctx, root)
+                if problem:
+                    findings.append(problem)
+
+        # Sensitive-field / warehouse-isolation boundaries.
+        impl = _impl_lines_for(action, channel, disc)
+        if impl is None:
+            limits.append(f"implementation lines unscannable for {action}; boundary absence "
+                          "relies on the explicit reviewed reason, not a static proof")
+        for key, tokens in (("sensitive_fields", SENSITIVE_TOKENS),
+                            ("warehouse_isolation", WAREHOUSE_TOKENS)):
+            boundary = entry[key]
+            if boundary["required"]:
+                if ctx is None:
+                    findings.append(f"missing test evidence context for {key}: {action}")
+                else:
+                    for nodeid in boundary["tests"]:
+                        problem = _test_ok(nodeid, ctx, root)
+                        if problem:
+                            findings.append(problem)
+            elif impl is not None and any(tok in line for tok in tokens for line in impl):
+                findings.append(f"{key} boundary touched but declared not required: {action}")
+
+        if not meaningful(entry["evidence"]) and not entry["evidence"]:
+            findings.append(f"missing test evidence: {action}")
+
+    return findings, limits
+
+
+def check(root: Path, base: str, head: str, body: str,
+          reports_dir: Path) -> tuple[str, list[str], list[str]]:
+    base_sha = _git(root, "rev-parse", "--verify", f"{base}^{{commit}}").strip()
+    head_sha = _git(root, "rev-parse", "--verify", f"{head}^{{commit}}").strip()
+    merge_base = _git(root, "merge-base", base_sha, head_sha).strip()
+    if not re.fullmatch(r"[0-9a-f]{40,64}", merge_base):
+        raise ValueError("cannot determine a unique main merge-base")
+
+    # A malformed declaration fails closed even on a docs-only change (mirrors the
+    # MCP impact contract: "填了仍须有效").
+    try:
+        entries = declaration(body)
+    except (ValueError, TypeError, RecursionError) as exc:
+        return merge_base, [str(exc)], []
+
+    paths = impact.changed_paths(root, merge_base, head_sha)
+    # Scope exactly like the MCP impact gate: only business/permission/MCP surfaces
+    # (or an explicit declaration) engage admission. A compatible baseline or a
+    # docs/tests-only change without a declaration has nothing to admit and must not
+    # be forced to load a manifest it never touched.
+    if entries is None and not impact.requires_assessment(paths):
+        return merge_base, [], []
+
+    disc = discover(root, merge_base, head_sha)
+    ctx: dict[str, Any] | None = None
+    needs_tests = bool(disc["new_endpoints"] or disc["new_tools"] or disc["new_perms"])
+    if needs_tests or entries:
+        ctx = _evidence_context(root, merge_base, head_sha, reports_dir)
+    findings, limits = assess(body, disc, ctx, root)
+    return merge_base, findings, limits
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--base", default=os.environ.get("BASE_SHA") or "origin/main")
+    parser.add_argument("--head", default="HEAD")
+    parser.add_argument("--body-file", default=os.environ.get("PR_BODY_FILE"))
+    parser.add_argument("--reports-dir", default=os.environ.get("REPORTS_DIR") or "reports")
+    args = parser.parse_args(argv)
+    try:
+        body = Path(args.body_file).read_text(encoding="utf-8") if args.body_file \
+            else os.environ.get("PR_BODY", "")
+        merge_base, findings, limits = check(
+            Path.cwd(), args.base, args.head, body, Path(args.reports_dir))
+    except (OSError, ValueError, SyntaxError, RecursionError) as exc:
+        print(f"[permission_coverage] ERROR: {exc}")
+        return 2
+    print(f"[permission_coverage] merge-base={merge_base}; findings={len(findings)}")
+    for finding in findings:
+        print(f"  {finding}")
+    for limit in limits:
+        print(f"  [detector-limit] {limit}")
+    return 1 if findings else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

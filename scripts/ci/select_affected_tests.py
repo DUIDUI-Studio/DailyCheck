@@ -57,6 +57,7 @@ CI_SELF_TESTS = (
     "tests/test_ci_base_admission.py",
     "tests/test_ci_report_helpers.py",
     "tests/test_pytest_gate_completeness.py",
+    "tests/test_permission_coverage_gate.py",
     "tests/test_select_affected_tests.py",
     "tests/test_mcp_full_suite_gates.py",
 )
@@ -65,6 +66,13 @@ CI_SELF_TESTS = (
 # Business-module associations are explicit when source/test names differ.
 # Keep this in the approved producer closure, never in candidate configuration.
 MODULE_TEST_RULES = {
+    "access_packages": {
+        "sources": frozenset({"access_packages.py", "permission_catalog.py", "blueprints/access_admin.py"}),
+        "tests": (
+            "tests/test_access_packages.py", "tests/test_mcp_permission_codes_auth.py",
+            "tests/test_gene_source_po_nocost.py", "tests/test_gene_inbound_mcp_writes.py",
+        ),
+    },
     "routing_stockout": {
         "sources": frozenset({"routing_mode.py", "scripts/check_routing_web_rollback.py"}),
         "tests": ("tests/test_routing_stockout_http.py",),

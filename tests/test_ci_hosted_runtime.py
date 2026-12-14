@@ -240,7 +240,7 @@ def test_hosted_profile_rejects_unknown_missing_or_contradictory_fields(damage):
     elif damage == "missing":
         archive.pop("sha256")
     elif damage == "version":
-        value["version"] = 2
+        value["version"] = 999
     elif damage == "image-index":
         runtime["image"] = "sha256:" + "b" * 64
     elif damage == "duplicate-digest":

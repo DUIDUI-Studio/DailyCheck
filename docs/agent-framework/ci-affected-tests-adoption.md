@@ -52,3 +52,47 @@
 
 恢复 `policy.json` 中旧 `workflow_blob_sha` + `producer_manifest_blob_sha` 只接受旧
 证据形状；代码回滚须另按蓝绿协议，不在本文展开。
+
+## 业务权限覆盖门禁
+
+现有必需检查 `agent-framework-reports` 使用固定生产者读取每个拉取请求的基线和候选提交。门禁会比较 Web 路由登记及新增装饰器、MCP 注册台账、有效的工具权限配置和管理台许可点。并组时逐成员核对变更，并复用同组原生 pytest 证据。
+
+新入口使用 PR 正文的 `permission-coverage:v1` JSON 段逐项声明。正文中的三个字段分别给出动作身份、Web 路由和 MCP 工具。共同提供的动作使用 `web+mcp` 并关联实际两端的同一授权码。仅在一个渠道提供的业务动作要解释另一端缺席的业务原因。
+
+````markdown
+<!-- permission-coverage:v1 -->
+```json
+{
+  "version": 1,
+  "actions": [
+    {
+      "action": "store.bulk_approve",
+      "channel": "web+mcp",
+      "permission": "order.approve",
+      "web_endpoint": "store.bulk_approve",
+      "mcp_tool": "store_bulk_approve",
+      "absent_channel_reason": null,
+      "admin_configurable": true,
+      "tests": {
+        "positive": ["tests/test_store.py::test_warehouse_approve"],
+        "negative": ["tests/test_store.py::test_user_without_approval"]
+      },
+      "sensitive_fields": {"required": false, "tests": [], "reason": "仅改变审批状态，回执仅返回请求编号与状态"},
+      "warehouse_isolation": {"required": true, "tests": ["tests/test_store.py::test_other_warehouse_rejected"], "reason": null},
+      "evidence": ["pytest tests/test_store.py 执行受理、角色拒绝和跨仓拒绝三个场景"]
+    }
+  ]
+}
+```
+<!-- /permission-coverage -->
+````
+
+使用实际选中且通过的完整 pytest nodeid，包含参数化场景后缀。原生测试生产者只记录此次声明查询的节点。缺少正反测试、测试被跳过、跨仓或敏感边界声明与代码不符、配置不在对应渠道的动态管理台授权码中都会使门禁失败。自动发现的边界按新增实现、已知路由和权限代码判断，评审须检查静态分析难以追踪的辅助调用、字段投影及测试断言。
+
+仅在一个渠道提供的动作需要独立评审。GitHub 审查须批准当前提交，并在审查正文独立一行写入门禁给出的 `Permission-Coverage-Review: <digest>`。摘要绑定本 PR 的具体例外声明。修改候选提交或例外声明后，使用新版本完成评审并重跑原检查。
+
+平台授权管理及已登记的固定纠正入口使用平台权限。此类入口在显式的 `non_delegable_reason` 下登记，继续提供独立例外审查及正反测试。
+
+本地可用 `python -m scripts.ci.permission_coverage --base <B> --head <H> --body-file <PR.md> --reports-dir <目录>` 检查。目录中的 `pytest-evidence.json` 可由现有 pytest 证据工具生成，运行相关测试时为各待验节点加 `--dc-passed-nodeid=<nodeid>`。本地收据用于工程验证。正式采用沿用本文件的生产钉入口，核对新版 workflow、producer manifest 和已安装读者。
+
+GitHub 评审接口字段见 [Pull request reviews REST API](https://docs.github.com/zh/rest/pulls/reviews?apiVersion=2022-11-28)。

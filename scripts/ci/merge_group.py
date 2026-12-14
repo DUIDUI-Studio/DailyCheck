@@ -192,6 +192,30 @@ class QueueReader:
             raise ValueError("oversized member")
         return json.loads(raw)
 
+    def pull_reviews(self, number: int):
+        if type(number) is not int or number < 1:
+            raise ValueError("invalid review pull request number")
+        page = 1
+        while True:
+            request = Request(
+                f"https://api.github.com/repos/{REPOSITORY}/pulls/{number}/reviews?per_page=100&page={page}",
+                headers={"Authorization": "Bearer " + self._token,
+                         "Accept": "application/vnd.github+json"},
+            )
+            with build_opener(NoRedirect()).open(request, timeout=30) as response:
+                if response.status != 200:
+                    raise ValueError("pull reviews unavailable")
+                raw = response.read(4 * 1024 * 1024 + 1)
+            if len(raw) > 4 * 1024 * 1024:
+                raise ValueError("oversized pull reviews")
+            reviews = json.loads(raw)
+            if not isinstance(reviews, list):
+                raise ValueError("invalid pull reviews response")
+            yield from reviews
+            if len(reviews) < 100:
+                break
+            page += 1
+
     def revalidate(self, repo: Path, original: dict, event: dict, delivery_id: str) -> tuple[dict, dict[int, str]]:
         """Retain authenticated creation membership across a predecessor merging.
 
