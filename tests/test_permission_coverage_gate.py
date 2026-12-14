@@ -1,0 +1,673 @@
+"""C4 permission-coverage merge-admission gate: executable counterexamples.
+
+Each required rejection case is a runnable test that must FAIL the gate, plus
+acceptance cases (valid addition, compatible baseline), fail-closed detector
+limits, real-Git merge-base plumbing, the required-path hook and test selection.
+
+Most policy cases drive the pure ``assess`` with synthetic discovery/evidence so
+they are independent of the application tree; a few real-Git tests exercise the
+actual ``check``/``main`` plumbing end to end.
+"""
+from __future__ import annotations
+
+import json
+import re
+import subprocess
+import sys
+import textwrap
+from pathlib import Path
+
+import pytest
+
+from scripts.ci import permission_coverage as gate
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPT = ROOT / "scripts/ci/permission_coverage.py"
+PASSED = {
+    "tests/test_store.py::test_bulk_approve_allow",
+    "tests/test_store.py::test_bulk_approve_deny",
+    "tests/test_store.py::test_cost_masked",
+    "tests/test_store.py::test_warehouse_isolated",
+}
+
+
+# ---------------------------------------------------------------------------
+# Synthetic discovery / evidence helpers (pure-policy counterexamples).
+# ---------------------------------------------------------------------------
+
+def make_disc(new_endpoints=(), new_tools=(), new_perms=(), new_decorators=(),
+              dynamic=False, added_lines=None, matrix=None, ledger=None):
+    catalog = {
+        "order.create": {"category": "order", "risk": "normal", "description": "create"},
+        "order.approve": {"category": "order", "risk": "critical", "description": "approve"},
+    }
+    packages = {
+        "staff": frozenset({"order.create"}),
+        "manager": frozenset({"order.create", "order.approve"}),
+    }
+    base_matrix = {"store.existing": "perm:order.create"}
+    if matrix is not None:
+        base_matrix = matrix
+    return {
+        "before": {"route_matrix": {"store.existing": "perm:order.create"},
+                   "catalog": dict(catalog), "packages": dict(packages),
+                   "platform_only": frozenset()},
+        "after": {"route_matrix": dict(base_matrix), "catalog": catalog,
+                  "packages": packages, "platform_only": frozenset({"admin.user.manage"}),
+                  "configurable": {"WEB_CODES": {"order.approve"}, "MCP_CODES": {"order.approve"}},
+                  "tool_codes": {"store_review": {"order.approve"}}},
+        "ledger_after": ledger if ledger is not None else {
+            "known_tool": {"access": {"path": "/api/v1/x", "warehouse_scope": "token"},
+                           "handler": "mcp_server.protocol.tools.known:known_impl"}},
+        "new_endpoints": set(new_endpoints), "new_tools": set(new_tools),
+        "new_perms": set(new_perms), "new_decorators": set(new_decorators),
+        "dynamic_registration": dynamic, "added_lines": added_lines or {},
+        "changed_paths": [],
+    }
+
+
+@pytest.fixture()
+def ctx(tmp_path):
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests/test_store.py").write_text(
+        "def test_bulk_approve_allow():\n    assert True\n\n"
+        "def test_bulk_approve_deny():\n    assert True\n\n"
+        "def test_cost_masked():\n    assert True\n\n"
+        "def test_warehouse_isolated():\n    assert True\n", encoding="utf-8")
+    return {"selected_paths": ["tests/"], "suite_mode": "explicit_full",
+            "known_ids": set(), "failed_files": set(), "passed_nodeids": set(PASSED)}, tmp_path
+
+
+def entry(**overrides):
+    base = {
+        "action": "store.bulk_approve",
+        "channel": "web",
+        "permission": "order.approve",
+        "web_endpoint": "store.bulk_approve",
+        "mcp_tool": None,
+        "absent_channel_reason": "Web-only：审批仅在管理台操作，MCP 暂不开放（独审已确认）",
+        "admin_configurable": True,
+        "tests": {"positive": ["tests/test_store.py::test_bulk_approve_allow"],
+                  "negative": ["tests/test_store.py::test_bulk_approve_deny"]},
+        "sensitive_fields": {"required": False, "tests": [], "reason": "不涉及成本/售价字段"},
+        "warehouse_isolation": {"required": False, "tests": [], "reason": "单仓操作，无跨仓数据"},
+        "evidence": ["python -m pytest tests/test_store.py: 2 passed"],
+    }
+    base.update(overrides)
+    return base
+
+
+def body(*entries):
+    payload = {"version": 1, "actions": list(entries)}
+    return f"{gate.START}\n```json\n{json.dumps(payload, ensure_ascii=False)}\n```\n{gate.END}"
+
+
+def assess(disc, context, root, *entries):
+    return gate.assess(body(*entries), disc, context, root)
+
+
+# ---------------------------------------------------------------------------
+# Acceptance: valid additions and compatible baseline.
+# ---------------------------------------------------------------------------
+
+def test_valid_web_only_addition_accepted(ctx):
+    context, root = ctx
+    disc = make_disc(new_endpoints={"store.bulk_approve"},
+                     matrix={"store.existing": "perm:order.create",
+                             "store.bulk_approve": "perm:order.approve"})
+    findings, limits = assess(disc, context, root, entry())
+    assert findings == []
+    assert any("unscannable" in limit for limit in limits)  # honest detector limit
+
+
+def test_valid_mcp_only_addition_accepted(ctx):
+    context, root = ctx
+    ledger = {"known_tool": {"access": {"path": "/x", "warehouse_scope": "token"}},
+              "store_review": {"access": {"path": "/api/v1/store-orders/<id>/review",
+                                          "warehouse_scope": "all participating warehouses"},
+                               "handler": "mcp_server.protocol.tools.store_order:review_impl"}}
+    disc = make_disc(new_tools={"store_review"}, ledger=ledger)
+    e = entry(action="store_review", channel="mcp", permission="order.approve",
+              web_endpoint=None, mcp_tool="store_review",
+              absent_channel_reason="MCP-only：远程 Agent 审批，Web 已有等价页面不重复开放")
+    findings, _ = assess(disc, context, root, e)
+    assert findings == []
+
+
+def test_valid_web_mcp_addition_accepted(ctx):
+    context, root = ctx
+    ledger = {"store_review": {"access": {"path": "/api/v1/store-orders/<id>/review",
+                                          "warehouse_scope": "all participating warehouses"},
+                               "handler": "mcp_server.protocol.tools.store_order:review_impl"}}
+    disc = make_disc(new_endpoints={"store.bulk_approve"}, new_tools={"store_review"},
+                     matrix={"store.bulk_approve": "perm:order.approve"}, ledger=ledger)
+    e = entry(channel="web+mcp", web_endpoint="store.bulk_approve", mcp_tool="store_review",
+              absent_channel_reason=None)
+    findings, _ = assess(disc, context, root, e)
+    assert findings == []
+
+
+def test_compatible_baseline_without_declaration_accepted(ctx):
+    context, root = ctx
+    findings, limits = gate.assess("", make_disc(), context, root)
+    assert findings == [] and limits == []
+
+
+def test_docs_and_tests_only_without_declaration_accepted(ctx):
+    context, root = ctx
+    disc = make_disc()
+    disc["changed_paths"] = ["docs/guide.md", "tests/test_store.py"]
+    assert gate.assess("", disc, context, root) == ([], [])
+
+
+# ---------------------------------------------------------------------------
+# Required rejection: missing permission action.
+# ---------------------------------------------------------------------------
+
+def test_new_endpoint_without_declaration_rejected(ctx):
+    context, root = ctx
+    disc = make_disc(new_endpoints={"store.bulk_approve"},
+                     matrix={"store.bulk_approve": "perm:order.approve"})
+    findings, _ = gate.assess("", disc, context, root)
+    assert any("lacks coverage declaration" in f for f in findings)
+
+
+def test_new_mcp_tool_without_declaration_rejected(ctx):
+    context, root = ctx
+    disc = make_disc(new_tools={"store_review"})
+    findings, _ = gate.assess("", disc, context, root)
+    assert any("new MCP tool lacks coverage declaration" in f for f in findings)
+
+
+def test_declared_permission_not_registered_rejected(ctx):
+    context, root = ctx
+    disc = make_disc(new_endpoints={"store.bulk_approve"},
+                     matrix={"store.bulk_approve": "perm:order.approve"})
+    findings, _ = assess(disc, context, root, entry(permission="invented.perm"))
+    assert any("not admin-configurable" in f or "contradicts route intent" in f for f in findings)
+
+
+def test_unknown_action_rejected(ctx):
+    context, root = ctx
+    findings, _ = assess(make_disc(), context, root, entry(action="store.ghost"))
+    assert any("unknown action" in f for f in findings)
+
+
+# ---------------------------------------------------------------------------
+# Required rejection: absent channel without explicit reason.
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("reason", [None, "", "  ", "待填", "TODO", "N/A"])
+def test_absent_channel_without_reason_rejected(ctx, reason):
+    context, root = ctx
+    disc = make_disc(new_endpoints={"store.bulk_approve"},
+                     matrix={"store.bulk_approve": "perm:order.approve"})
+    findings, _ = assess(disc, context, root, entry(absent_channel_reason=reason))
+    assert any("absent channel without explicit reason" in f for f in findings)
+
+
+# ---------------------------------------------------------------------------
+# Required rejection: incoherent Web/MCP mapping.
+# ---------------------------------------------------------------------------
+
+def test_web_action_with_mcp_tool_rejected(ctx):
+    context, root = ctx
+    disc = make_disc(new_endpoints={"store.bulk_approve"},
+                     matrix={"store.bulk_approve": "perm:order.approve"})
+    findings, _ = assess(disc, context, root, entry(mcp_tool="known_tool"))
+    assert any("incoherent Web/MCP mapping" in f for f in findings)
+
+
+def test_web_mcp_missing_tool_rejected(ctx):
+    context, root = ctx
+    disc = make_disc(new_endpoints={"store.bulk_approve"},
+                     matrix={"store.bulk_approve": "perm:order.approve"})
+    findings, _ = assess(disc, context, root,
+                         entry(channel="web+mcp", mcp_tool="not_registered",
+                               absent_channel_reason=None))
+    assert any("mcp_tool not in registry ledger" in f for f in findings)
+
+
+def test_permission_contradicts_route_intent_rejected(ctx):
+    context, root = ctx
+    disc = make_disc(new_endpoints={"store.bulk_approve"},
+                     matrix={"store.bulk_approve": "perm:order.approve"})
+    findings, _ = assess(disc, context, root, entry(permission="order.create"))
+    assert any("contradicts route intent" in f for f in findings)
+
+
+# ---------------------------------------------------------------------------
+# Required rejection: missing admin configurability.
+# ---------------------------------------------------------------------------
+
+def test_admin_configurable_false_rejected(ctx):
+    context, root = ctx
+    disc = make_disc(new_endpoints={"store.bulk_approve"},
+                     matrix={"store.bulk_approve": "perm:order.approve"})
+    findings, _ = assess(disc, context, root, entry(admin_configurable=False))
+    assert any("missing admin configurability" in f for f in findings)
+
+
+def test_permission_only_in_tests_not_runtime_rejected(ctx):
+    context, root = ctx
+    # A seeded built-in role does not demonstrate dynamic administration.
+    disc = make_disc(new_endpoints={"store.bulk_approve"},
+                     matrix={"store.bulk_approve": "perm:order.approve"})
+    disc["after"]["configurable"] = {"MCP_CODES": {"order.approve"}}
+    findings, _ = assess(disc, context, root, entry())
+    assert any("not admin-configurable at runtime" in f for f in findings)
+
+
+# ---------------------------------------------------------------------------
+# Required rejection: missing positive and negative tests.
+# ---------------------------------------------------------------------------
+
+def test_missing_positive_tests_rejected():
+    e = entry(tests={"positive": [], "negative": ["tests/test_store.py::test_bulk_approve_deny"]})
+    with pytest.raises(ValueError):
+        gate.declaration(body(e))  # schema requires nonempty nodeids
+
+
+def test_missing_negative_tests_rejected():
+    e = entry(tests={"positive": ["tests/test_store.py::test_bulk_approve_allow"], "negative": []})
+    with pytest.raises(ValueError):
+        gate.declaration(body(e))
+
+
+def test_positive_negative_overlap_rejected(ctx):
+    context, root = ctx
+    disc = make_disc(new_endpoints={"store.bulk_approve"},
+                     matrix={"store.bulk_approve": "perm:order.approve"})
+    same = ["tests/test_store.py::test_bulk_approve_allow"]
+    findings, _ = assess(disc, context, root, entry(tests={"positive": same, "negative": same}))
+    assert any("overlap" in f for f in findings)
+
+
+def test_coverage_test_not_selected_rejected(ctx):
+    context, root = ctx
+    context["selected_paths"] = ["tests/test_other.py"]
+    disc = make_disc(new_endpoints={"store.bulk_approve"},
+                     matrix={"store.bulk_approve": "perm:order.approve"})
+    findings, _ = assess(disc, context, root, entry())
+    assert any("not selected" in f for f in findings)
+
+
+def test_coverage_test_known_failure_rejected(ctx):
+    context, root = ctx
+    context["known_ids"] = {"tests/test_store.py::test_bulk_approve_deny"}
+    disc = make_disc(new_endpoints={"store.bulk_approve"},
+                     matrix={"store.bulk_approve": "perm:order.approve"})
+    findings, _ = assess(disc, context, root, entry())
+    assert any("known failure" in f for f in findings)
+
+
+def test_coverage_test_failing_this_run_rejected(ctx):
+    context, root = ctx
+    context["failed_files"] = {"tests/test_store.py"}
+    disc = make_disc(new_endpoints={"store.bulk_approve"},
+                     matrix={"store.bulk_approve": "perm:order.approve"})
+    findings, _ = assess(disc, context, root, entry())
+    assert any("failed in this run" in f for f in findings)
+
+
+# ---------------------------------------------------------------------------
+# Required rejection: missing sensitive-field / warehouse-isolation tests.
+# ---------------------------------------------------------------------------
+
+def test_sensitive_boundary_required_without_tests_rejected():
+    e = entry(sensitive_fields={"required": True, "tests": [], "reason": None})
+    with pytest.raises(ValueError):
+        gate.declaration(body(e))
+
+
+def test_warehouse_boundary_required_without_tests_rejected():
+    e = entry(warehouse_isolation={"required": True, "tests": [], "reason": None})
+    with pytest.raises(ValueError):
+        gate.declaration(body(e))
+
+
+def test_sensitive_boundary_touched_but_declared_not_required_rejected(ctx):
+    context, root = ctx
+    disc = make_disc(new_endpoints={"store.bulk_approve"},
+                     matrix={"store.bulk_approve": "perm:order.approve"},
+                     added_lines={"blueprints/store.py": ["cost = row['unit_cost']"]})
+    findings, _ = assess(disc, context, root, entry())
+    assert any("sensitive_fields boundary touched" in f for f in findings)
+
+
+def test_warehouse_boundary_touched_but_declared_not_required_rejected(ctx):
+    context, root = ctx
+    disc = make_disc(new_endpoints={"store.bulk_approve"},
+                     matrix={"store.bulk_approve": "perm:order.approve"},
+                     added_lines={"blueprints/store.py": ["scope = warehouse_id"]})
+    findings, _ = assess(disc, context, root, entry())
+    assert any("warehouse_isolation boundary touched" in f for f in findings)
+
+
+def test_boundary_required_with_valid_tests_accepted(ctx):
+    context, root = ctx
+    disc = make_disc(new_endpoints={"store.bulk_approve"},
+                     matrix={"store.bulk_approve": "perm:order.approve"},
+                     added_lines={"blueprints/store.py": ["cost = row['unit_cost']",
+                                                          "scope = warehouse_id"]})
+    e = entry(sensitive_fields={"required": True,
+                                "tests": ["tests/test_store.py::test_cost_masked"], "reason": None},
+              warehouse_isolation={"required": True,
+                                   "tests": ["tests/test_store.py::test_warehouse_isolated"],
+                                   "reason": None})
+    findings, _ = assess(disc, context, root, e)
+    assert findings == []
+
+
+# ---------------------------------------------------------------------------
+# Independent discovery: decorators / new permission codes / dynamic registration.
+# ---------------------------------------------------------------------------
+
+def test_new_route_decorator_not_registered_rejected(ctx):
+    context, root = ctx
+    disc = make_disc(new_decorators={"sneaky_route"})
+    findings, _ = gate.assess("", disc, context, root)
+    assert any("not registered in ROUTE_MATRIX" in f for f in findings)
+
+
+def test_new_permission_code_unreferenced_rejected(ctx):
+    context, root = ctx
+    disc = make_disc(new_perms={"order.approve"})
+    findings, _ = gate.assess("", disc, context, root)
+    assert any("new permission code not covered" in f for f in findings)
+
+
+def test_dynamic_add_url_rule_fails_closed(ctx):
+    context, root = ctx
+    disc = make_disc(dynamic=True)
+    findings, limits = gate.assess("", disc, context, root)
+    assert any("add_url_rule" in f for f in findings)
+    assert any("add_url_rule" in limit for limit in limits)
+
+
+# ---------------------------------------------------------------------------
+# Declaration schema / fail-closed parsing.
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("text", [
+    f"{gate.START}{{}}{gate.END}",
+    f"{gate.END}{gate.START}",
+    gate.START + gate.START + gate.END,
+    f'{gate.START}\n```json\n{{"version":1,"version":1,"actions":[]}}\n```\n{gate.END}',
+    f'{gate.START}\n```json\n{{"version":2,"actions":[]}}\n```\n{gate.END}',
+    f'{gate.START}\n```json\n{{"version":1,"actions":[]}}\n```\n{gate.END}',
+])
+def test_malformed_declaration_fails_even_without_new_actions(text, ctx):
+    context, root = ctx
+    findings, _ = gate.assess(text, make_disc(), context, root)
+    assert findings
+
+
+def test_declaration_placeholder_evidence_rejected():
+    with pytest.raises(ValueError):
+        gate.declaration(body(entry(evidence=["待填"])))
+
+
+def test_declaration_unknown_field_rejected():
+    with pytest.raises(ValueError):
+        gate.declaration(body(entry(extra="x")))
+
+
+def test_declaration_bad_channel_rejected():
+    with pytest.raises(ValueError):
+        gate.declaration(body(entry(channel="both")))
+
+
+# ---------------------------------------------------------------------------
+# Manifest reading: data-only AST, fail-closed on unsupported syntax.
+# ---------------------------------------------------------------------------
+
+def test_load_manifest_matches_runtime_manifest():
+    import permissions_manifest as pm
+    data = gate.load_manifest(ROOT, "HEAD")
+    assert data["route_matrix"] == pm.ROUTE_MATRIX
+    assert data["catalog"] == pm.PERMISSION_CATALOG
+    assert {k: set(v) for k, v in data["packages"].items()} == \
+           {k: set(v) for k, v in pm.ROLE_PACKAGES.items()}
+    assert set(data["platform_only"]) == set(pm.PLATFORM_ONLY_PERMS)
+
+
+def test_load_manifest_unsupported_syntax_fails_closed(tmp_path):
+    subprocess.run(["git", "init", "-q", "-b", "main", str(tmp_path)], check=True)
+    (tmp_path / "permissions_manifest.py").write_text(
+        "ROUTE_MATRIX = {k: v for k, v in something()}\n"
+        "PERMISSION_CATALOG = {}\nROLE_PACKAGES = {}\nPLATFORM_ONLY_PERMS = frozenset()\n",
+        encoding="utf-8")
+    subprocess.run(["git", "-C", str(tmp_path), "add", "."], check=True)
+    subprocess.run(["git", "-C", str(tmp_path), "-c", "user.email=t@t", "-c", "user.name=t",
+                    "commit", "-qm", "x"], check=True)
+    with pytest.raises(ValueError):
+        gate.load_manifest(tmp_path, "HEAD")
+
+
+def test_load_manifest_missing_file_fails_closed(tmp_path):
+    subprocess.run(["git", "init", "-q", "-b", "main", str(tmp_path)], check=True)
+    (tmp_path / "x.txt").write_text("x", encoding="utf-8")
+    subprocess.run(["git", "-C", str(tmp_path), "add", "."], check=True)
+    subprocess.run(["git", "-C", str(tmp_path), "-c", "user.email=t@t", "-c", "user.name=t",
+                    "commit", "-qm", "x"], check=True)
+    with pytest.raises(ValueError):
+        gate.load_manifest(tmp_path, "HEAD")
+
+
+# ---------------------------------------------------------------------------
+# Real-Git plumbing: merge-base, fail-closed references, end-to-end.
+# ---------------------------------------------------------------------------
+
+MANIFEST_BASE = textwrap.dedent('''\
+    PERMISSION_CATALOG = {
+        "order.create": {"category": "order", "risk": "normal", "description": "create"},
+        "order.approve": {"category": "order", "risk": "critical", "description": "approve"},
+    }
+    ROLE_PACKAGES = {
+        "staff": frozenset({"order.create"}),
+        "manager": frozenset({"order.create", "order.approve"}),
+    }
+    PLATFORM_ONLY_PERMS = frozenset()
+    def perm(code):
+        return f"perm:{code}"
+    ROUTE_MATRIX = {
+        "store.existing": perm("order.create"),
+    }
+''')
+
+
+def git(root, *args):
+    return subprocess.run(["git", *args], cwd=root, text=True, capture_output=True,
+                          check=True).stdout.strip()
+
+
+def commit(root, message):
+    git(root, "add", ".")
+    git(root, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", message)
+    return git(root, "rev-parse", "HEAD")
+
+
+@pytest.fixture()
+def repo(tmp_path):
+    git(tmp_path, "init", "-q", "-b", "main")
+    git(tmp_path, "config", "user.email", "t@t")
+    git(tmp_path, "config", "user.name", "t")
+    (tmp_path / "permissions_manifest.py").write_text(MANIFEST_BASE, encoding="utf-8")
+    (tmp_path / "permission_catalog.py").write_text(
+        'WEB_CODES = frozenset({"order.approve"})\nMCP_CODES = frozenset()\n', encoding="utf-8")
+    (tmp_path / "config.py").write_text("value = 1\n", encoding="utf-8")
+    (tmp_path / "blueprints").mkdir()
+    (tmp_path / "blueprints/store.py").write_text(
+        "from flask import Blueprint\nbp = Blueprint('store', __name__)\n"
+        "@bp.route('/existing')\ndef existing():\n    return 'ok'\n", encoding="utf-8")
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests/test_permission_matrix.py").write_text("def test_x():\n    assert True\n",
+                                                              encoding="utf-8")
+    (tmp_path / "tests/test_store.py").write_text(
+        "def test_bulk_approve_allow():\n    assert True\n\n"
+        "def test_bulk_approve_deny():\n    assert True\n", encoding="utf-8")
+    ledger = {"schema_version": 1, "tools": [
+        {"name": "known_tool", "access": {"path": "/x", "warehouse_scope": "token"},
+         "handler": "mcp_server.protocol.tools.known:known_impl"}]}
+    (tmp_path / "docs/integrations/dailycheck-mcp").mkdir(parents=True)
+    (tmp_path / "docs/integrations/dailycheck-mcp/registry.json").write_text(
+        json.dumps(ledger), encoding="utf-8")
+    commit(tmp_path, "base")
+    return tmp_path
+
+
+def write_evidence(repo):
+    (repo / "reports").mkdir(exist_ok=True)
+    (repo / "reports/pytest-evidence.json").write_text(json.dumps({
+        "schema_version": 1, "pytest_exit": 0, "selected": 2, "selected_unique": 2,
+        "completed": 2, "uncompleted": [], "unexpected": [],
+        "counts": {"passed": 2, "failed": 0, "skipped": 0, "xfailed": 0, "xpassed": 0, "error": 0},
+        "failed_nodeids": [], "error_nodeids": [],
+        "passed_nodeids": sorted(node for node in PASSED if "bulk_approve" in node),
+    }), encoding="utf-8")
+
+
+def add_valid_feature(repo):
+    git(repo, "checkout", "-qb", "feature")
+    manifest = MANIFEST_BASE.replace(
+        '"store.existing": perm("order.create"),',
+        '"store.existing": perm("order.create"),\n        "store.bulk_approve": perm("order.approve"),')
+    (repo / "permissions_manifest.py").write_text(manifest, encoding="utf-8")
+    (repo / "blueprints/store.py").write_text(
+        "from flask import Blueprint\nbp = Blueprint('store', __name__)\n"
+        "@bp.route('/existing')\ndef existing():\n    return 'ok'\n"
+        "@bp.route('/bulk-approve', methods=['POST'])\ndef bulk_approve():\n    return 'ok'\n",
+        encoding="utf-8")
+    (repo / "config.py").write_text("value = 2\n", encoding="utf-8")
+    commit(repo, "add bulk approve")
+    write_evidence(repo)
+
+
+def cli(repo, text, base="main"):
+    path = repo.parent / f"{repo.name}-body.md"
+    path.write_text(text, encoding="utf-8")
+    return subprocess.run(
+        [sys.executable, str(SCRIPT), "--base", base, "--body-file", str(path),
+         "--reports-dir", str(repo / "reports")],
+        cwd=repo, text=True, capture_output=True, check=False)
+
+
+def test_real_git_valid_addition_passes(repo):
+    base = git(repo, "rev-parse", "HEAD")
+    add_valid_feature(repo)
+    result = cli(repo, body(entry()))
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f"merge-base={base}" in result.stdout
+
+
+def test_real_git_missing_declaration_rejected(repo):
+    add_valid_feature(repo)
+    assert cli(repo, "").returncode == 1
+
+
+def test_real_git_merge_base_when_main_advances(repo):
+    base = git(repo, "rev-parse", "HEAD")
+    add_valid_feature(repo)
+    git(repo, "checkout", "-q", "main")
+    (repo / "config.py").write_text("value = 99\n", encoding="utf-8")
+    git(repo, "add", "config.py")
+    git(repo, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "unrelated main change")
+    git(repo, "checkout", "-q", "feature")
+    result = cli(repo, body(entry()))
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f"merge-base={base}" in result.stdout
+
+
+def test_real_git_bad_base_fails_closed(repo):
+    add_valid_feature(repo)
+    assert cli(repo, body(entry()), "does-not-exist").returncode == 2
+
+
+def test_real_git_missing_evidence_fails_closed(repo):
+    add_valid_feature(repo)
+    (repo / "reports/pytest-evidence.json").unlink()
+    assert cli(repo, body(entry())).returncode == 2
+
+
+def test_real_git_incomplete_evidence_fails_closed(repo):
+    add_valid_feature(repo)
+    (repo / "reports/pytest-evidence.json").write_text(json.dumps({
+        "session": {"selected": 2, "completed": 1, "uncompleted": ["tests/test_store.py::x"],
+                    "failed_nodeids": [], "error_nodeids": []}}), encoding="utf-8")
+    assert cli(repo, body(entry())).returncode == 2
+
+
+# ---------------------------------------------------------------------------
+# Required-path hook and test selection (no new optional check).
+# ---------------------------------------------------------------------------
+
+def test_hook_lives_in_pinned_required_report_producer():
+    producer = (ROOT / "scripts/ci/trusted_producer.py").read_text(encoding="utf-8")
+    manifest = json.loads((ROOT / "scripts/ci/producer_manifest.json").read_text(encoding="utf-8"))
+    assert "scripts/ci/permission_coverage.py" in manifest["files"]
+    assert "check_permissions(" in producer
+    assert "runner.capture(candidate, binding, kind, args.context," in producer
+
+
+def test_exact_review_of_channel_exception_is_independent_and_current():
+    head = "a" * 40
+    original = body(entry())
+    marker = gate.exception_review_marker(original)
+    assert marker is not None
+    review = {"state": "APPROVED", "commit_id": head, "body": marker,
+              "author_association": "MEMBER", "user": {"id": 2, "type": "User"}}
+    assert gate.has_exception_review([review], head, 1, marker)
+    assert not gate.has_exception_review([review], "b" * 40, 1, marker)
+    assert not gate.has_exception_review([review], head, 2, marker)
+    assert not gate.has_exception_review([review, dict(review, state="DISMISSED")], head, 1, marker)
+    changed = gate.exception_review_marker(body(entry(absent_channel_reason="新的审批原因")))
+    assert changed is not None
+    assert not gate.has_exception_review([review], head, 1, changed)
+
+
+def test_required_jobs_unchanged_two_checks():
+    workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+    jobs = set(re.findall(r"^  ([a-z-]+):$", workflow.split("jobs:\n", 1)[1], re.M))
+    assert jobs == {"test", "agent-framework-reports"}
+
+
+def test_selector_maps_new_module_and_test():
+    from scripts.ci import select_affected_tests as selector
+    mapped, _ = selector.map_path(ROOT, "scripts/ci/permission_coverage.py")
+    assert mapped is not None
+    mapped_test, _ = selector.map_path(ROOT, "tests/test_permission_coverage_gate.py")
+    assert mapped_test == ["tests/test_permission_coverage_gate.py"]
+
+
+def test_exact_pass_does_not_credit_a_skipped_or_missing_node(ctx):
+    context, root = ctx
+    disc = make_disc(new_endpoints={"store.bulk_approve"},
+                     matrix={"store.bulk_approve": "perm:order.approve"})
+    context["passed_nodeids"] = {"tests/test_store.py::test_bulk_approve_allow"}
+    findings, _ = assess(disc, context, root, entry())
+    assert findings == [
+        "coverage test has no exact passed node in this run: tests/test_store.py::test_bulk_approve_deny"
+    ]
+
+
+def test_mcp_ledger_presence_cannot_hide_a_different_runtime_permission(ctx):
+    context, root = ctx
+    disc = make_disc(new_endpoints={"store.bulk_approve"}, new_tools={"store_review"},
+                     matrix={"store.bulk_approve": "perm:order.approve"},
+                     ledger={"store_review": {"access": {"path": "/review", "warehouse_scope": "token"}}})
+    disc["after"]["tool_codes"]["store_review"] = {"order.create"}
+    declaration = entry(channel="web+mcp", mcp_tool="store_review", absent_channel_reason=None)
+    findings, _ = assess(disc, context, root, declaration)
+    assert "declared permission contradicts MCP tool authorization: store_review" in findings
+
+
+def test_new_alias_on_an_existing_view_requires_coverage(repo):
+    path = repo / "blueprints/store.py"
+    path.write_text(path.read_text().replace("@bp.route('/existing')", "@bp.get('/alias')\n@bp.route('/existing')"))
+    base = git(repo, "rev-parse", "HEAD")
+    head = commit(repo, "add alias without permission coverage")
+    found = gate.discover(repo, base, head)
+    assert found["new_decorators"] == {"store.existing"}
+    findings, _ = gate.assess("", found, None, repo)
+    assert "new Web entrypoint lacks coverage declaration: store.existing" in findings

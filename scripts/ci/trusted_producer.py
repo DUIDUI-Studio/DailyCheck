@@ -140,6 +140,7 @@ CHECKER_SUBREASON_PREFIXES = (
     ("duplicate pytest summary outcome", "summary-outcome-duplicate"),
     ("terminal summary counts disagree with pytest report enumeration", "summary-counts"),
     ("invalid failed-node enumeration", "failed-ids"),
+    ("invalid passed-node enumeration", "passed-ids"),
     ("raw output contains pytest ERROR", "raw-error"),
     ("unrecognized FAILED line", "raw-failed"),
     ("FAILED enumeration missing/duplicated/inconsistent", "failed-enumeration"),
@@ -428,7 +429,7 @@ def parse_manifest(raw: bytes, expected_blob: str) -> dict:
     if not re.fullmatch(r"[0-9a-f]{40}", expected_blob or "") or blob_id(raw) != expected_blob:
         raise ValueError("unapproved producer manifest blob")
     value = json.loads(raw)
-    if set(value) != {"version", "runtime", "files"} or value["version"] != 1:
+    if set(value) != {"version", "runtime", "files"} or type(value["version"]) is not int or value["version"] not in {1, 2}:
         raise ValueError("invalid approved producer runtime")
     runtime = value["runtime"]
     if not isinstance(runtime, dict) or runtime.get("scope") not in {LOCAL_SCOPE, HOSTED_SCOPE}:
@@ -452,6 +453,8 @@ def parse_manifest(raw: bytes, expected_blob: str) -> dict:
     required |= {"scripts/agent_framework/" + name for name in (
         "generate_reports.sh", "preview.sh", "check_reports.py", "check_mcp_impact.py",
         "check_redlines.py", "check_pr_hygiene.py")}
+    if value["version"] == 2:
+        required.add("scripts/ci/permission_coverage.py")
     if not isinstance(files, dict) or set(files) != required:
         raise ValueError("incomplete approved producer closure")
     if any(PurePosixPath(p).as_posix() != p or ".." in PurePosixPath(p).parts
@@ -1210,6 +1213,12 @@ def snapshot(repo: Path, destination: Path, head: str, base: str, *, hosted=Fals
 def job(args):
     from scripts.ci.candidate_binding import binding as make_binding
     from scripts.ci.merge_group import QueueReader
+    from scripts.ci.permission_coverage import check as check_permissions
+    from scripts.ci.permission_coverage import (
+        exception_review_marker,
+        has_exception_review,
+        requested_coverage_tests,
+    )
 
     _stage("manifest")
     manifest_blob = os.environ["CI_PRODUCER_MANIFEST_BLOB"]
@@ -1265,6 +1274,7 @@ def job(args):
     if args.context == "test":
         from scripts.ci.select_affected_tests import pytest_argv, select
 
+        coverage_tests = requested_coverage_tests(member["body"] or "" for member in members)
         base = binding["CI_BASE_SHA"]
         _stage("select-affected")
         selection = select(repo, base, binding["tested_sha"])
@@ -1302,7 +1312,8 @@ def job(args):
                     ["python3", "-P", "-m", "pytest", *paths, "--basetemp=/tmp/pytest",
                      "-q", "--tb=no", "-rfE", "--color=no",
                      "-p", "dc_approved_evidence", "--dc-evidence=/candidate/.dc-session.json",
-                     "--junitxml=/candidate/" + PYTEST_JUNIT_NAME], {})
+                     "--junitxml=/candidate/" + PYTEST_JUNIT_NAME,
+                     *["--dc-passed-nodeid=" + nodeid for nodeid in coverage_tests]], {})
             _stage("evidence")
             envelope = make_test_envelope(output, session, capture, binding)
         except Exception:
@@ -1322,6 +1333,30 @@ def job(args):
         proof.mkdir(mode=0o755)
         (proof / "output.txt").write_text(envelope["text"])
         (proof / "evidence.json").write_text(json.dumps(envelope["evidence"]))
+        permission_evidence_dir = work / "permission-evidence"
+        permission_evidence_dir.mkdir()
+        (permission_evidence_dir / "pytest-evidence.json").write_text(
+            json.dumps(envelope["evidence"]))
+        for member in members:
+            base = member["base_sha"] if members_manifest else binding["CI_BASE_SHA"]
+            head = member["head_sha"] if members_manifest else binding["tested_sha"]
+            _, findings, limits = check_permissions(
+                repo, base, head, member["body"] or "", permission_evidence_dir)
+            for limit in limits:
+                print(f"[permission coverage] PR #{member['number']}: {json.dumps(limit)}")
+            if findings:
+                for finding in findings:
+                    print(f"[permission coverage] PR #{member['number']}: {json.dumps(finding)}")
+                raise ValueError("permission coverage gate failed")
+            marker = exception_review_marker(member["body"] or "")
+            if marker:
+                reader = QueueReader(os.environ["NATIVE_QUEUE_READ_TOKEN"])
+                pr = reader.public_pr(member["number"])
+                if (pr["head"]["sha"] != head or digest(pr["body"]) != member["body_sha256"]
+                        or not has_exception_review(
+                            reader.pull_reviews(member["number"]), head, pr["user"]["id"], marker)):
+                    print(f"[permission coverage] PR #{member['number']} requires approval with {marker}")
+                    raise ValueError("permission coverage exception lacks current review")
         for member in members:
             (proof / f'body-{member["number"]}.md').write_text(member["body"])
         (proof / "data.json").write_text(json.dumps({

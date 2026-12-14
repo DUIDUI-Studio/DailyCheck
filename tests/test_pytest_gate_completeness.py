@@ -72,6 +72,24 @@ def test_genuine_complete_outcomes(run_pytest, source, native, expected):
     assert sum(counts.values()) == 1
 
 
+def test_passed_node_evidence_distinguishes_parameter_outcomes(run_pytest):
+    run = run_pytest(
+        "import pytest\n"
+        "@pytest.mark.parametrize('value', ['pass', 'skip'])\n"
+        "def test_mixed(value):\n"
+        "    if value == 'skip': pytest.skip('intentional')\n",
+        "--dc-passed-nodeid=tests/test_cases.py::test_mixed[pass]",
+        "--dc-passed-nodeid=tests/test_cases.py::test_mixed[skip]",
+        "--dc-passed-nodeid=tests/test_cases.py::test_missing",
+    )
+    session = json.loads(run["session"].read_text())
+    assert session["passed_nodeids"] == ["tests/test_cases.py::test_mixed[pass]"]
+    assert gate(run).returncode == 0
+    session["passed_nodeids"].append("tests/test_cases.py::test_mixed[skip]")
+    run["session"].write_text(json.dumps(session))
+    assert gate(run).returncode == 1
+
+
 def test_parameterized_scope_stays_exact_without_alias_count_inflation(run_pytest):
     run = run_pytest("import pytest\n@pytest.mark.parametrize('value', ['with space', 'other'])\ndef test_known(value): assert False\n")
     checked = gate(run)

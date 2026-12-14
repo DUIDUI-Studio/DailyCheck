@@ -120,6 +120,16 @@ def validate_completion(text: str, native_exit: int, session: dict) -> dict[str,
     failed = session.get("failed_nodeids")
     if not isinstance(failed, list) or any(not isinstance(n, str) or not n for n in failed) or len(set(failed)) != len(failed) or len(failed) != counts["failed"]:
         raise ValueError("invalid failed-node enumeration")
+    if "passed_nodeids" in session:
+        passed = session["passed_nodeids"]
+        if (
+            not isinstance(passed, list)
+            or any(not isinstance(node, str) or "::" not in node for node in passed)
+            or len(set(passed)) != len(passed)
+            or len(passed) > counts["passed"]
+            or not set(passed).isdisjoint(failed)
+        ):
+            raise ValueError("invalid passed-node enumeration")
     found = []
     for line in text.splitlines():
         stripped = line.strip()
