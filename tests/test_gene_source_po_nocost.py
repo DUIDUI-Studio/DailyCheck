@@ -40,11 +40,11 @@ def nocost_env(tmp_path, monkeypatch):
     import db as db_module
     from db import init_master_db, init_warehouse_db
 
-    config_module.MASTER_DB = master
-    config_module.WAREHOUSE_DB_DIR = wh_dir
-    config_module.DB_DIR = db_dir
-    db_module.MASTER_DB = master
-    db_module.WAREHOUSE_DB_DIR = wh_dir
+    monkeypatch.setattr(config_module, "MASTER_DB", master)
+    monkeypatch.setattr(config_module, "WAREHOUSE_DB_DIR", wh_dir)
+    monkeypatch.setattr(config_module, "DB_DIR", db_dir)
+    monkeypatch.setattr(db_module, "MASTER_DB", master)
+    monkeypatch.setattr(db_module, "WAREHOUSE_DB_DIR", wh_dir)
     monkeypatch.setattr(audit_pure, "ADMIN_AUDIT_LOG", audit_log)
     monkeypatch.setattr(audit_pure, "_CONFIGURED_AUDIT_LOG", audit_log)
 
