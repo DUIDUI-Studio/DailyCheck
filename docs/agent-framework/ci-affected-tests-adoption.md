@@ -93,6 +93,26 @@
 
 平台授权管理及已登记的固定纠正入口使用平台权限。此类入口在显式的 `non_delegable_reason` 下登记，继续提供独立例外审查及正反测试。
 
+原有 v1 行仍可使用。现有 MCP 工具可在同一动作行加
+`field_conditions` 数组，每项填写 `field`、`operation`（`read` 或 `write`）、
+`permission` 和 `tests`（各自的 `positive`、`negative` 完整 nodeid 数组）。
+行上的 `permission` 仍填写工具入口码。当前可信映射覆盖品项成本、供店价在
+lifecycle list/detail 的读取及 update 的写入和回执读取。条件须匹配
+`FIELD_GRANTS`、managed actor grant、服务字段映射及有效工具入口码，字段码须在
+动态许可字典中且不得出现在工具入口 grant 或 Web 路由 intent。字段行仍须提供敏感字段
+和仓库作用域测试。评审核对每项相关的许可和拒绝断言，例如读取投影与脱敏、写入成功
+与缺权限时拒绝且无状态变更。并组证据中的声明测试文件和声明涉及的授权配置须与成员版本一致。
+
+存量 MCP 控制使用 `admin_configurable: false`、`non_delegable_reason` 和
+`existing_authority`。旧工具 grant 填
+`{"kind":"legacy_tool_grant","policy_action":null}`；策略专属工具填
+`{"kind":"policy_only","policy_action":"routing.pause"}` 一类的现行策略动作。
+门禁核对基线已有注册、路径、模式、作用域、注册定义、冻结 grant 或原有 policy guard，
+并检查许可点未进入可分配的渠道、内置角色包或 Web 路由。策略专属行还须提供仓库
+作用域测试。维护方须更新可信映射后才能接受未识别的策略 guard 或字段绑定。
+这些扩展行整体参与同一份 GitHub 独审摘要。独审须核对测试确实覆盖所声明的字段、
+主体、作用域和拒绝原因，原生证据核对节点是否确切执行并通过。
+
 本地可用 `python -m scripts.ci.permission_coverage --base <B> --head <H> --body-file <PR.md> --reports-dir <目录>` 检查。目录中的 `pytest-evidence.json` 可由现有 pytest 证据工具生成，运行相关测试时为各待验节点加 `--dc-passed-nodeid=<nodeid>`。本地收据用于工程验证。正式采用沿用本文件的生产钉入口，核对新版 workflow、producer manifest 和已安装读者。
 
 GitHub 评审接口字段见 [Pull request reviews REST API](https://docs.github.com/zh/rest/pulls/reviews?apiVersion=2022-11-28)。

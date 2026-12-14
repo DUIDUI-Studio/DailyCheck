@@ -1341,7 +1341,8 @@ def job(args):
             base = member["base_sha"] if members_manifest else binding["CI_BASE_SHA"]
             head = member["head_sha"] if members_manifest else binding["tested_sha"]
             _, findings, limits = check_permissions(
-                repo, base, head, member["body"] or "", permission_evidence_dir)
+                repo, base, head, member["body"] or "", permission_evidence_dir,
+                tested_sha=binding["tested_sha"])
             for limit in limits:
                 print(f"[permission coverage] PR #{member['number']}: {json.dumps(limit)}")
             if findings:

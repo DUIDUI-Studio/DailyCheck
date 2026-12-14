@@ -1728,7 +1728,9 @@ SystemExit0、os._exit0、异常、缺失返回均失败。该机制不是任意
 `ProducerPolicy.producer_manifest_blob_sha` 与 workflow blob 分别固定；approved YAML 用
 literal manifest Git blob 导出 `producer_manifest.json` 的整个执行闭包。manifest 不包含自身
 或 YAML，避免循环 commit pin；helper/runtime 更新必须产生新的、独立审批的两个 pin，PR
-body/HEAD manifest/自报 hash 无审批权。Git blob identity 在已批准的 public history rewrite
+body/HEAD manifest/自报 hash 无审批权。C4 的 v1 字段条件和存量 MCP authority 声明也由同一可信生产者验证，
+依赖基线注册、静态授权映射及同版 nodeid 证据，并沿用原有独审。
+见[业务权限覆盖门禁](agent-framework/ci-affected-tests-adoption.md#业务权限覆盖门禁)。Git blob identity 在已批准的 public history rewrite
 后保持稳定，不能混同 source/public commit SHA。缺失 producer policy pin 一律拒绝 native proof。
 
 `trusted_producer.py` 由平台 Python `-I` 在 candidate 之外执行；不安装或导入 candidate
