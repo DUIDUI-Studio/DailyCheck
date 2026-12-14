@@ -220,9 +220,9 @@ def test_schema_rollback_cannot_remove_a_posted_hold(incident, tmp_path):
     master = env["master_path"]
     with env["master"]:
         env["master"].execute("PRAGMA user_version=10")
-    assert migrate_up(master, MIGRATIONS, backup) == [11]
+    assert migrate_up(master, MIGRATIONS[:11], backup) == [11]
     assert migrate_down(master, 10, MIGRATIONS, backup) == [11]
-    assert migrate_up(master, MIGRATIONS, backup) == [11]
+    assert migrate_up(master, MIGRATIONS[:11], backup) == [11]
 
     apply(env)
     with pytest.raises(RuntimeError, match="收货保护必须保留"):
@@ -231,7 +231,7 @@ def test_schema_rollback_cannot_remove_a_posted_hold(incident, tmp_path):
     assert env["master"].execute("PRAGMA user_version").fetchone()[0] == 11
 
 
-@pytest.mark.parametrize(("version", "expected"), [(10, True), (11, True), (12, False)])
+@pytest.mark.parametrize(("version", "expected"), [(10, True), (11, True), (12, True), (13, True), (14, False)])
 def test_routing_writer_schema_admission_is_explicit(version, expected, monkeypatch, tmp_path):
     from contextlib import nullcontext
 

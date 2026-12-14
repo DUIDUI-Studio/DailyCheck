@@ -411,3 +411,147 @@ def test_transfer_receive_matrix(inbound_env):
             "op_no": "recv-tr-miss",
             "item_qty": {"11": 1},
         })
+
+
+@pytest.mark.asyncio
+async def test_managed_receipt_intersects_credential_actor_and_warehouse(inbound_env, monkeypatch):
+    import json
+
+    import httpx
+
+    import access_packages as access
+    from mcp_server import main
+    from mcp_server.infra import access_log
+    from mcp_server.service.auth import authenticate
+
+    monkeypatch.setattr(access_log, "_ACCESS_LOG_PATH", inbound_env["master_path"].parent / "access.log")
+    monkeypatch.delenv("DAILYCHECK_MCP_TOKEN", raising=False)
+    master = inbound_env["master"]
+    actor_id = 7
+    args = {
+        "warehouse_code": DC, "item_id": 1, "quantity": 1,
+        "doc_no": "po:SYN-100", "line_no": "01", "batch_code": "MANAGED-LOT",
+        "actor_id": actor_id,
+    }
+    def configure(action, payload, request_id):
+        return access.change(
+            master, issuer=1, request_id=request_id, action=action, payload=payload,
+            expected=access.preview(master, 1, action, payload),
+        )
+
+    package, _ = configure("create", {
+        "code": "custom_receipt", "name": "Synthetic receipt", "tenant_id": 1,
+        "codes": ["stock.purchase_receive"],
+    }, "create-receipt-package")
+    receipt, raw = configure("issue", {"actor_id": actor_id, "name": "fixture"},
+                             "synthetic-managed-token")
+    assert raw and authenticate(f"Bearer {raw}") is None
+    scope = {
+        "role_id": package["role_id"], "version": 1, "warehouse_id": 1,
+        "starts_at": "2025-01-01T00:00:00Z", "expires_at": "2039-01-01T00:00:00Z",
+    }
+    credential, _ = configure("bind", {
+        **scope, "kind": "agent", "subject_id": receipt["token_id"], "channel": "mcp",
+    }, "bind-receipt-credential")
+    credential_binding = credential["binding_id"]
+    ctx = authenticate(f"Bearer {raw}")
+    assert ctx is not None and ctx.managed_access and ctx.allowed_warehouses == [DC]
+    with pytest.raises(ForbiddenError, match="forbidden_actor_permission"):
+        purchase_receive_impl(args, ctx=ctx)
+    with pytest.raises(ForbiddenError, match="forbidden_warehouse"):
+        purchase_receive_impl({**args, "warehouse_code": STORE}, ctx=ctx)
+    actor, _ = configure("bind", {
+        **scope, "kind": "user", "subject_id": actor_id, "channel": "actor",
+    }, "bind-receipt-actor")
+    actor_binding = actor["binding_id"]
+    assert access.user_warehouses(master, actor_id, 1) == []
+    app = main._build_app()
+    headers = {"Authorization": f"Bearer {raw}", "Accept": "application/json, text/event-stream"}
+    async with app.router.lifespan_context(app), httpx.AsyncClient(
+        base_url="http://127.0.0.1", transport=httpx.ASGITransport(app=app), headers=headers,
+    ) as client:
+        async def rpc(method, params, request_id):
+            result = await client.post("/api/mcp/", json={
+                "jsonrpc": "2.0", "id": request_id, "method": method, "params": params,
+            })
+            assert result.status_code == 200
+            return result.json()
+
+        tools = (await rpc("tools/list", {}, 1))["result"]["tools"]
+        names = {tool["name"] for tool in tools}
+        assert "purchase_receive" in names and "procurement_po_list" not in names
+        assert "recipe_versions_list" not in names
+        for i, name in enumerate(("procurement_po_list", "recipe_versions_list"), 2):
+            denied = await rpc("tools/call", {"name": name, "arguments": {}}, i)
+            assert denied.get("error") or denied["result"]["isError"]
+        for i, field in enumerate(("applied", "replayed"), 4):
+            received = await rpc("tools/call", {"name": "purchase_receive", "arguments": args}, i)
+            assert json.loads(received["result"]["content"][0]["text"])[field]
+        for binding_id, key in ((actor_binding, "withdraw-actor-receipt"),
+                                (credential_binding, "withdraw-credential-receipt")):
+            payload = {"binding_id": binding_id, "version": 1}
+            access.change(
+                master, issuer=1, request_id=key, reference="fixture",
+                action="withdraw", payload=payload,
+                expected=access.preview(master, 1, "withdraw", payload),
+            )
+            if binding_id == actor_binding:
+                stopped = await rpc("tools/call", {"name": "purchase_receive", "arguments": args}, 6)
+                body = json.loads(stopped["result"]["content"][0]["text"])
+                assert body["message"] == "forbidden_actor_permission"
+        denied = await client.post("/api/mcp/", json={
+            "jsonrpc": "2.0", "id": 7, "method": "tools/list", "params": {},
+        })
+        assert denied.status_code == 401
+    assert raw not in " ".join(row[0] for row in master.execute("SELECT payload FROM access_changes"))
+
+
+def test_access_migration_forward_down_forward_preserves_history(inbound_env, tmp_path):
+    import access_packages as access
+    from migrations import MIGRATIONS
+    from migrations_runner import migrate_down, migrate_up
+
+    master = inbound_env["master"]
+    db_path = inbound_env["master_path"]
+    with master:
+        master.execute("PRAGMA user_version=11")
+        master.executemany(
+            """INSERT INTO agent_tokens (name,token_hash,created_by,created_at,permission_codes_json)
+               VALUES (?, ?, 1, 'fixture', ?)""",
+            [("pure-path fixture", "fixture-path-only", None),
+             ("pr92 fixture", "fixture-code-array", '["inventory.view"]')],
+        )
+    assert migrate_up(db_path, MIGRATIONS[:12], tmp_path / "backups") == [12]
+    payload = {"actor_id": 7, "name": "unbound synthetic token"}
+    issue, _raw = access.change(
+        master, issuer=1, request_id="rollback-token", reference="fixture", action="issue",
+        payload=payload, expected=access.preview(master, 1, "issue", payload),
+    )
+    with master:
+        role_id = master.execute(
+            """INSERT INTO roles (code,tenant_id,name,created_at)
+               VALUES ('custom_rollback',1,'Rollback fixture','fixture')""",
+        ).lastrowid
+        master.execute("INSERT INTO access_packages VALUES (?,1)", (role_id,))
+        master.executemany(
+            """INSERT INTO access_bindings
+               (role_id,subject_kind,subject_id,warehouse_id,channel,starts_at,expires_at)
+               VALUES (?,'user',7,1,?,'2025-01-01T00:00:00Z','2039-01-01T00:00:00Z')""",
+            [(role_id, "web"), (role_id, "actor")],
+        )
+    assert migrate_down(db_path, 11, MIGRATIONS[:12], tmp_path / "backups") == [12]
+    assert migrate_up(db_path, MIGRATIONS[:12], tmp_path / "backups") == [12]
+    assert master.execute("PRAGMA user_version").fetchone()[0] == 12
+    assert [tuple(row) for row in master.execute(
+        """SELECT name, revoked_at IS NOT NULL FROM agent_tokens
+           WHERE name IN ('pure-path fixture','pr92 fixture') ORDER BY name""",
+    )] == [("pr92 fixture", 1), ("pure-path fixture", 0)]
+    assert master.execute(
+        "SELECT revoked_at FROM agent_tokens WHERE id=?", (issue["token_id"],),
+    ).fetchone()[0]
+    assert [tuple(row) for row in master.execute(
+        "SELECT channel, version, withdrawn_at IS NOT NULL FROM access_bindings ORDER BY id",
+    )] == [("web", 2, 1), ("actor", 2, 1)]
+    assert master.execute(
+        "SELECT status FROM access_changes WHERE request_id='rollback-token'",
+    ).fetchone()[0] == "applied"

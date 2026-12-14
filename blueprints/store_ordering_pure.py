@@ -316,6 +316,8 @@ def get_or_create_cart(
     user_id: int,
     store_warehouse_code: str,
     dc_warehouse_code: str | None,
+    *,
+    commit: bool = True,
 ) -> dict[str, Any]:
     """Get or create cart. If dc changed, clear existing cart items first.
 
@@ -339,7 +341,8 @@ def get_or_create_cart(
                VALUES (?, ?, ?, ?, ?)""",
             (user_id, store_warehouse_code, dc_warehouse_code, ts, ts),
         )
-        master_conn.commit()
+        if commit:
+            master_conn.commit()
         return {
             "id": int(cur.lastrowid),
             "user_id": user_id,
@@ -356,18 +359,20 @@ def get_or_create_cart(
                 "UPDATE store_order_carts SET dc_warehouse_code=NULL, updated_at=? WHERE id=?",
                 (now(), cart_dict["id"]),
             )
-            master_conn.commit()
+            if commit:
+                master_conn.commit()
             cart_dict["dc_warehouse_code"] = None
         return cart_dict
 
     if cart_dict["dc_warehouse_code"] != dc_warehouse_code:
         # DC changed: clear items and update target dc.
-        clear_cart(master_conn, cart_dict["id"])
+        clear_cart(master_conn, cart_dict["id"], commit=commit)
         master_conn.execute(
             "UPDATE store_order_carts SET dc_warehouse_code=?, updated_at=? WHERE id=?",
             (dc_warehouse_code, now(), cart_dict["id"]),
         )
-        master_conn.commit()
+        if commit:
+            master_conn.commit()
         cart_dict["dc_warehouse_code"] = dc_warehouse_code
     return cart_dict
 
@@ -468,6 +473,8 @@ def add_cart_item(
     canonical_id: int,
     quantity: float,
     unit: str,
+    *,
+    commit: bool = True,
 ) -> None:
     """Add or merge a cart item by canonical_id.
 
@@ -519,7 +526,8 @@ def add_cart_item(
                 (new_qty, unit, ts, existing["id"]),
             )
         _touch_cart(master_conn, cart_id)
-        master_conn.commit()
+        if commit:
+            master_conn.commit()
 
 
 def _canonical_name(master_conn: sqlite3.Connection, canonical_id: int) -> str:
@@ -604,11 +612,14 @@ def remove_cart_item(
 def clear_cart(
     master_conn: sqlite3.Connection,
     cart_id: int,
+    *,
+    commit: bool = True,
 ) -> None:
     """Clear all items in a cart."""
     master_conn.execute("DELETE FROM store_order_cart_items WHERE cart_id=?", (cart_id,))
     _touch_cart(master_conn, cart_id)
-    master_conn.commit()
+    if commit:
+        master_conn.commit()
 
 
 def get_cart_item_user_id(

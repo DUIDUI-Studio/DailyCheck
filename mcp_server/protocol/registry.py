@@ -8,7 +8,7 @@ neither Bot execution nor external token permissions.
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from mcp.types import Tool
 
@@ -139,6 +139,9 @@ class ToolRegistration:
     compatibility: str = "preserved-input-description-and-TextContent-JSON"
     policy_action: str | None = None
     policy_only: bool = False
+    # Option A: classic token enforcement uses these codes (path kept for audit/legacy).
+    permission_codes: tuple[str, ...] = ()
+    permission_match: str = "all"  # all = every code required; any = at least one
 
     @property
     def name(self) -> str:
@@ -190,7 +193,7 @@ def _routing_entry(name, action, handler, schema, description, shape):
     )
 
 
-REGISTRY = (
+_REGISTRY_BASE = (
     ToolRegistration(
         tool=Tool(
             name="warehouse_list",
@@ -1585,7 +1588,7 @@ REGISTRY = (
         domain="item_lifecycle", handler=item_lifecycle.item_lifecycle_list_impl,
         access=AccessContract(
             "GET", "/api/v1/item-lifecycle", "handler",
-            "token read path; warehouse scope does not hide master rows",
+            "managed token and live actor: current source DC or recorded origin in scope; legacy path behavior preserved",
         ),
         output_shape=obj(items=array(ROW), total=INTEGER, limit=INTEGER, offset=INTEGER, truncated=BOOLEAN),
         external_subset=False, bot_approved=False,
@@ -1608,7 +1611,7 @@ REGISTRY = (
         domain="item_lifecycle", handler=item_lifecycle.item_lifecycle_detail_impl,
         access=AccessContract(
             "GET", "/api/v1/item-lifecycle/<id>", "handler",
-            "bindings filtered to token warehouses",
+            "managed token and live actor: in-scope source DC and bindings; legacy bindings filtered to token warehouses",
         ),
         output_shape=obj(
             canonical=ROW, bindings=array(ROW), bound_warehouse_count=INTEGER,
@@ -1981,6 +1984,36 @@ REGISTRY = (
 )
 
 
+def _apply_permission_grants(
+    registrations: tuple[ToolRegistration, ...],
+) -> tuple[ToolRegistration, ...]:
+    from mcp_server.protocol.tool_grants import TOOL_GRANTS
+    from permissions_manifest import PERMISSION_CATALOG
+
+    out: list[ToolRegistration] = []
+    for entry in registrations:
+        grant = TOOL_GRANTS.get(entry.name)
+        if grant is None:
+            raise ValueError(f"missing tool grant: {entry.name}")
+        if entry.policy_only:
+            if grant.codes:
+                raise ValueError(f"policy-only tool must not list classic codes: {entry.name}")
+            out.append(replace(entry, permission_codes=(), permission_match="all"))
+            continue
+        if not grant.codes or set(grant.codes) - PERMISSION_CATALOG.keys():
+            raise ValueError(f"classic tool has missing or unknown permission_codes: {entry.name}")
+        if grant.match not in {"all", "any"}:
+            raise ValueError(f"invalid permission_match for {entry.name}")
+        out.append(replace(entry, permission_codes=grant.codes, permission_match=grant.match))
+    missing = sorted(set(TOOL_GRANTS) - {e.name for e in registrations})
+    if missing:
+        raise ValueError(f"tool grants for unknown tools: {missing}")
+    return tuple(out)
+
+
+REGISTRY = _apply_permission_grants(_REGISTRY_BASE)
+
+
 def validate_registry(registrations: tuple[ToolRegistration, ...] | None = None) -> None:
     """Reject duplicate names, unbound handlers and incomplete metadata early."""
     if registrations is None:
@@ -2008,6 +2041,11 @@ def validate_registry(registrations: tuple[ToolRegistration, ...] | None = None)
             entry.access.path_enforcement, entry.access.warehouse_scope,
         )):
             raise ValueError(f"incomplete access contract: {entry.name}")
+        if entry.policy_only:
+            if entry.permission_codes:
+                raise ValueError(f"policy-only tool must not carry permission_codes: {entry.name}")
+        elif not entry.permission_codes or entry.permission_match not in {"all", "any"}:
+            raise ValueError(f"classic tool missing permission grant: {entry.name}")
         action = entry.policy_action
         if entry.policy_only and (action is None or entry.external_subset or entry.bot_approved):
             raise ValueError(f"invalid policy-only exposure: {entry.name}")

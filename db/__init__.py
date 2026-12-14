@@ -1653,6 +1653,11 @@ def init_master_db() -> None:
                     "VALUES (1, '默认租户', 'active', ?)",
                     (datetime.now().strftime("%Y-%m-%d %H:%M:%S"),),
                 )
+                from migrations.access_packages import registered_up as access_packages_up
+                from migrations.access_recipe_scopes import registered_up as recipe_scopes_up
+
+                access_packages_up(conn)
+                recipe_scopes_up(conn)
                 _seed_permissions_and_roles(conn)
 
                 from migrations.order_changes import registered_up as order_changes_up

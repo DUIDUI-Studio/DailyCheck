@@ -429,3 +429,35 @@ def test_change_submit_matrix(write_env):
             "request_key": "chg-1",
             "intent": {"reason": "x", "base_change_revision": 0, "lines": []},
         })
+
+
+def test_credential_codes_and_resolved_order_scope_before_cart_mutation(write_env, monkeypatch):
+    from dataclasses import replace
+
+    transfer = {
+        "flow_type": "dc_transfer", "actor_id": 6, "from_warehouse_code": DC,
+        "to_warehouse_code": STORE, "items": [{"canonical_id": 101, "quantity": 1}],
+    }
+    order = {
+        "flow_type": "store_order", "actor_id": 6, "store_warehouse_code": STORE,
+        "items": [{"canonical_id": 101, "quantity": 1}],
+    }
+    order_ctx = replace(_write_ctx([STORE, DC]), permission_codes=frozenset({"order.create"}))
+    transfer_ctx = replace(order_ctx, permission_codes=frozenset({"transfer.create"}))
+    for args, ctx in ((transfer, order_ctx), (order, transfer_ctx)):
+        with pytest.raises(ForbiddenError, match="forbidden_permission"):
+            store_order_create_impl(args, ctx=ctx)
+    monkeypatch.setattr(sop, "multi_warehouse_enabled", lambda: True)
+    with write_env["master"] as conn:
+        conn.execute(
+            """INSERT INTO item_routing (tenant_id,canonical_id,fulfillment_warehouse_code,updated_at)
+               VALUES (1,101,?,?)""", (DC, TS),
+        )
+    before = write_env["master"].execute("SELECT count(*) FROM store_order_carts").fetchone()[0]
+    with pytest.raises(ForbiddenError, match="forbidden_warehouse"):
+        store_order_create_impl(order, ctx=replace(order_ctx, allowed_warehouses=[STORE]))
+    after = write_env["master"].execute("SELECT count(*) FROM store_order_carts").fetchone()[0]
+    assert before == after
+    created = store_order_create_impl(order, ctx=order_ctx)
+    assert created["applied"] and created["order"]["flow_type"] == "store_order"
+    assert {item["source_warehouse_code"] for item in created["items"]} == {DC}

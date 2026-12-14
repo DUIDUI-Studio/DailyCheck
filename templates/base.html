@@ -134,6 +134,7 @@
       {% if is_admin %}
       <a href="{{ url_for('users.list_users') }}">账号管理</a>
       <a href="{{ url_for('agent_tokens.list_tokens') }}">Agent Token</a>
+      <a href="{{ url_for('access_admin.index') }}">权限目录与授权</a>
       <a href="{{ url_for('bot_admin.index') }}">企微 Bot</a>
       <a href="{{ url_for('admin_suppliers.index') }}">供应商登记</a>
       <a href="{{ url_for('ops.ops_dashboard') }}">运维看板</a>

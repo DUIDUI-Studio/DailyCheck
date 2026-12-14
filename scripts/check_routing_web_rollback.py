@@ -24,7 +24,7 @@ def active_holds(path: Path, *, pre_feature=False, bootstrap=False) -> int | Non
                 raise ValueError("unrecognized v9 master")
             if not tables & hold_tables and pre_feature:
                 return None
-        elif version not in (10, 11):
+        elif version not in (10, 11, 12, 13):
             raise ValueError("unrecognized routing schema version")
         if not hold_tables <= tables or version == 9 and not bootstrap:
             raise ValueError("missing or unexpected stockout schema")

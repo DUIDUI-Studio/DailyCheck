@@ -80,7 +80,7 @@ def routing_modes(db_path: Path, *, schema_version: int) -> dict:
     enabled = bool(web and local["multi_warehouse"] and web["multi_warehouse"]
                    and not local["dry_run"] and not web["dry_run"])
     if enabled and IS_PRODUCTION:
-        if schema_version not in (10, 11):
+        if schema_version not in (10, 11, 12, 13):
             enabled = False
         else:
             try:

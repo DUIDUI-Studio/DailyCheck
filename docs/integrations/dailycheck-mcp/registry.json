@@ -3835,7 +3835,7 @@
         "method": "GET",
         "path": "/api/v1/item-lifecycle",
         "path_enforcement": "handler",
-        "warehouse_scope": "token read path; warehouse scope does not hide master rows"
+        "warehouse_scope": "managed token and live actor: current source DC or recorded origin in scope; legacy path behavior preserved"
       },
       "bot_approved": false,
       "compatibility": "preserved-input-description-and-TextContent-JSON",
@@ -3918,7 +3918,7 @@
         "method": "GET",
         "path": "/api/v1/item-lifecycle/<id>",
         "path_enforcement": "handler",
-        "warehouse_scope": "bindings filtered to token warehouses"
+        "warehouse_scope": "managed token and live actor: in-scope source DC and bindings; legacy bindings filtered to token warehouses"
       },
       "bot_approved": false,
       "compatibility": "preserved-input-description-and-TextContent-JSON",

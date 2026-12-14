@@ -14,6 +14,10 @@ from __future__ import annotations
 import sqlite3
 from collections.abc import Callable
 
+from migrations.access_packages import registered_down as access_packages_down
+from migrations.access_packages import registered_up as access_packages_up
+from migrations.access_recipe_scopes import registered_down as access_recipe_scopes_down
+from migrations.access_recipe_scopes import registered_up as access_recipe_scopes_up
 from migrations.feedback_receipts import registered_down as feedback_receipts_down
 from migrations.feedback_receipts import registered_up as feedback_receipts_up
 from migrations.inulin_fulfillment_correction import registered_down as inulin_correction_down
@@ -132,4 +136,8 @@ MIGRATIONS: list[Migration] = [
      routing_stockout_up, routing_stockout_down),
     (11, "scoped fulfillment correction audit and receipt guard",
      inulin_correction_up, inulin_correction_down),
+    (12, "dynamic access packages, scoped bindings and decisions",
+     access_packages_up, access_packages_down),
+    (13, "recipe and version scope for dynamic R&D grants",
+     access_recipe_scopes_up, access_recipe_scopes_down),
 ]

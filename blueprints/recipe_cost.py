@@ -23,6 +23,7 @@ from flask import (
     url_for,
 )
 
+from blueprints import recipe_access
 from blueprints._helpers import now, parse_qty
 from blueprints.auth import audit
 from db import get_master_db, get_warehouse_db
@@ -276,7 +277,31 @@ def _cost_card(db, kind, row, view_cost):
     return {**head, **cost, "item_count": len(lines), "lines": lines}
 
 
+def _scoped_recipe_index(kind):
+    from blueprints.publish_recipe_pure import list_versions
+
+    master = get_master_db()
+    scopes = recipe_access.current_scopes()
+    ids = sorted({r["recipe_id"] for r in scopes if r["recipe_type"] == kind})
+    rows = []
+    for recipe_id in ids:
+        versions = list_versions(master, kind, recipe_id, g.warehouse["code"])
+        visible = next((row for row in versions if recipe_access.matching_scopes(
+            scopes, kind, recipe_id, row["id"],
+        )), None)
+        if visible is None:
+            continue
+        snapshot = json.loads(visible["snapshot_json"])
+        rows.append({
+            "id": recipe_id, "name": snapshot.get("head", {}).get("name") or str(recipe_id),
+            "can_edit": recipe_access.allows(scopes, "edit", kind, recipe_id),
+        })
+    return render_template("recipe_cost/scoped_recipes.html", recipe_type=kind, rows=rows, view_cost=False)
+
+
 def _recipe_cards(kind, table):
+    if recipe_access.uses_filtered_recipe_reads():
+        return _scoped_recipe_index(kind)
     db = get_warehouse_db()
     db.execute("BEGIN")
     view_cost = _view_recipe_cost()
@@ -315,7 +340,7 @@ def ic_recipe_new():
 
 
 @bp.route("/recipe-cost/ic-recipes/<int:ic_recipe_id>/edit", methods=["GET", "POST"])
-@require_permission("recipe.rd.edit")
+@recipe_access.require_recipe_action("edit", fixed_type="ic_recipe", id_arg="ic_recipe_id")
 def ic_recipe_edit(ic_recipe_id: int):
     if request.method == "POST":
         return _save_ic_recipe(ic_recipe_id)
@@ -368,7 +393,7 @@ def ic_recipe_delete(ic_recipe_id: int):
     "/recipe-cost/ic-recipes/<int:ic_recipe_id>/bom/<int:bom_id>/delete",
     methods=["POST"],
 )
-@require_permission("recipe.rd.edit")
+@recipe_access.require_recipe_action("edit", fixed_type="ic_recipe", id_arg="ic_recipe_id")
 def ic_recipe_bom_row_delete(ic_recipe_id: int, bom_id: int):
     """删除冰激凌配方中的一行原料（行内按钮，点击即落库）。
 
@@ -592,14 +617,17 @@ def _edit_token(db, recipe_type, recipe_id):
     if snapshot is None:
         return None
     # The same warehouse-local recipe ID and BOM may exist in another RD warehouse.
-    return draft_token({**snapshot, "head": {**snapshot["head"], "source": g.warehouse["code"]}})
+    token = draft_token({**snapshot, "head": {**snapshot["head"], "source": g.warehouse["code"]}})
+    if not has_permission("recipe.rd.edit"):
+        return recipe_access.protected_token(token, "edit")
+    return token
 
 
 def _check_edit_token(db, recipe_type, recipe_id):
     token = _edit_token(db, recipe_type, recipe_id)
     if token is None:
         abort(404)
-    if token != request.form.get("edit_token"):
+    if not recipe_access.token_matches(token, request.form.get("edit_token", "")):
         abort(409, "配方已变更，请重新打开编辑页")
 
 
@@ -650,8 +678,26 @@ def _load_ic_recipes_for_picker() -> list:
     return enriched
 
 
-def _draft_reference_choices():
-    return get_warehouse_db().execute("SELECT id, name FROM ic_recipes ORDER BY name").fetchall()
+def _scoped_reference_ids(db, recipe_id):
+    existing = {row[0] for row in db.execute(
+        "SELECT ic_recipe_id FROM recipe_items WHERE recipe_id=? AND source_type='ic_recipe'",
+        (recipe_id,),
+    )}
+    selected = {scope["recipe_id"] for scope in recipe_access.current_scopes()
+                if scope["recipe_type"] == "ic_recipe" and scope["scope_kind"] == "recipe"}
+    return existing | selected
+
+
+def _draft_reference_choices(recipe_id=None):
+    db = get_warehouse_db()
+    if has_permission("recipe.rd.edit"):
+        return db.execute("SELECT id, name FROM ic_recipes ORDER BY name").fetchall()
+    allowed = sorted(_scoped_reference_ids(db, recipe_id))
+    if not allowed:
+        return []
+    params = ",".join("?" for _ in allowed)
+    return db.execute(f"SELECT id, name FROM ic_recipes WHERE id IN ({params}) ORDER BY name",
+                      allowed).fetchall()
 
 
 @bp.route("/recipe-cost/recipes/new", methods=["GET", "POST"])
@@ -671,7 +717,7 @@ def recipe_new():
 
 
 @bp.route("/recipe-cost/recipes/<int:recipe_id>/edit", methods=["GET", "POST"])
-@require_permission("recipe.rd.edit")
+@recipe_access.require_recipe_action("edit", fixed_type="recipe")
 def recipe_edit(recipe_id: int):
     if request.method == "POST":
         return _save_recipe(recipe_id)
@@ -700,7 +746,7 @@ def recipe_edit(recipe_id: int):
         bom_rows=bom_rows,
         items=_load_items_for_bom(),
         ic_recipes=_load_ic_recipes_for_picker() if request.args.get("historical") == "1" and g.user["is_admin"]
-        else _draft_reference_choices(),
+        else _draft_reference_choices(recipe_id),
     )
 
 
@@ -719,7 +765,7 @@ def recipe_delete(recipe_id: int):
     "/recipe-cost/recipes/<int:recipe_id>/bom/<int:bom_id>/delete",
     methods=["POST"],
 )
-@require_permission("recipe.rd.edit")
+@recipe_access.require_recipe_action("edit", fixed_type="recipe")
 def recipe_bom_row_delete(recipe_id: int, bom_id: int):
     """删除出品配方中的一行原料（行内按钮，点击即落库）。
 
@@ -835,6 +881,7 @@ def _save_recipe(recipe_id):
     added = updated = 0
     target_id = recipe_id if recipe_id is not None else new_id
     failed_row = None
+    allowed_references = None if has_permission("recipe.rd.edit") else _scoped_reference_ids(db, recipe_id)
     seen_targets = {}  # ("item"|"ic_recipe", target_id) → 行号
     item_values = iter(item_ids)
     ic_values = iter(ic_ids)
@@ -861,6 +908,8 @@ def _save_recipe(recipe_id):
             if not ic_id:
                 continue
             target = ("ic_recipe", int(ic_id))
+            if allowed_references is not None and target[1] not in allowed_references:
+                abort(403)
         else:
             continue
         # recipe_items 没有 UNIQUE 约束（多态：item_id / ic_recipe_id 二选一），
@@ -1502,7 +1551,7 @@ def recipe_capture_draft(recipe_type, recipe_id):
 
 
 @bp.route("/recipe-cost/<recipe_type>/<int:recipe_id>/versions/<int:version_id>/submit", methods=["POST"])
-@require_permission("recipe.rd.edit")
+@recipe_access.require_recipe_action("edit")
 def recipe_submit(recipe_type, recipe_id, version_id):
     from blueprints.publish_recipe_pure import submit_version
 
@@ -1520,7 +1569,7 @@ def recipe_submit(recipe_type, recipe_id, version_id):
 
 
 @bp.route("/recipe-cost/<recipe_type>/<int:recipe_id>/versions/<int:version_id>/approve", methods=["POST"])
-@require_permission("recipe.rd.approve")
+@recipe_access.require_recipe_action("approve")
 def recipe_approve(recipe_type, recipe_id, version_id):
     from blueprints.publish_recipe_pure import approve_version
 
@@ -1530,10 +1579,20 @@ def recipe_approve(recipe_type, recipe_id, version_id):
 
 
 def _transition_draft(recipe_type, recipe_id, version_id, transition, action, message, **kwargs):
-    from blueprints.publish_recipe_pure import snapshot_recipe
+    from blueprints.publish_recipe_pure import snapshot_recipe, workflow_token
 
     master = get_master_db()
-    _source_version(master, recipe_type, recipe_id, version_id)
+    version = _source_version(master, recipe_type, recipe_id, version_id)
+    expected = request.form.get("draft_token", "")
+    if not (has_permission("recipe.rd.edit") or has_permission("recipe.rd.approve")):
+        if version["status"] != "draft":
+            return {"error": "只能操作当前草稿"}, 409
+        current = workflow_token(version, json.loads(version["snapshot_json"]))
+        if not recipe_access.token_matches(recipe_access.protected_token(current, "workflow"), expected):
+            return {"error": "草稿内容已变化，请重新保存并核对"}, 409
+        # Transition recomputes this fingerprint under the existing database
+        # lock to catch changes between this check and the actual operation.
+        expected = current
     rd = get_warehouse_db()
     rd.execute("BEGIN IMMEDIATE")
     snapshot = snapshot_recipe(rd, recipe_type, recipe_id)
@@ -1541,7 +1600,7 @@ def _transition_draft(recipe_type, recipe_id, version_id, transition, action, me
         abort(404)
     try:
         frozen = transition(
-            master, version_id, expected_token=request.form.get("draft_token", ""),
+            master, version_id, expected_token=expected,
             snapshot=snapshot, user_id=g.user["id"], **kwargs,
         )
         master.commit()
@@ -2597,27 +2656,37 @@ def recipe_versions_history(recipe_type: str, recipe_id: int):
     if recipe_type not in ("ic_recipe", "recipe"):
         abort(404)
 
-    # Resolve human-readable source name from current warehouse db.
-    wh_db = get_warehouse_db()
-    table = "ic_recipes" if recipe_type == "ic_recipe" else "recipes"
-    head = wh_db.execute(
-        f"SELECT id, name FROM {table} WHERE id = ?", (recipe_id,)
-    ).fetchone()
-    if head is None:
-        flash("配方不存在")
-        return redirect(url_for(
-            "recipe_cost.ic_recipes_list" if recipe_type == "ic_recipe"
-            else "recipe_cost.recipes_list"
-        ))
-
+    scoped_only = recipe_access.uses_filtered_recipe_reads()
+    scopes = recipe_access.current_scopes()
     can_edit = g.warehouse["warehouse_type"] == "rd" and has_permission("recipe.rd.edit")
     can_approve = g.warehouse["warehouse_type"] == "rd" and has_permission("recipe.rd.approve")
+    view_cost = not scoped_only and _view_recipe_cost()
     with closing(_sq.connect(MASTER_DB)) as master_conn:
         master_conn.row_factory = _sq.Row
         versions = list_versions(master_conn, recipe_type, recipe_id, g.warehouse["code"])
-        events = list_publish_events_for_recipe(
-            master_conn, recipe_type, recipe_id, g.warehouse["code"]
-        )
+        if scoped_only:
+            versions = [version for version in versions if recipe_access.matching_scopes(
+                scopes, recipe_type, recipe_id, version["id"],
+            )]
+            if not versions:
+                abort(404)
+            visible_head = json.loads(versions[0]["snapshot_json"]).get("head", {})
+            head = {"id": recipe_id, "name": visible_head.get("name") or str(recipe_id)}
+            events = []
+        else:
+            # Legacy readers continue to use the live source name and full history.
+            table = "ic_recipes" if recipe_type == "ic_recipe" else "recipes"
+            head = get_warehouse_db().execute(
+                f"SELECT id, name FROM {table} WHERE id = ?", (recipe_id,),
+            ).fetchone()
+            if head is None:
+                flash("配方不存在")
+                return redirect(url_for(
+                    "recipe_cost.ic_recipes_list" if recipe_type == "ic_recipe" else "recipe_cost.recipes_list"
+                ))
+            events = list_publish_events_for_recipe(
+                master_conn, recipe_type, recipe_id, g.warehouse["code"],
+            )
         for version in versions:
             snapshot = json.loads(version.pop("snapshot_json"))
             version["frozen"] = "cost_freeze" in snapshot
@@ -2628,12 +2697,21 @@ def recipe_versions_history(recipe_type: str, recipe_id: int):
                 {"name": line.get("ic_recipe_name") or line["item_name"], "qty": line["qty_per_unit"]}
                 for line in snapshot.get("lines", [])
             ]
+            version["can_submit"] = can_edit or recipe_access.allows(
+                scopes, "edit", recipe_type, recipe_id, version["id"],
+            )
             version["can_approve"] = (
-                can_approve and version["submitted"]
+                (can_approve or recipe_access.allows(scopes, "approve", recipe_type, recipe_id, version["id"]))
+                and version["submitted"]
                 and g.user["id"] not in snapshot.get("editor_ids", [version["created_by"]])
             )
-            if version["status"] == "draft" and "head" in snapshot and (can_edit or can_approve):
-                version["draft_token"] = workflow_token(version, snapshot)
+            if version["status"] == "draft" and "head" in snapshot and (
+                version["can_submit"] or version["can_approve"]
+            ):
+                token = workflow_token(version, snapshot)
+                version["draft_token"] = token if can_edit or can_approve else (
+                    recipe_access.protected_token(token, "workflow")
+                )
 
         # Attach per-event warehouse rows.
         for ev in events:
@@ -2648,7 +2726,10 @@ def recipe_versions_history(recipe_type: str, recipe_id: int):
         events=events,
         available_warehouses=_list_storefront_warehouses() if can_edit else [],
         can_edit=can_edit, can_approve=can_approve,
-        view_cost=_view_recipe_cost(),
+        view_cost=view_cost, scoped_only=scoped_only,
+        show_actions=can_edit or can_approve or view_cost or any(
+            row["can_submit"] or row["can_approve"] for row in versions
+        ),
     )
 
 

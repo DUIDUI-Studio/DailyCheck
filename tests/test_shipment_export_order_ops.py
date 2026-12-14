@@ -7,6 +7,8 @@ import sqlite3
 from datetime import datetime
 from io import BytesIO
 from urllib.parse import unquote
+from xml.etree import ElementTree
+from zipfile import ZipFile
 
 import pytest
 from openpyxl import load_workbook
@@ -191,6 +193,27 @@ def _mcp_ctx(warehouses, *, reads=None, bound_actor_id=6):
     )
 
 
+def _assert_same_workbook(left, right):
+    # Generated ZIP entry timestamps belong to the container, not the XLSX
+    # members. Compare archive structure and every member payload.
+    with ZipFile(BytesIO(left)) as first, ZipFile(BytesIO(right)) as second:
+        assert first.namelist() == second.namelist()
+        for name in first.namelist():
+            lhs, rhs = first.read(name), second.read(name)
+            if name == "docProps/core.xml":
+                normalized = []
+                for raw in (lhs, rhs):
+                    root = ElementTree.fromstring(raw)
+                    for tag in ("created", "modified"):
+                        node = root.find(f"{{http://purl.org/dc/terms/}}{tag}")
+                        assert node is not None and node.text
+                        datetime.fromisoformat(node.text.replace("Z", "+00:00"))
+                        node.text = ""
+                    normalized.append(ElementTree.tostring(root))
+                lhs, rhs = normalized
+            assert lhs == rhs, name
+
+
 def test_order_ops_web_download_same_workbook_as_staff(export_env):
     client = export_env["client"]
     order_id = export_env["order_id"]
@@ -212,7 +235,7 @@ def test_order_ops_web_download_same_workbook_as_staff(export_env):
     _login_as(client, 6, 1)
     ops = client.get(url)
     assert ops.status_code == 200
-    assert ops.data == staff.data
+    _assert_same_workbook(ops.data, staff.data)
     assert "attachment" in ops.headers["Content-Disposition"]
     assert "资料待补" not in unquote(ops.headers["Content-Disposition"])
     assert label in client.get(detail).data

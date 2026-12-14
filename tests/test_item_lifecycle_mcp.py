@@ -7,21 +7,27 @@ Issue #75：已绑定分类同步、受限定价、无部分写入与越权拒�
 from __future__ import annotations
 
 import sqlite3
+from contextlib import closing
+from itertools import count
 
 import pytest
 
+import access_packages as access
 from blueprints import store_ordering_pure as sop
+from blueprints.canonical_pure import create_canonical_item
 from db import init_master_db, init_warehouse_db
-from mcp_server.infra.errors import ForbiddenError, ValidationError
+from mcp_server.infra.errors import ForbiddenError, NotFoundError, ValidationError
 from mcp_server.protocol.tools.item_lifecycle import (
     item_lifecycle_create_impl,
     item_lifecycle_delist_impl,
+    item_lifecycle_detail_impl,
+    item_lifecycle_list_impl,
     item_lifecycle_publish_impl,
     item_lifecycle_set_orderable_impl,
     item_lifecycle_set_source_impl,
     item_lifecycle_update_impl,
 )
-from mcp_server.service.auth import AuthContext, set_current_auth
+from mcp_server.service.auth import AuthContext, authenticate, set_current_auth
 from permissions_manifest import BUILTIN_PACKAGE_SIZES, ROLE_PACKAGES
 
 TS = "2026-12-01 08:00:00"
@@ -1054,3 +1060,332 @@ def test_category_only_store_write_waits_for_master(life_env, monkeypatch):
     assert updated["canonical"]["category_code"] == "PRODUCE_TOOL"
     assert observed["master_done"] is True
     assert observed["store_commit_before_master"] is False
+
+
+@pytest.fixture
+def managed_price_grants(life_env):
+    master = life_env["master"]
+    requests = count()
+
+    def change(action, payload):
+        result = access.change(
+            master, issuer=1, request_id=f"managed-price-{next(requests)}",
+            action=action, payload=payload, expected=access.preview(master, 1, action, payload),
+        )
+        assert result[0]["status"] == "applied"
+        return result
+
+    def bind(kind, subject_id, warehouse_id, field_codes, *, additional=()):
+        role, _ = change("create", {
+            "code": f"custom_price_{next(requests)}", "name": "Managed lifecycle price",
+            "tenant_id": 1, "codes": ["item.lifecycle.view", "item.lifecycle.update", *field_codes],
+        })
+        receipt, _ = change("bind", {
+            "role_id": role["role_id"], "version": 1, "kind": kind, "subject_id": subject_id,
+            "warehouse_id": warehouse_id, "channel": "actor" if kind == "user" else "mcp",
+            "starts_at": "2025-01-01T00:00:00Z", "expires_at": "2039-01-01T00:00:00Z",
+            "additional_warehouses": list(additional),
+        })
+        return receipt["binding_id"]
+
+    def actor(warehouse_id, *field_codes):
+        return bind("user", 6, warehouse_id, field_codes)
+
+    def token(*field_codes, additional=(2,)):
+        receipt, raw = change("issue", {"actor_id": 6, "name": "Managed lifecycle price"})
+        assert raw and authenticate(f"Bearer {raw}") is None
+        bind("agent", receipt["token_id"], 1, field_codes, additional=additional)
+        ctx = authenticate(f"Bearer {raw}")
+        assert ctx is not None and ctx.managed_access and ctx.bound_actor_id == 6
+        return ctx
+
+    def withdraw(binding_id):
+        change("withdraw", {"binding_id": binding_id, "version": 1})
+
+    actor(1)
+    actor(2)
+    return actor, token, withdraw
+
+
+@pytest.fixture
+def managed_price_items(life_env):
+    master = life_env["master"]
+    local, foreign = [
+        create_canonical_item(
+            master, name=f"Price fixture {name}", unit="件", category_code="PACKAGING",
+            unit_cost=5.5, selling_price=9.5,
+        )["id"]
+        for name in ("local", "foreign")
+    ]
+    with master:
+        master.executemany(
+            """INSERT INTO item_routing(tenant_id,canonical_id,fulfillment_warehouse_code,updated_at)
+               VALUES (1,?,?,?)""", [(local, DC, TS), (foreign, OTHER_DC, TS)],
+        )
+    for warehouse in (DC, STORE):
+        with closing(sqlite3.connect(life_env["paths"][warehouse])) as conn, conn:
+            conn.execute(
+                """INSERT INTO items(sku,name,unit,canonical_id,category_id,
+                                     unit_cost,selling_price,updated_at)
+                   VALUES ('PRICE-1','Price fixture','件',?,
+                           (SELECT id FROM categories WHERE canonical_code='PACKAGING'),5.5,9.5,?)""",
+                (local, TS),
+            )
+    return local, foreign
+
+
+@pytest.fixture(params=["unit_cost", "selling_price"])
+def managed_price_field(request):
+    if request.param == "unit_cost":
+        return "unit_cost", "selling_price", "item.lifecycle.cost", 5.5
+    return "selling_price", "unit_cost", "item.lifecycle.store_supply", 9.5
+
+
+def _managed_price_read(tool, ctx, local, foreign):
+    if tool == "list":
+        result = item_lifecycle_list_impl({}, ctx=ctx)
+        assert result["total"] == 1
+        assert [row["id"] for row in result["items"]] == [local]
+        return result["items"][0]
+    result = item_lifecycle_detail_impl({"canonical_id": local}, ctx=ctx)
+    assert result["source_warehouse_code"] == DC
+    assert {row["warehouse_code"] for row in result["bindings"]} == {DC, STORE}
+    with pytest.raises(NotFoundError, match="canonical_not_found"):
+        item_lifecycle_detail_impl({"canonical_id": foreign}, ctx=ctx)
+    return result["canonical"]
+
+
+@pytest.mark.parametrize("tool", ["list", "detail"])
+def test_managed_price_read_allows_field(tool, managed_price_items, managed_price_grants, managed_price_field):
+    actor, token, _ = managed_price_grants
+    field, other, code, original = managed_price_field
+    actor(1, code + ".view")
+    row = _managed_price_read(tool, token(code + ".view"), *managed_price_items)
+    assert row[field] == original
+    assert other not in row
+
+
+@pytest.mark.parametrize("tool", ["list", "detail"])
+def test_managed_price_read_redacts_field(tool, managed_price_items, managed_price_grants, managed_price_field):
+    actor, token, withdraw = managed_price_grants
+    field, other, code, _ = managed_price_field
+    source_grant = actor(1, code + ".view")
+    actor(2, code + ".view")
+    token_without_read = token()
+    token_with_read = token(code + ".view")
+
+    row = _managed_price_read(tool, token_without_read, *managed_price_items)
+    assert {field, other}.isdisjoint(row)
+    withdraw(source_grant)
+    row = _managed_price_read(tool, token_with_read, *managed_price_items)
+    assert {field, other}.isdisjoint(row)
+
+
+def _managed_price_update(ctx, cid, field, value, *, warehouses=(DC, STORE)):
+    return item_lifecycle_update_impl({
+        "canonical_id": cid, "warehouse_codes": list(warehouses), field: value,
+    }, ctx=ctx)
+
+
+def _managed_price_binding(receipt):
+    assert receipt["applied"]
+    binding, = receipt["bindings"]
+    assert binding["warehouse_code"] == DC
+    return binding
+
+
+def _assert_managed_price_redacted(receipt, field, other):
+    binding = _managed_price_binding(receipt)
+    for row in (receipt["canonical"], binding["before"], binding["after"], binding["changed"]):
+        assert {field, other}.isdisjoint(row)
+
+
+def test_managed_price_update_receipt_allows_read(managed_price_items, managed_price_grants, managed_price_field):
+    actor, token, _ = managed_price_grants
+    cid, _ = managed_price_items
+    field, other, code, original = managed_price_field
+    read, write = code + ".view", code + ".edit"
+    actor(1, read, write)
+    actor(2, write)
+
+    receipt = _managed_price_update(token(read, write), cid, field, original + 1)
+    binding = _managed_price_binding(receipt)
+    assert receipt["canonical"][field] == original + 1
+    assert binding["before"][field] == original
+    assert binding["after"][field] == binding["changed"][field] == original + 1
+    for row in (receipt["canonical"], binding["before"], binding["after"], binding["changed"]):
+        assert other not in row
+
+
+def test_managed_price_update_receipt_redacts_read(managed_price_items, managed_price_grants, managed_price_field):
+    actor, token, withdraw = managed_price_grants
+    cid, _ = managed_price_items
+    field, other, code, original = managed_price_field
+    read, write = code + ".view", code + ".edit"
+    actor(1, write)
+    actor(2, read, write)
+    source_read = actor(1, read)
+
+    receipt = _managed_price_update(token(write), cid, field, original + 1)
+    _assert_managed_price_redacted(receipt, field, other)
+    token_with_read = token(read, write)
+    withdraw(source_read)
+    receipt = _managed_price_update(token_with_read, cid, field, original + 2)
+    _assert_managed_price_redacted(receipt, field, other)
+
+
+def _managed_price_state(life_env, cid):
+    master = life_env["master"]
+    canonical = master.execute("SELECT * FROM canonical_items WHERE id=?", (cid,)).fetchone()
+    bindings = []
+    for warehouse in (DC, STORE):
+        with closing(sqlite3.connect(life_env["paths"][warehouse])) as conn:
+            conn.row_factory = sqlite3.Row
+            bindings.append(dict(conn.execute("SELECT * FROM items WHERE canonical_id=?", (cid,)).fetchone()))
+    # The first lifecycle mutation creates the audit table.
+    audit_table = master.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='item_lifecycle_audit'",
+    ).fetchone()
+    audits = master.execute("SELECT count(*) FROM item_lifecycle_audit").fetchone()[0] if audit_table else 0
+    return dict(canonical), *bindings, audits
+
+
+def test_managed_price_update_allows_write(life_env, managed_price_items, managed_price_grants, managed_price_field):
+    actor, token, _ = managed_price_grants
+    cid, _ = managed_price_items
+    field, other, code, original = managed_price_field
+    write = code + ".edit"
+    actor(1, write)
+    actor(2, write)
+    before_master, before_source, before_store, before_audits = _managed_price_state(life_env, cid)
+
+    receipt = _managed_price_update(token(write), cid, field, original + 1)
+    after_master, after_source, after_store, after_audits = _managed_price_state(life_env, cid)
+    assert after_master[field] == after_source[field] == original + 1
+    assert after_master[other] == before_master[other] and after_source[other] == before_source[other]
+    assert after_store == before_store and after_audits == before_audits + 1
+    _assert_managed_price_redacted(receipt, field, other)
+
+
+def test_managed_price_update_rejects_write(life_env, managed_price_items, managed_price_grants, managed_price_field):
+    actor, token, withdraw = managed_price_grants
+    cid, _ = managed_price_items
+    field, _, code, original = managed_price_field
+    read, write = code + ".view", code + ".edit"
+    source_grant = actor(1, write)
+    store_grant = actor(2, write)
+    before = _managed_price_state(life_env, cid)
+
+    def deny(ctx, error, *, warehouses=(DC, STORE)):
+        # The explicitly supplied field requires write authority even at its current value.
+        for value in (original, original + 1):
+            with pytest.raises(ForbiddenError, match=error):
+                _managed_price_update(ctx, cid, field, value, warehouses=warehouses)
+            assert _managed_price_state(life_env, cid) == before
+
+    deny(token(read), f"^forbidden_field:{field}$")
+    deny(token(write, additional=()), "^forbidden_warehouse$", warehouses=(DC,))
+    token_with_write = token(write)
+    withdraw(source_grant)
+    deny(token_with_write, f"^forbidden_actor_field:{field}$")
+    actor(1, write)
+    withdraw(store_grant)
+    deny(token_with_write, f"^forbidden_actor_field:{field}$")
+
+
+def test_managed_read_requires_authoritative_source_and_projects_fields(life_env):
+    from dataclasses import replace
+
+    from mcp_server.protocol.tools.canonical import canonical_list_impl
+
+    m = life_env["master"]
+
+    def change(operation, payload, *, suffix=""):
+        return access.change(
+            m, issuer=1, request_id=f"managed-life-{operation}{suffix}", reference="synthetic",
+            action=operation, payload=payload, expected=access.preview(m, 1, operation, payload),
+        )
+
+    local, foreign, origin, rehomed, unknown = [
+        create_canonical_item(m, name=f"Fixture {name}", unit="件", unit_cost=123.45,
+                              selling_price=234.56)["id"]
+        for name in ("local", "foreign", "origin", "rehomed", "unknown")
+    ]
+    with m:
+        m.executemany(
+            "INSERT INTO item_routing (tenant_id,canonical_id,fulfillment_warehouse_code,updated_at) VALUES (1,?,?,?)",
+            [(local, DC, TS), (foreign, OTHER_DC, TS), (rehomed, OTHER_DC, TS)],
+        )
+        m.executemany("INSERT INTO access_canonical_origins VALUES (?,?)", [(origin, DC), (rehomed, DC)])
+        m.execute("UPDATE warehouses SET db_path='/nonexistent/scoped-test.db' WHERE code=?", (OTHER_DC,))
+        m.executemany(
+            """INSERT INTO canonical_item_aliases(canonical_id,alias,warehouse_code,created_at)
+               VALUES (?,?,?,?)""",
+            [(local, "global alias", None, TS), (local, "visible store alias", STORE, TS),
+             (local, "foreign alias", OTHER_DC, TS)],
+        )
+    with sqlite3.connect(life_env["paths"][STORE]) as conn:
+        conn.execute(
+            """INSERT INTO items(sku,name,unit,canonical_id,category_id,updated_at)
+               VALUES ('Scoped-Binding','Fixture binding','件',?,(SELECT MIN(id) FROM categories),?)""",
+            (local, TS),
+        )
+    package, _ = change("create", {
+        "code": "custom_lifecycle_read", "name": "Scoped lifecycle read", "tenant_id": 1,
+        "codes": ["item.lifecycle.view"],
+    })
+    issue, token = change("issue", {"actor_id": 6, "name": "Managed reader"})
+    bind, _ = change("bind", {
+        "kind": "agent", "subject_id": issue["token_id"], "warehouse_id": 1, "channel": "mcp",
+        "role_id": package["role_id"], "version": 1, "additional_warehouses": [2, 4],
+        "starts_at": "2025-01-01T00:00:00Z", "expires_at": "2039-01-01T00:00:00Z",
+    })
+    assert bind["status"] == "applied"
+    ctx = authenticate(f"Bearer {token}")
+    assert ctx.managed_access
+    with pytest.raises(ForbiddenError, match="forbidden_canonical_scope"):
+        item_lifecycle_list_impl({}, ctx=ctx)
+
+    def bind_actor(warehouse_id):
+        receipt, _ = change("bind", {
+            "kind": "user", "subject_id": 6, "warehouse_id": warehouse_id, "channel": "actor",
+            "role_id": package["role_id"], "version": 1,
+            "starts_at": "2025-01-01T00:00:00Z", "expires_at": "2039-01-01T00:00:00Z",
+        }, suffix=f"-actor-{warehouse_id}")
+        return receipt["binding_id"]
+
+    def withdraw(binding_id, suffix):
+        change("withdraw", {"binding_id": binding_id, "version": 1}, suffix=suffix)
+
+    actor_dc = bind_actor(1)
+    result = item_lifecycle_list_impl({"q": "Fixture", "limit": 1}, ctx=ctx)
+    assert result["total"] == 2 and result["truncated"] and result["items"][0]["id"] == local
+    assert item_lifecycle_list_impl({"q": "Fixture", "offset": 1}, ctx=ctx)["items"][0]["id"] == origin
+    detail = item_lifecycle_detail_impl({"canonical_id": local}, ctx=ctx)
+    assert detail["source_warehouse_code"] == DC
+    assert detail["bindings"] == []
+    assert {alias["alias"] for alias in detail["canonical"]["aliases"]} == {"global alias"}
+    bind_actor(2)
+    detail = item_lifecycle_detail_impl({"canonical_id": local}, ctx=ctx)
+    assert [row["warehouse_code"] for row in detail["bindings"]] == [STORE]
+    assert {alias["alias"] for alias in detail["canonical"]["aliases"]} == {"global alias", "visible store alias"}
+    assert "unit_cost" not in detail["canonical"] and "selling_price" not in detail["canonical"]
+    actor_other = bind_actor(4)
+    assert item_lifecycle_list_impl({}, ctx=ctx)["total"] == 4
+    withdraw(actor_other, "-other-source")
+    for item_id in (foreign, rehomed, unknown, 987654):
+        with pytest.raises(NotFoundError, match="canonical_not_found"):
+            item_lifecycle_detail_impl({"canonical_id": item_id}, ctx=ctx)
+    for warehouses in (None, [], [STORE], [DC, "not-registered"]):
+        with pytest.raises(ForbiddenError, match="forbidden_canonical_scope"):
+            item_lifecycle_list_impl({}, ctx=replace(ctx, allowed_warehouses=warehouses))
+    with pytest.raises(ForbiddenError, match="forbidden_path"):
+        canonical_list_impl({}, ctx=ctx)
+
+    legacy = item_lifecycle_list_impl({"q": "Fixture"}, ctx=_ctx([DC]))
+    assert legacy["total"] == 5 and legacy["items"][0]["unit_cost"] == 123.45
+    withdraw(actor_dc, "-source")
+    with pytest.raises(ForbiddenError, match="forbidden_canonical_scope"):
+        item_lifecycle_list_impl({}, ctx=authenticate(f"Bearer {token}"))
+    withdraw(bind["binding_id"], "-token")
+    assert authenticate(f"Bearer {token}") is None

@@ -49,7 +49,7 @@ def receive_purchase(
     with master_connection(read_only=True) as master:
         actor, tenant_id = _resolve_write_actor(ctx, master, actor_id)
         _require_actor_permission(
-            master, actor, tenant_id, [code], "stock.purchase_receive",
+            master, actor, tenant_id, [code], "stock.purchase_receive", managed=ctx.managed_access,
         )
         wh_row = master.execute(
             "SELECT tenant_id FROM warehouses WHERE code=?", (code,),

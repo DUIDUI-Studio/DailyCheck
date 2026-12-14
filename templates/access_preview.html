@@ -1,0 +1,17 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>变更预览</h1>
+<p>操作 {{ action }}</p>
+<pre>{{ payload|tojson(indent=2) }}</pre>
+<pre>{{ state|tojson(indent=2) }}</pre>
+<form method="post" action="{{ url_for('access_admin.change') }}">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <input type="hidden" name="request_id" value="{{ request_id }}">
+  <input type="hidden" name="action" value="{{ action }}">
+  <input type="hidden" name="payload" value="{{ payload|tojson|forceescape }}">
+  <input type="hidden" name="expected" value="{{ state|tojson|forceescape }}">
+  <label>审计备注（可选） <input name="reference" maxlength="200"></label>
+  <button>确认变更</button>
+  <a href="{{ url_for('access_admin.index') }}">取消</a>
+</form>
+{% endblock %}

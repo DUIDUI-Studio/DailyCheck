@@ -27,6 +27,7 @@ from collections.abc import Callable
 
 from flask import abort, current_app, flash, g, redirect, request, url_for
 
+from access_packages import user_codes
 from config import ROLE_RANK
 from permissions_manifest import PERMISSION_CATALOG
 
@@ -91,7 +92,8 @@ def _resolve_permissions() -> frozenset[str]:
             """,
             (g.get("tenant_id") or 1, g.user["id"], g.warehouse["id"]),
         ).fetchall()
-        return frozenset(row[0] for row in rows)
+        dynamic = user_codes(master, g.user["id"], g.user["tenant_id"], g.warehouse["id"])
+        return frozenset(row[0] for row in rows) | dynamic
     except Exception as exc:  # noqa: BLE001 — fail-closed by design
         current_app.logger.warning("[permissions] resolve failed: %s", exc)
         return frozenset()
@@ -137,7 +139,7 @@ def _has_target_permission(
 
         master = get_master_db()
         user = master.execute(
-            "SELECT is_admin, tenant_id FROM users WHERE id=?", (user_id,),
+            "SELECT is_admin, tenant_id FROM users WHERE id=? AND is_active=1", (user_id,),
         ).fetchone()
         if user is None:
             return False
@@ -161,7 +163,15 @@ def _has_target_permission(
                 """,
                 (tenant_id, tenant_id, user_id, warehouse_code),
             ).fetchall()
-            cache[key] = frozenset(row[0] for row in rows)
+            warehouse = master.execute(
+                "SELECT id FROM warehouses WHERE tenant_id=? AND code=?",
+                (tenant_id, warehouse_code),
+            ).fetchone()
+            if warehouse is None:
+                return False
+            cache[key] = frozenset(row[0] for row in rows) | user_codes(
+                master, user_id, tenant_id, warehouse[0],
+            )
         return set(codes) <= cache[key]
     except Exception as exc:  # noqa: BLE001 — fail-closed by design
         current_app.logger.warning("[permissions] target resolve failed: %s", exc)

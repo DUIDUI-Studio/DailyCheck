@@ -61,4 +61,7 @@ def movements_list_impl(args: dict, *, ctx=None) -> list[dict]:
 
 def warehouse_list_impl(_args: dict, *, ctx=None) -> list[dict]:
     ctx = ctx if ctx is not None else _get_ctx()
+    # Path ACL was historically skipped; permission_codes mode still enforces inventory.view.
+    if ctx.permission_codes is not None and not check_path(ctx, "GET", "/api/v1/warehouses"):
+        raise ForbiddenError("forbidden_path")
     return svc_list_warehouses(ctx)

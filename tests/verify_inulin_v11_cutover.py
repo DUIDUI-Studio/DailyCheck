@@ -25,7 +25,7 @@ root = Path(os.environ["DAILYCHECK_DB_DIR"])
 with MonkeyPatch.context() as patch:
     env = build(root, patch)
     path = env["master_path"]
-    assert migrate_up(path, MIGRATIONS, root / "backups")[-1] == 10
+    assert migrate_up(path, MIGRATIONS[:10], root / "backups")[-1] == 10
     with closing(sqlite3.connect(path)) as conn, conn:
         conn.execute("PRAGMA foreign_keys=ON")
         conn.execute("INSERT INTO agent_tokens (id,name,token_hash,created_by,created_at) VALUES (87,'fixture','fixture-only',2,'fixture')")
@@ -44,7 +44,7 @@ MIGRATE = """
 from config import MASTER_DB
 from migrations import MIGRATIONS
 from migrations_runner import migrate_up
-assert migrate_up(MASTER_DB, MIGRATIONS, MASTER_DB.parent / "backups") == [11]
+assert migrate_up(MASTER_DB, MIGRATIONS[:11], MASTER_DB.parent / "backups") == [11]
 """
 
 WEB = """

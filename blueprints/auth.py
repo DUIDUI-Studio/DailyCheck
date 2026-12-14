@@ -28,9 +28,12 @@ from flask import (
 from werkzeug.security import check_password_hash
 
 import config
+from access_packages import user_warehouses
 from config import BASE_DIR
 from db import get_master_db
-from permissions import current_relative_path, require_login
+from permission_catalog import RD_READ_ENDPOINTS, RD_SCOPED_ACTIONS
+from permissions import current_permissions, current_relative_path, require_login
+from permissions_manifest import ROUTE_MATRIX, is_any, required_permissions
 from warehouse_paths import resolve_warehouse_path
 
 bp = Blueprint("auth", __name__)
@@ -103,7 +106,7 @@ def _warehouse_visible_to(master, user, wh) -> bool:
     return master.execute(
         "SELECT 1 FROM warehouse_users WHERE user_id=? AND warehouse_id=?",
         (user["id"], wh["id"]),
-    ).fetchone() is not None
+    ).fetchone() is not None or wh["id"] in user_warehouses(master, user["id"], user["tenant_id"])
 
 
 def _restore_last_warehouse(master, user) -> int | None:
@@ -178,6 +181,12 @@ def load_user_and_warehouse():
     if g.user is None:
         session.clear()
         return redirect(url_for("auth.login", next=current_relative_path()))
+    if not g.user["is_active"]:
+        session.clear()
+        g.user = None
+        if request.endpoint in PUBLIC_ENDPOINTS:
+            return None
+        abort(403)
 
     # P0-1 多租户 PoC：平台管理员（is_admin=1）跨租户；普通用户锁定本租户。
     g.tenant_id = g.user["tenant_id"]
@@ -212,13 +221,35 @@ def load_user_and_warehouse():
     # login detour and the warehouse-selection detour.
     if (
         request.endpoint not in PUBLIC_ENDPOINTS
-        and request.endpoint != "auth.warehouse_picker"
+        and request.endpoint not in {"auth.warehouse_picker", "access_admin.index"}
         and g.warehouse is None
         and request.method == "GET"
     ):
         return redirect(
             url_for("auth.warehouse_picker", next=current_relative_path())
         )
+
+    # A dynamic-only warehouse membership must never unlock legacy login-only
+    # inventory, report or ordering routes. Existing warehouse roles keep
+    # their established entry points and continue to use the view guards.
+    if (g.warehouse is not None and not g.user["is_admin"] and g.role is None
+            and request.endpoint not in PUBLIC_ENDPOINTS
+            and request.endpoint not in {"auth.warehouse_picker", "auth.warehouse_select", "core.land"}):
+        codes = current_permissions()
+        endpoint = request.endpoint or ""
+        if endpoint in RD_READ_ENDPOINTS or endpoint in RD_SCOPED_ACTIONS:
+            from blueprints.recipe_access import current_scopes
+
+            if current_scopes() or (
+                endpoint in RD_READ_ENDPOINTS and codes & {"recipe.rd.edit", "recipe.rd.approve"}
+            ):
+                return None
+            if endpoint in RD_READ_ENDPOINTS:
+                abort(403)
+        intent = ROUTE_MATRIX.get(endpoint)
+        required = required_permissions(intent) if intent else frozenset()
+        if not required or not (required & codes if is_any(intent) else required <= codes):
+            abort(403)
 
     return None
 
@@ -350,14 +381,14 @@ def warehouse_picker():
     else:
         # P0-1 多租户：非平台管理员只见本租户 + 有绑定关系的仓。
         # （绑定与租户双闸——脏数据里跨租户绑定也不可见。）
-        rows = master.execute(
-            """SELECT w.id, w.code, w.name
-               FROM warehouses w
-               JOIN warehouse_users wu ON wu.warehouse_id = w.id
-               WHERE wu.user_id = ? AND w.tenant_id = ?
-               ORDER BY w.id""",
-            (g.user["id"], g.user["tenant_id"]),
-        ).fetchall()
+        legacy_ids = {row[0] for row in master.execute(
+            "SELECT warehouse_id FROM warehouse_users WHERE user_id=?", (g.user["id"],),
+        )}
+        visible_ids = legacy_ids | set(user_warehouses(master, g.user["id"], g.user["tenant_id"]))
+        rows = [row for row in master.execute(
+            "SELECT id, code, name FROM warehouses WHERE tenant_id=? ORDER BY id",
+            (g.user["tenant_id"],),
+        ) if row["id"] in visible_ids]
     next_url = _safe_next(request.args.get("next")) or ""
     return render_template(
         "warehouse_picker.html",

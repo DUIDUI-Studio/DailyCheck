@@ -2341,7 +2341,7 @@ flowchart LR
 - **新增 items 列只加到 `migrate_warehouse_db_columns()`，不加进 `WAREHOUSE_SCHEMA`**（tests 断言 WAREHOUSE_SCHEMA 不含 is_orderable）。
 - **`init_master_db()`** 用 `fcntl.flock` 保护 gunicorn 多 worker 并发 ALTER。
 - **所有绕过 `get_warehouse_db()` 直连 sqlite3 的代码（CLI / 测试 / MCP）必须先调 migrate**。
-- **P0-6（2026-10-10 起）**：master.db 显式迁移走 `flask migrate status|up|down`（`migrations/__init__.py` 注册表 + `migrations_runner.py`，PRAGMA user_version 门控，每步前 sqlite3 backup API 热备到 `backups/migrations/`）。`init_master_db()` 幂等 ALTER 降级为兜底；**新 schema 变更一律加迁移条目**。回归 `tests/test_migration_runner.py`（9 用例）。当前 master 注册表到 **v11**（单行履约纠正审计和待对账收货保护）；仓库有独立的 v8 注册表。
+- **P0-6（2026-10-10 起）**：master.db 显式迁移走 `flask migrate status|up|down`（`migrations/__init__.py` 注册表 + `migrations_runner.py`，PRAGMA user_version 门控，每步前 sqlite3 backup API 热备到 `backups/migrations/`）。`init_master_db()` 幂等 ALTER 降级为兜底；**新 schema 变更一律加迁移条目**。回归 `tests/test_migration_runner.py`（9 用例）。当前 master 注册表到 **v13**（配方对象授权，包含 v12 的动态角色授权与 v11 的单行履约纠正及待对账收货保护）；仓库有独立的 v8 注册表。
 
 ---
 
@@ -2885,7 +2885,23 @@ flowchart TB
 
 ### 8.7 权限点（RBAC）精细化管理（2026-10-13 起）
 
-**模型**：角色 = **权限点集合**。36 个权限点目录（order 6 / stock 7 / item 10 / report 3 / recipe 2 / procurement 3 / admin 5）定义于 `permissions_manifest.py::PERMISSION_CATALOG`；14 个内置角色包（`ROLE_PACKAGES`）——阶梯包 `staff(10) ⊆ manager(18) ⊆ admin(19)`，旁支包 `viewer(3)` / `finance(4)` / `order_ops(4)` / `gene_ops(6)` / `gene_po(8)` / `gene_source(7)` / `gene_source_po(8)` / `gene_procurement(9)` / `item_ops(4)` / `rd_research(1)` / `rd_approver(1)`（`rank=NULL`，不参与阶梯）。`order_ops` 仅订单四点；既有 `gene_ops` 仅加 `order.receive` + `stock.purchase_receive`（不含采购单/来源/成本/售价，避免播种后自动扩权）；新动作按仓改绑旁支：`gene_po`（+`procurement.po.manage`+`procurement.cost.view`）、`gene_source`（+`procurement.source.register`）、`gene_source_po`（= gene_source ∪ `procurement.po.manage`，**不含**成本）、`gene_procurement`（三者全开）。采购成本只认 `procurement.cost.view`，不借用 `item.price.view`。各包均不含 `stock.restock` 与审批支付专权。`item_ops` 仅含 `item.lifecycle.create|update|publish|orderable`，用于 Gene 品项上线/发布/可订/下架；`update` 可在显式授权仓同步已绑定分类与受限定价（Issue #75），但不授予全局 `item.price.edit`、库存调整或 `admin.canonical.manage`。缺货停订/恢复仍走既有 `routing_*`。`rd_research` / `rd_approver` 分别承载研发草稿编辑与独立批准冻结。发货纯函数 `assert_ship_permission` 在历史 staff/manager/admin 阶梯之外，也接受显式 `order.ship` 授权；MCP 收货只认显式 `order.receive`（不走 Web manager/admin 硬编码）。**单一事实来源** `permissions_manifest.py` 被守卫 / 管理 UI / 测试四方共用（守卫用 `@require_permission`，测试用 `tests/test_route_permission_matrix.py` 校验覆盖与不变式）。
+[权限目录 v1 与动态授权](permission-catalog-v1.md) 在当前 Web 意图和 MCP 注册表上增加
+统一查询，并在同一 master 授权库增加版本化自定义包、仓店范围绑定、有效期和审计。
+既有角色模型与约束继续适用。动态绑定在每次请求重新查询，受管 MCP 凭证还要求有效的
+绑定账号及工具许可。受管生命周期读取按当前来源或受管建立记录过滤品项、数量与详情，
+并在读取仓库文件前按凭证和有效操作者的仓级权限交集缩小范围，并过滤仓专属别名。采购成本和供店价在
+读取及更新回执中也分别检查凭证与操作者的字段许可。受管价格写入要求操作者在来源仓
+和受影响仓各自持有该字段写权限，校验在主档、仓及审计写入之前。旧凭证继续沿用原有读取范围。研发对象绑定以现有主库配方版本为锚点，
+只在现有编辑、提交和批准入口解析对象权限。
+撤销预览列明仍有效的同配方或版本绑定和仓级权限。对象范围回归见
+`tests/test_recipe_access.py`。有效平台管理员确认当前授权预览后，配置和审计在同一事务写入。
+历史待办保留为未生效记录，可取消或经重新核实后另发新请求。业务单据审批和研发独立审批沿用原有守卫。
+目录中登记的旧 MCP 工具继续使用既有路径及仓库守卫。对应旧码不可进入动态角色包。
+`tests/test_mcp_permission_codes_auth.py` 逐工具验证既有路径许可、缺路径拒绝和后台不可分配。
+策略专属工具同样不可进入动态角色包，普通路径凭证和受管凭证的工具发现与调用均拒绝该组工具。
+`tests/test_item_lifecycle_mcp.py` 使用实际签发并绑定的受管凭证与操作账号，分别验证采购成本和供店价的列表、详情、更新回执投影，以及更新写入的权限交集和仓范围，并回读拒绝改价或提交原价前后的主库、仓库和审计状态。
+
+**模型**：角色 = **权限点集合**。权限点目录及内置包定义于 `permissions_manifest.py::PERMISSION_CATALOG`；14 个内置角色包（`ROLE_PACKAGES`）——阶梯包 `staff(10) ⊆ manager(18) ⊆ admin(19)`，旁支包 `viewer(3)` / `finance(4)` / `order_ops(4)` / `gene_ops(6)` / `gene_po(8)` / `gene_source(7)` / `gene_source_po(8)` / `gene_procurement(9)` / `item_ops(4)` / `rd_research(1)` / `rd_approver(1)`（`rank=NULL`，不参与阶梯）。`order_ops` 仅订单四点；既有 `gene_ops` 仅加 `order.receive` + `stock.purchase_receive`（不含采购单/来源/成本/售价，避免播种后自动扩权）；新动作按仓改绑旁支：`gene_po`（+`procurement.po.manage`+`procurement.cost.view`）、`gene_source`（+`procurement.source.register`）、`gene_source_po`（= gene_source ∪ `procurement.po.manage`，**不含**成本）、`gene_procurement`（三者全开）。采购成本只认 `procurement.cost.view`，不借用 `item.price.view`。各包均不含 `stock.restock` 与审批支付专权。`item_ops` 仅含 `item.lifecycle.create|update|publish|orderable`，用于 Gene 品项上线/发布/可订/下架；`update` 可在显式授权仓同步已绑定分类与受限定价（Issue #75），但不授予全局 `item.price.edit`、库存调整或 `admin.canonical.manage`。缺货停订/恢复仍走既有 `routing_*`。`rd_research` / `rd_approver` 分别承载研发草稿编辑与独立批准冻结。发货纯函数 `assert_ship_permission` 在历史 staff/manager/admin 阶梯之外，也接受显式 `order.ship` 授权；MCP 收货只认显式 `order.receive`（不走 Web manager/admin 硬编码）。**单一事实来源** `permissions_manifest.py` 被守卫 / 管理 UI / 测试四方共用（守卫用 `@require_permission`，测试用 `tests/test_route_permission_matrix.py` 校验覆盖与不变式）。
 
 **解析（`permissions.py::current_permissions()`）**：每请求一次 JOIN 查 master.db（`warehouse_users → roles → role_permissions`），结果缓存到 `g.perm_set`——**禁进程级缓存**（gunicorn 多 worker 会各自漂移）；**fail-closed**：任何异常 → 空集 → 403 + 日志；`is_admin=1` 返回全目录哨兵（超管直通）。未知角色 code（JOIN 空集）→ 403。
 
@@ -4232,6 +4248,7 @@ Issue #72 的入库读链路回归：`tests/mcp_server/test_data/test_warehouse.
 `tests/mcp_server/test_protocol/test_inbound_tools.py`（新目录；共享
 `tests/mcp_server/conftest.py` 的 `warehouse_db` 夹具）锁「MCP `restock_create`
 写入后 `restock_list` 立即读回」。
+受管凭证的入库读取用例另外验证独立读取权限和目标仓范围，缺任一条件均在打开仓库数据前拒绝。
 
 Issue #64 在 `tests/test_store_ordering_dc_route.py` 增加两条路由级回归：审批后 DC
 库存不变且 `/outbound` 解释「审批不锁库存」；发货后 `/outbound` 必须出现订单号、
@@ -4354,7 +4371,7 @@ flowchart TB
 
 **门店订单 MCP 变更（Issue #83）**：`tests/test_store_order_mcp_change.py` 使用隔离库签发并验证经典 token，走真实工具分发和序列化，覆盖预览无业务写入、提交与撤回重放、版本恢复、原仓与替换仓权限、待确认期间的发货限制，以及独立订货方接受或拒绝后的订单读回。
 
-**发货批次订货单 Excel（Issue #87）**：`tests/test_shipment_export_order_ops.py` 覆盖 `order_ops` Web 下载与 staff 同字节、跨仓/门店身份拒绝、MCP `store_order_shipment_export` 允许/越权/缺路径/`资料待补`/配置 503；`tests/test_shipment_export_isolate_up.py` 冒烟同提交验收入口；`tests/test_shipment_export_same_entry_docker.py` 冒烟同候选 Docker 双入口脚本、
+**发货批次订货单 Excel（Issue #87）**：`tests/test_shipment_export_order_ops.py` 覆盖 `order_ops` Web 下载与 staff 的 XLSX 成员内容一致（仅忽略生成时间元数据）、跨仓/门店身份拒绝、MCP `store_order_shipment_export` 允许/越权/缺路径/`资料待补`/配置 503；`tests/test_shipment_export_isolate_up.py` 冒烟同提交验收入口；`tests/test_shipment_export_same_entry_docker.py` 冒烟同候选 Docker 双入口脚本、
 `SHIPMENT_EXPORT_DOCKER_*` 导入时重绑独立端口/容器名，以及
 `docs/runbooks/shipment-export-web-mcp-parity.md` 正式配置口径。既有 `tests/test_store_ordering_dc_route.py` 发货导出用例仍覆盖 staff 阶梯与工作簿内容。
 

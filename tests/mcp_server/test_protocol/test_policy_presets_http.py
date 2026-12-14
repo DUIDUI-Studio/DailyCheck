@@ -1080,8 +1080,8 @@ def test_v8_upgrade_and_binding_triggers_preserve_legacy_metadata(mcp_test_env):
             "VALUES ('historical', 'existing-hash', NULL, 1, 'test', '[\"*\"]', '[\"*\"]', 'null')",
         )
     metadata = _db_update(master, "SELECT * FROM agent_tokens WHERE name='historical'")
-    assert migrate_up(master, MIGRATIONS, env["root"] / "migration-backup") == [9, 10, 11]
-    assert _db_update(master, "PRAGMA user_version") == (11,)
+    assert migrate_up(master, MIGRATIONS, env["root"] / "migration-backup") == [9, 10, 11, 12, 13]
+    assert _db_update(master, "PRAGMA user_version") == (13,)
     assert _db_update(master, "SELECT * FROM agent_tokens WHERE name='historical'") == metadata
     assert migrate_up(master, MIGRATIONS, env["root"] / "migration-backup") == []
     original_schema = _snapshot(env["root"])

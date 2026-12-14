@@ -76,7 +76,7 @@ def _resolve_write_actor(ctx: AuthContext, conn, actor_id: object) -> tuple[int,
 
 def _require_actor_permission(
     conn, actor_id: int, tenant_id: int,
-    warehouses: list[str], permission: str,
+    warehouses: list[str], permission: str, *, managed=False,
 ) -> None:
     """Bound non-admin actor must hold ``permission`` on every listed warehouse."""
     if not warehouses:
@@ -87,6 +87,11 @@ def _require_actor_permission(
         ).fetchone()
         if wh is None or int(wh["tenant_id"]) != tenant_id:
             raise ForbiddenError("forbidden_actor_permission")
+        if managed:
+            from access_packages import actor_codes
+
+            if permission in actor_codes(conn, actor_id, tenant_id, code):
+                continue
         if not ocp._has_permission(conn, actor_id, code, permission, tenant_id):
             raise ForbiddenError("forbidden_actor_permission")
 
@@ -268,6 +273,9 @@ def create_store_order(
     flow = str(flow_type or "").strip()
     if flow not in _CREATE_FLOWS:
         raise ValidationError("flow_type must be store_order or dc_transfer")
+    permission = "transfer.create" if flow == "dc_transfer" else "order.create"
+    if ctx.permission_codes is not None and permission not in ctx.permission_codes:
+        raise ForbiddenError(f"forbidden_permission:{permission}")
     if not isinstance(items, list) or not items:
         raise ValidationError("items required")
 
@@ -279,6 +287,7 @@ def create_store_order(
             if not source or not target:
                 raise ValidationError("from_warehouse_code and to_warehouse_code required")
             _require_warehouses(ctx, source, target)
+            _require_scope_tenant(conn, tenant_id, source, target)
             _require_actor_permission(
                 conn, actor, tenant_id, [source], "transfer.create",
             )
@@ -304,21 +313,23 @@ def create_store_order(
             conn, actor, tenant_id, [store], "order.create",
         )
         dc = str(dc_warehouse_code or "").strip() or None
+        parsed_items = _parse_create_items(items)
+        # Resolve all warehouse sources under the same write lock as cart/order
+        # changes. No cart rows are created or cleared on an authorization error.
+        conn.execute("BEGIN IMMEDIATE")
+        sources = {sop.get_routing(conn, item[0]) for item in parsed_items} \
+            if sop.multi_warehouse_enabled() else {dc}
+        if None in sources:
+            raise WriteError("create_rejected", "fulfillment warehouse is required for each item")
         if dc:
-            _require_warehouses(ctx, dc)
-        cart = sop.get_or_create_cart(conn, actor, store, dc)
-        sop.clear_cart(conn, cart["id"])
+            sources.add(dc)
+        _require_warehouses(ctx, *sources)
+        _require_scope_tenant(conn, tenant_id, *sources)
+        cart = sop.get_or_create_cart(conn, actor, store, dc, commit=False)
+        sop.clear_cart(conn, cart["id"], commit=False)
         try:
-            for raw in items:
-                if not isinstance(raw, dict):
-                    raise ValidationError("invalid items")
-                try:
-                    canonical_id = int(raw["canonical_id"])
-                    quantity = float(raw["quantity"])
-                except (KeyError, TypeError, ValueError) as exc:
-                    raise ValidationError("invalid items") from exc
-                unit = str(raw.get("unit") or "件")
-                sop.add_cart_item(conn, cart["id"], canonical_id, quantity, unit)
+            for canonical_id, quantity, unit in parsed_items:
+                sop.add_cart_item(conn, cart["id"], canonical_id, quantity, unit, commit=False)
             result = sop.submit_order(
                 conn,
                 cart["id"],
@@ -341,6 +352,28 @@ def create_store_order(
                 "status_history": [],
             }
         return {"applied": True, "replayed": False, **_shape_write_detail(result)}
+
+
+def _parse_create_items(items):
+    parsed = []
+    for raw in items:
+        if not isinstance(raw, dict):
+            raise ValidationError("invalid items")
+        try:
+            parsed.append((int(raw["canonical_id"]), float(raw["quantity"]),
+                           str(raw.get("unit") or "件")))
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ValidationError("invalid items") from exc
+    return parsed
+
+
+def _require_scope_tenant(conn, tenant_id, *codes):
+    for code in codes:
+        row = conn.execute(
+            "SELECT tenant_id FROM warehouses WHERE code=?", (code,),
+        ).fetchone()
+        if row is None or row[0] != tenant_id:
+            raise ForbiddenError("forbidden_warehouse")
 
 
 def receive_store_order(

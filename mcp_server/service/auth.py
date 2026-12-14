@@ -5,12 +5,14 @@ import contextvars
 import json
 import os
 import re
+import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 
 from werkzeug.security import check_password_hash
 
+from access_packages import MANAGED_TOKEN, agent_access
 from mcp_server.data.unit_of_work import master_connection, policy_master_connection
 from mcp_server.infra.errors import UnauthorizedError
 from mcp_server.service.policy import POLICY_TOKEN_PREFIX, BoundPolicy, load_binding
@@ -24,7 +26,7 @@ TOKEN_PREFIX_LEN = 8
 _SELECT_COLS = (
     "SELECT id, token_hash, revoked_at, allowed_read_paths_json, "
     "allowed_write_paths_json, allowed_warehouse_codes_json, rate_limit, "
-    "bound_actor_id "
+    "bound_actor_id, permission_codes_json "
     "FROM agent_tokens "
 )
 _BY_PREFIX = _SELECT_COLS + "WHERE token_prefix = ? AND revoked_at IS NULL"
@@ -51,6 +53,9 @@ class AuthContext:
     warehouse_base_dir: str | None = None  # Bot data root, independent of code/CWD.
     policy: BoundPolicy | None = None
     bound_actor_id: int | None = None  # Classic write tokens: non-admin operator.
+    # None = legacy path ACL; frozenset = option-A permission-code enforcement.
+    permission_codes: frozenset[str] | None = None
+    managed_access: bool = False
 
 
 def _authenticate_policy(raw: str) -> AuthContext | None:
@@ -103,28 +108,58 @@ def authenticate(authorization_header: str, *, allow_policy: bool = False) -> Au
         if row["token_hash"] is None:
             continue
         if check_password_hash(row["token_hash"], raw):
-            try:
-                read_paths = json.loads(row["allowed_read_paths_json"] or "[]")
-                write_paths = json.loads(row["allowed_write_paths_json"] or "[]")
-                wh_codes = json.loads(row["allowed_warehouse_codes_json"] or "null")
-            except (ValueError, TypeError):
-                continue
-            bound_raw = row["bound_actor_id"]
-            try:
-                bound_actor = int(bound_raw) if bound_raw is not None else None
-            except (TypeError, ValueError):
-                bound_actor = None
-            if bound_actor is not None and bound_actor <= 0:
-                bound_actor = None
-            return AuthContext(
-                token_id=row["id"],
-                allowed_read_paths=read_paths,
-                allowed_write_paths=write_paths,
-                allowed_warehouses=wh_codes,
-                rate_limit=row["rate_limit"],
-                bound_actor_id=bound_actor,
-            )
+            return _classic_context(row)
     return None
+
+
+def _string_list(value) -> bool:
+    return isinstance(value, list) and all(isinstance(entry, str) for entry in value)
+
+
+def _classic_context(row) -> AuthContext | None:
+    try:
+        read_paths = json.loads(row["allowed_read_paths_json"] or "[]")
+        write_paths = json.loads(row["allowed_write_paths_json"] or "[]")
+        warehouses = json.loads(row["allowed_warehouse_codes_json"] or "null")
+        if not _string_list(read_paths) or not _string_list(write_paths):
+            return None
+        if warehouses is not None and not _string_list(warehouses):
+            return None
+        actor = int(row["bound_actor_id"]) if row["bound_actor_id"] else None
+        raw_codes = row["permission_codes_json"]
+        managed = raw_codes == MANAGED_TOKEN
+        codes = None
+        if managed:
+            with master_connection(read_only=True) as conn:
+                live = conn.execute(
+                    "SELECT 1 FROM agent_tokens WHERE id=? AND revoked_at IS NULL",
+                    (row["id"],),
+                ).fetchone()
+                scope = agent_access(conn, row["id"], actor) if live and actor else None
+            if not scope or not all(scope):
+                return None
+            codes, warehouses = scope
+        elif raw_codes is not None:
+            from permission_catalog import VERSION
+            from permissions_manifest import PERMISSION_CATALOG
+
+            assigned = json.loads(raw_codes)
+            if isinstance(assigned, dict):
+                if set(assigned) != {"catalog_version", "codes"} or assigned["catalog_version"] != VERSION:
+                    return None
+                assigned = assigned["codes"]
+            if not isinstance(assigned, list) or any(
+                not isinstance(code, str) or code not in PERMISSION_CATALOG for code in assigned
+            ):
+                return None
+            codes = set(assigned)
+        return AuthContext(
+            row["id"], read_paths, write_paths, warehouses, row["rate_limit"],
+            bound_actor_id=actor, permission_codes=frozenset(codes) if codes is not None else None,
+            managed_access=managed,
+        )
+    except (ValueError, TypeError, sqlite3.DatabaseError):
+        return None
 
 
 def check_warehouse(ctx: AuthContext, warehouse_code: str) -> bool:
@@ -134,9 +169,60 @@ def check_warehouse(ctx: AuthContext, warehouse_code: str) -> bool:
     return warehouse_code in ctx.allowed_warehouses
 
 
+def _codes_allow(held: frozenset[str], required: tuple[str, ...], match: str) -> bool:
+    need = set(required)
+    if not need:
+        return False
+    if match == "any":
+        return bool(need & held)
+    return need <= held
+
+
+def _access_index():
+    """Lazy (method, path) → (codes, match) from registry; includes slash twins."""
+    from mcp_server.protocol.registry import REGISTRY
+
+    index: dict[tuple[str, str], tuple[tuple[str, ...], str]] = {}
+    for entry in REGISTRY:
+        if entry.policy_only or not entry.permission_codes:
+            continue
+        key = (entry.access.method, entry.access.path)
+        value = (entry.permission_codes, entry.permission_match)
+        if key in index and index[key] != value:
+            raise ValueError(f"ambiguous classic access contract: {key}")
+        index[key] = value
+        path = entry.access.path
+        if "<" not in path and not path.endswith("/"):
+            if path.startswith("/api/v1/store-orders") or path.startswith(
+                "/api/v1/item-lifecycle"
+            ):
+                index[(entry.access.method, path + "/")] = (
+                    entry.permission_codes,
+                    entry.permission_match,
+                )
+    return index
+
+
+_ACCESS_INDEX: dict[tuple[str, str], tuple[tuple[str, ...], str]] | None = None
+
+
 def check_path(ctx: AuthContext, method: str, path: str) -> bool:
-    """检查 (method, path) 是否在 token 白名单中。"""
+    """检查访问：permission_codes 非空时按工具权限点；否则 legacy path ACL。"""
+    if ctx.permission_codes is not None:
+        global _ACCESS_INDEX
+        if _ACCESS_INDEX is None:
+            _ACCESS_INDEX = _access_index()
+        hit = _ACCESS_INDEX.get((method, path))
+        if hit is None:
+            return False
+        required, match = hit
+        if not _codes_allow(ctx.permission_codes, required, match):
+            return False
+        if ctx.managed_access:
+            return True
+
     from mcp_server.agent_mpc_pure import path_matches
+
     paths = (
         ctx.allowed_write_paths if method != "GET"
         else ctx.allowed_read_paths

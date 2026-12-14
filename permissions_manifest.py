@@ -14,12 +14,34 @@
 from __future__ import annotations
 
 # ---------------------------------------------------------------------------
-# 权限点目录（36 点：order 6 / stock 7 / item 10 / report 3 / recipe 2 / procurement 3 / admin 5）
+# 权限点目录（存量、MCP 与独立字段权限；内置角色包保持不变）
 #   category  : 分组（UI 矩阵分域）
 #   risk      : 'normal' | 'sensitive' | 'critical'（UI 高亮 + 测试断言）
 #   description: 中文可读
 # ---------------------------------------------------------------------------
 PERMISSION_CATALOG: dict[str, dict[str, str]] = {
+    "order.view":              {"category": "order",  "risk": "normal",    "description": "门店订单 list/detail/变更方案只读（MCP token）"},
+    "order.change":            {"category": "order",  "risk": "sensitive", "description": "订单变更预览/提交/撤回（MCP token；操作者仍要 order.approve）"},
+    "stock.outbound.view":     {"category": "stock",  "risk": "normal",    "description": "出库记录只读（MCP）"},
+    "stock.restock.view":      {"category": "stock",  "risk": "normal",    "description": "入库记录只读（MCP）"},
+    "item.lifecycle.view":     {"category": "item",   "risk": "normal",    "description": "品项生命周期 list/detail（MCP）"},
+    "inventory.view":          {"category": "inventory", "risk": "normal", "description": "MCP/库存只读：仓列表、品项、流水"},
+    "consumption.view":        {"category": "consumption", "risk": "normal", "description": "消耗统计只读（MCP）"},
+    "forecast.view":           {"category": "forecast", "risk": "normal", "description": "需求预测只读（MCP）"},
+    "procurement.view":        {"category": "procurement", "risk": "normal", "description": "采购建议只读（MCP）"},
+    "canonical.view":          {"category": "canonical", "risk": "normal", "description": "主数据只读（MCP）"},
+    "canonical.create":        {"category": "canonical", "risk": "critical", "description": "新建主数据（MCP）"},
+    "canonical.update":        {"category": "canonical", "risk": "critical", "description": "更新主数据字段（MCP）"},
+    "canonical.claim":         {"category": "canonical", "risk": "sensitive", "description": "仓内品项认领到主数据（MCP）"},
+    "canonical.unclaim":       {"category": "canonical", "risk": "sensitive", "description": "解绑仓内品项与主数据（MCP）"},
+    "canonical.fanout":        {"category": "canonical", "risk": "critical", "description": "主数据扇出到多仓（MCP）"},
+    "canonical.resolve_conflict": {"category": "canonical", "risk": "critical", "description": "裁决主数据冲突（MCP）"},
+    "canonical.set_binding_active": {"category": "canonical", "risk": "sensitive", "description": "启停仓内绑定（MCP）"},
+    "wms.view":                {"category": "wms", "risk": "normal", "description": "外仓库存/单据只读（不含 document_lines）"},
+    "routing.view":            {"category": "routing", "risk": "normal", "description": "停订路由状态（策略通道对齐）"},
+    "routing.pause":           {"category": "routing", "risk": "critical", "description": "暂停原仓新订货"},
+    "routing.restore":         {"category": "routing", "risk": "critical", "description": "恢复原仓订货"},
+    "production.consumption.view": {"category": "production", "risk": "sensitive", "description": "生产耗料只读（策略通道对齐）"},
     # order.*
     "order.create":            {"category": "order",  "risk": "normal",    "description": "创建订货单（含购物车增删改）"},
     "order.approve":           {"category": "order",  "risk": "critical",  "description": "审批订货单（DC 侧 review）"},
@@ -58,6 +80,14 @@ PERMISSION_CATALOG: dict[str, dict[str, str]] = {
     # recipe.rd.* (source warehouse grants)
     "recipe.rd.edit":           {"category": "recipe", "risk": "normal", "description": "编辑研发配方草稿、提交审批及预览"},
     "recipe.rd.approve":        {"category": "recipe", "risk": "critical", "description": "独立批准并冻结研发配方"},
+
+    "recipe.rd.scoped.edit":    {"category": "recipe", "risk": "normal", "description": "编辑指定研发配方或提交指定版本"},
+    "recipe.rd.scoped.approve": {"category": "recipe", "risk": "critical", "description": "独立批准指定研发配方或版本"},
+    "item.lifecycle.cost.view": {"category": "item", "risk": "sensitive", "description": "查看品项采购成本"},
+    "item.lifecycle.cost.edit": {"category": "item", "risk": "critical", "description": "修改品项采购成本"},
+    "item.lifecycle.store_supply.view": {"category": "item", "risk": "sensitive", "description": "查看供店价"},
+    "item.lifecycle.store_supply.edit": {"category": "item", "risk": "critical", "description": "修改供店价"},
+    "wms.document.lines": {"category": "wms", "risk": "sensitive", "description": "按策略查看外仓单据行"},
 
     # admin.*（不进任何仓库角色包，仅平台超管）
     "admin.user.manage":       {"category": "admin",  "risk": "critical",  "description": "用户与绑定管理"},
@@ -184,6 +214,20 @@ PLATFORM_ONLY_PERMS: frozenset[str] = frozenset({
     "item.delete", "order.cancel.any",
 })
 
+# MCP token / 策略对齐点：进 catalog 与 agent_tokens.permission_codes_json，
+# 默认不进仓库角色包（角色包尺寸契约不变）。人侧写仍用既有 order.* / item.lifecycle.* 等。
+TOKEN_SCOPED_PERMS: frozenset[str] = frozenset({
+    "order.view", "order.change",
+    "stock.restock.view", "stock.outbound.view",
+    "inventory.view", "consumption.view", "forecast.view", "procurement.view",
+    "canonical.view", "canonical.create", "canonical.update", "canonical.claim",
+    "canonical.unclaim", "canonical.fanout", "canonical.resolve_conflict",
+    "canonical.set_binding_active",
+    "item.lifecycle.view", "wms.view",
+    "routing.view", "routing.pause", "routing.restore",
+    "production.consumption.view",
+})
+
 # ---------------------------------------------------------------------------
 # 路由意图 DSL
 # ---------------------------------------------------------------------------
@@ -211,6 +255,9 @@ def anyperm(*codes: str) -> str:
 ROUTE_MATRIX: dict[str, str] = {
     # ---- agent_tokens（平台超管；admin.token.manage 名义）----
     "agent_tokens.list_tokens": PLATFORM,
+    "access_admin.index": PLATFORM,
+    "access_admin.preview": PLATFORM,
+    "access_admin.change": PLATFORM,
     "agent_tokens.create_token": PLATFORM,
     "agent_tokens.revoke_token": PLATFORM,
     "inbound_sources.index": PLATFORM,
@@ -454,6 +501,8 @@ ROUTE_MATRIX: dict[str, str] = {
     "store_ordering.submit_order_route": perm("order.create"),
     "store_ordering.store_orders_list": LOGIN,
     "store_ordering.order_detail": LOGIN,
+    "store_ordering.correct_inulin_fulfillment": PLATFORM,
+    "store_ordering.release_inulin_receipt": PLATFORM,
     "store_ordering.new_order_change": LOGIN,  # fresh union endorsement in domain
     "store_ordering.create_order_change": LOGIN,
     "store_ordering.accept_order_change": LOGIN,  # fresh target-store decision policy

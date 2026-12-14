@@ -10,7 +10,7 @@ from starlette.concurrency import run_in_threadpool
 
 from mcp_server.infra.errors import ForbiddenError, McpError, ValidationError
 from mcp_server.protocol.registry import REGISTRY, get_policy_actions
-from mcp_server.service.auth import _current_auth
+from mcp_server.service.auth import _current_auth, check_path
 from mcp_server.service.policy import (
     MAX_SQLITE_ID,
     PRODUCTION_CONSUMPTION_READ,
@@ -47,6 +47,7 @@ _INPUT_SCHEMAS = {
 }
 _HANDLERS = {"items_detail": get_inventory, "store_order_list": list_orders}
 _POLICY_ONLY = {entry.name: entry for entry in REGISTRY if entry.policy_only}
+_CLASSIC = {entry.name: entry for entry in REGISTRY if not entry.policy_only}
 _INPUT_SCHEMAS.update({name: entry.tool.inputSchema for name, entry in _POLICY_ONLY.items()})
 _HANDLERS.update({name: entry.handler for name, entry in _POLICY_ONLY.items()})
 
@@ -106,6 +107,10 @@ def bind_policy_dispatch(server: Server, audit) -> None:
 
     async def list_tools(request):
         ctx = _current_auth.get()
+        if ctx is not None and ctx.managed_access:
+            tools = [entry.tool.model_copy(deep=True) for entry in _CLASSIC.values()
+                     if check_path(ctx, entry.access.method, entry.access.path)]
+            return types.ServerResult(types.ListToolsResult(tools=tools))
         if ctx is None or ctx.policy is None:
             return await legacy_list(request)
         return types.ServerResult(types.ListToolsResult(tools=_policy_tools(ctx.policy, actions)))
@@ -116,7 +121,11 @@ def bind_policy_dispatch(server: Server, audit) -> None:
         policy = ctx.policy if ctx is not None else None
         action = actions.get(name)
         if policy is None and name not in _POLICY_ONLY:
-            return await legacy_call(request)
+            entry = _CLASSIC.get(name)
+            if ctx is None or not ctx.managed_access or (
+                entry and check_path(ctx, entry.access.method, entry.access.path)
+            ):
+                return await legacy_call(request)
 
         started_ns = time.perf_counter_ns()
         fields = policy.fields(action) if policy is not None else ()

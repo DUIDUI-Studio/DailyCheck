@@ -96,6 +96,7 @@ def create_app() -> Flask:
         init_master_db()
 
     # Register blueprints.
+    from blueprints.access_admin import bp as access_admin_bp
     from blueprints.admin_suppliers import bp as admin_suppliers_bp
     from blueprints.agent_tokens import bp as agent_tokens_bp
     from blueprints.auth import bp as auth_bp
@@ -142,6 +143,7 @@ def create_app() -> Flask:
     app.register_blueprint(procurement_bp)
     app.register_blueprint(notifications_bp)
     app.register_blueprint(agent_tokens_bp)
+    app.register_blueprint(access_admin_bp)
     app.register_blueprint(inbound_sources_bp)
     app.register_blueprint(admin_suppliers_bp)
     app.register_blueprint(gene_procurement_bp)

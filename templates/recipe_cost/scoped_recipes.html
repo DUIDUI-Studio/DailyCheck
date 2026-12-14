@@ -1,0 +1,21 @@
+{% extends "recipe_cost/base_recipe.html" %}
+{% block title %}获授权配方{% endblock %}
+{% block recipe_content %}
+<h2>获授权{{ '冰激凌' if recipe_type == 'ic_recipe' else '出品' }}配方</h2>
+<ul>
+{% for row in rows %}
+  <li>{{ row.name }}
+    <a href="{{ url_for('recipe_cost.recipe_versions_history', recipe_type=recipe_type, recipe_id=row.id) }}">版本历史</a>
+    {% if row.can_edit %}
+      {% if recipe_type == 'ic_recipe' %}
+        <a href="{{ url_for('recipe_cost.ic_recipe_edit', ic_recipe_id=row.id) }}">编辑草稿</a>
+      {% else %}
+        <a href="{{ url_for('recipe_cost.recipe_edit', recipe_id=row.id) }}">编辑草稿</a>
+      {% endif %}
+    {% endif %}
+  </li>
+{% else %}
+  <li>此处没有获授权配方。</li>
+{% endfor %}
+</ul>
+{% endblock %}

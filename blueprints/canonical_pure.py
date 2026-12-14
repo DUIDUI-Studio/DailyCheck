@@ -816,6 +816,7 @@ def create_canonical_item(
     created_by: int | None = None,
     selling_price: float | None = None,
     unit_cost: float | None = None,
+    commit: bool = True,
 ) -> dict:
     """T4 —— 在 master 侧创建 canonical_items 行。
 
@@ -855,7 +856,8 @@ def create_canonical_item(
             "UPDATE canonical_items SET canonical_sku=? WHERE id=?",
             (final_sku, new_id),
         )
-        master_conn.commit()
+        if commit:
+            master_conn.commit()
     except Exception:
         master_conn.rollback()
         raise
@@ -2390,6 +2392,8 @@ def collect_bindings(
     read_only: bool = False,
     base_dir: str | None = None,
     warehouse_types: tuple[str, ...] = BINDING_STOREFRONT_ONLY,
+    warehouse_codes: tuple[str, ...] | None = None,
+    canonical_id: int | None = None,
 ) -> dict[str, list[dict]]:
     """T9 —— 跨仓收集 (warehouse_code, items.id, canonical_id, sku, name, unit)。
 
@@ -2404,11 +2408,16 @@ def collect_bindings(
     master_conn.row_factory = sqlite3.Row
     out: dict[str, list[dict]] = {}
     placeholders = ", ".join("?" for _ in warehouse_types)
+    conditions = [f"warehouse_type IN ({placeholders})"]
+    params = list(warehouse_types)
+    if warehouse_codes is not None:
+        if not warehouse_codes:
+            return out
+        conditions.append("code IN (" + ", ".join("?" for _ in warehouse_codes) + ")")
+        params.extend(warehouse_codes)
     wh_rows = master_conn.execute(
-        f"""SELECT code, db_path, warehouse_type FROM warehouses
-            WHERE warehouse_type IN ({placeholders})
-            ORDER BY code""",
-        list(warehouse_types),
+        "SELECT code, db_path, warehouse_type FROM warehouses WHERE "
+        + " AND ".join(conditions) + " ORDER BY code", params,
     ).fetchall()
     for wh in wh_rows:
         db_path = (resolve_warehouse_path(wh["db_path"], base_dir)
@@ -2423,12 +2432,12 @@ def collect_bindings(
             migrate_warehouse_db_columns(db_path)
         with sqlite3.connect(f"file:{db_path}?mode=ro" if read_only else db_path, uri=read_only) as conn:
             conn.row_factory = sqlite3.Row
+            clause, bindings = ("canonical_id = ?", (canonical_id,)) if canonical_id is not None else (
+                "canonical_id IS NOT NULL", (),
+            )
             rows = conn.execute(
-                """SELECT id, sku, name, unit, canonical_id,
-                          is_alias, canonical_status, is_store_exclusive,
-                          is_active
-                   FROM items
-                   WHERE canonical_id IS NOT NULL"""
+                "SELECT id, sku, name, unit, canonical_id, is_alias, canonical_status, "
+                "is_store_exclusive, is_active FROM items WHERE " + clause, bindings,
             ).fetchall()
             rows_out = []
             for r in rows:

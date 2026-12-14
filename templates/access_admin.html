@@ -1,0 +1,133 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>权限目录与授权</h1>
+<form method="get">
+  <label for="permission-search">按业务名称或权限点搜索</label>
+  <input id="permission-search" name="q" value="{{ query }}">
+  <button>搜索</button>
+  <a href="{{ url_for('access_admin.index', format='json') }}">目录 v{{ version }}（JSON）</a>
+</form>
+
+<h2>角色包</h2>
+{% for entry in roles %}
+<p>{{ entry.name }}（{{ entry.code }} · v{{ entry.version }}）
+  <a href="{{ url_for('access_admin.index', role=entry.id) }}">查看或修改</a>
+  <a href="{{ url_for('access_admin.index', role=entry.id, copy=1) }}">复制</a>
+</p>
+{% endfor %}
+<form method="post" action="{{ url_for('access_admin.preview') }}">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <input type="hidden" name="action" value="{{ 'edit' if role and role.id else 'create' }}">
+  {% if role and role.id %}
+  <input type="hidden" name="role_id" value="{{ role.id }}">
+  <input type="hidden" name="version" value="{{ role.version }}">
+  {% else %}
+  <label>租户 <select name="tenant_id" required>
+    {% for tenant in tenants %}<option value="{{ tenant.id }}">{{ tenant.name }}</option>{% endfor %}
+  </select></label>
+  <label>代号 <input name="code" value="{{ role.code if role else 'custom_' }}" required></label>
+  {% endif %}
+  <label>名称 <input name="name" value="{{ role.name if role else '' }}" required maxlength="80"></label>
+  <fieldset>
+    <legend>权限点</legend>
+    {% for code, meta in options %}
+    <div>
+      {% if meta.configurable_channels %}
+      <label><input type="checkbox" name="codes" value="{{ code }}" {% if code in role_codes %}checked{% endif %}>
+        {{ meta.description }} <small>{{ code }} · {{ meta.configurable_channels|join(' / ') }}</small>
+      </label>
+      {% else %}
+      {{ meta.description }} <small>{{ code }} · {{ meta.channel_exception or '沿用现有签发入口' }}</small>
+      {% endif %}
+      {% if meta.depends_on %}<small>依赖 {% for code in meta.depends_on %}{{ label(code) }}{% if not loop.last %} / {% endif %}{% endfor %}</small>{% endif %}
+    </div>
+    {% endfor %}
+  </fieldset>
+  <button>预览角色包</button>
+</form>
+
+<h2>签发受管 Agent 凭证</h2>
+<form method="post" action="{{ url_for('access_admin.preview') }}">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <input type="hidden" name="action" value="issue">
+  <label>名称 <input name="name" required maxlength="80"></label>
+  <label>操作账号 <select name="actor_id" required>
+    {% for user in users %}<option value="{{ user.id }}">{{ user.username }}（{{ user.id }}）</option>{% endfor %}
+  </select></label>
+  <button>预览签发</button>
+</form>
+
+<h2>分配角色包</h2>
+<form method="post" action="{{ url_for('access_admin.preview') }}">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <input type="hidden" name="action" value="bind">
+  <label>角色包 <select name="package" required>
+    {% for entry in roles %}<option value="{{ entry.id }}:{{ entry.version }}">{{ entry.name }} v{{ entry.version }}</option>{% endfor %}
+  </select></label>
+  <label>对象类型 <select name="kind"><option value="user">用户</option><option value="agent">Agent</option></select></label>
+  <label>用户 <select name="user_id">
+    {% for user in users %}<option value="{{ user.id }}">{{ user.username }}（{{ user.id }}）</option>{% endfor %}
+  </select></label>
+  <label>凭证 <select name="agent_id">
+    {% for token in tokens %}<option value="{{ token.id }}">{{ token.name }}（{{ token.id }}）</option>{% endfor %}
+  </select></label>
+  <label>渠道 <select name="channel"><option value="web">Web</option><option value="actor">MCP 操作账号</option><option value="mcp">MCP 凭证</option></select></label>
+  <label>仓店 <select name="warehouse_id" required>
+    {% for wh in warehouses %}<option value="{{ wh.id }}">{{ wh.name }}（{{ wh.code }}）</option>{% endfor %}
+  </select></label>
+  <label>其他仓店（仅 Agent） <select name="additional_warehouses" multiple>
+    {% for wh in warehouses %}<option value="{{ wh.id }}">{{ wh.name }}（{{ wh.code }}）</option>{% endfor %}
+  </select></label>
+  <label>研发对象范围 <select name="rd_scope">
+    <option value="">无对象限定</option>
+    <option value="recipe">该配方</option>
+    <option value="version">仅该版本</option>
+  </select></label>
+  <label>研发配方版本 <select name="anchor_version_id">
+    <option value="">选择现有研发版本</option>
+    {% for item in recipe_versions %}
+    <option value="{{ item.id }}">{{ item.code }} · {{ item.recipe_name or ('冰激凌配方' if item.recipe_type == 'ic_recipe' else '出品配方') }} #{{ item.recipe_id }} V{{ item.version }} · 版本记录 #{{ item.id }}</option>
+    {% endfor %}
+  </select></label>
+  <p>品牌范围不可配置。当前仓店没有可独立校验的品牌授权数据。</p>
+  <label>生效时间 <input type="text" name="starts_at" value="{{ now }}" required></label>
+  <label>截止时间 <input type="text" name="expires_at" placeholder="2026-12-31T12:00:00Z" required></label>
+  <button>预览分配</button>
+</form>
+
+<h2>绑定与撤销</h2>
+{% for row in bindings %}
+<form method="post" action="{{ url_for('access_admin.preview') }}">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <input type="hidden" name="action" value="withdraw">
+  <input type="hidden" name="binding_id" value="{{ row.id }}">
+  <input type="hidden" name="version" value="{{ row.version }}">
+  <p>#{{ row.id }} · {{ row.name }} · {{ row.subject_kind }} #{{ row.subject_id }} · {{ row.channel }} · {{ row.code }}
+  {% if row.scope_kind %}· {{ '配方' if row.scope_kind == 'recipe' else '版本' }} · 版本记录 #{{ row.anchor_version_id }}{% endif %}
+  · {{ row.starts_at }} — {{ row.expires_at }} ·
+  {% if row.withdrawn_at %}已撤销 {{ row.withdrawn_at }}
+  {% elif row.expires_at <= now %}已过期
+  {% elif row.starts_at > now %}未生效 <button>预览撤销</button>
+  {% else %}有效 <button>预览撤销</button>{% endif %}</p>
+</form>
+{% endfor %}
+
+<h2>办理记录</h2>
+{% for row in history %}
+<details>
+  <summary>{{ row.created_at }} · {% if row.request_ref %}{{ row.request_ref }} · {% endif %}{{ row.action }} · {{ row.status }} · 办理人 #{{ row.actor_id }}</summary>
+  <pre>{{ row.preview|tojson(indent=2) if row.preview is mapping else row.preview }}</pre>
+  {% if row.result %}<pre>{{ row.result }}</pre>{% endif %}
+  {% if row.status == 'pending' %}
+  <p>历史待办，未生效。请核实对象、权限和范围后重新预览并提交。</p>
+  <pre>{{ row.payload }}</pre>
+  <form method="post" action="{{ url_for('access_admin.change') }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <input type="hidden" name="request_id" value="{{ row.request_id }}">
+    <input type="hidden" name="decision" value="cancel">
+    <button>取消待办</button>
+  </form>
+  {% endif %}
+</details>
+{% endfor %}
+{% endblock %}

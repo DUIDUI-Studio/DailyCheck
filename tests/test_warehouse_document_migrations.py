@@ -251,7 +251,7 @@ def test_target_master_future_missing_schema_cli(tmp_path, monkeypatch):
     from migrations.order_changes import registered_up as master_order_changes_up
     from migrations.routing_stockout import registered_up as master_routing_stockout_up
     from migrations.warehouse import up_document_lines
-    assert [m[0] for m in MIGRATIONS] == list(range(1, 12))
+    assert [m[0] for m in MIGRATIONS] == list(range(1, 14))
     master_migrations = {version: up for version, _, up, _ in MIGRATIONS}
     assert master_migrations[8] is master_feedback_receipts_up
     assert master_migrations[9] is master_mcp_policy_presets_up

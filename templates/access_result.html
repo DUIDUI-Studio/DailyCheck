@@ -1,0 +1,17 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>办理结果</h1>
+{% if result.status == 'pending' %}
+<p>历史待办，未生效。请核实当前条件后重新预览并提交。</p>
+{% elif result.status == 'cancelled' %}
+<p>已取消待办。</p>
+{% else %}
+<p>已完成。</p>
+{% endif %}
+<pre>{{ result|tojson(indent=2) }}</pre>
+{% if token %}
+<p>凭证仅显示一次，绑定生效后方可使用。</p>
+<code>{{ token }}</code>
+{% endif %}
+<p><a href="{{ url_for('access_admin.index') }}">回到权限管理</a></p>
+{% endblock %}

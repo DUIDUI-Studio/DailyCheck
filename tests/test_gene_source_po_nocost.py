@@ -328,3 +328,48 @@ def test_revise_unpriced_draft_allows_item_change(nocost_env):
     assert float(row[1]) == 2.0
     assert row[2] == "袋" and float(row[3]) == 2.0
     assert row[4] is None
+
+
+def test_dynamic_po_authority_no_cost_and_revoke_preserves_existing_role(nocost_env):
+    """Replay a synthetic active grant; approval admission is exercised separately."""
+    from contextlib import closing
+
+    import access_packages as access
+
+    client = nocost_env["client"]
+    master = sqlite3.connect(nocost_env["master"])
+    master.row_factory = sqlite3.Row
+    with closing(master) as conn:
+        with conn:
+            role_id = conn.execute(
+                """INSERT INTO roles(code,tenant_id,name,created_at)
+                   VALUES ('custom_po_nocost',1,'Synthetic no-cost PO','fixture')""",
+            ).lastrowid
+            conn.execute("INSERT INTO access_packages VALUES (?,1)", (role_id,))
+            conn.execute("INSERT INTO role_permissions VALUES (?,'procurement.po.manage')", (role_id,))
+            binding_id = conn.execute(
+                """INSERT INTO access_bindings
+                   (role_id,subject_kind,subject_id,warehouse_id,channel,starts_at,expires_at)
+                   VALUES (?,'user',2,1,'web','2025-01-01T00:00:00Z','2039-01-01T00:00:00Z')""",
+                (role_id,),
+            ).lastrowid
+        nocost_env["login"](2, nocost_env["pilot_id"])
+        assert client.get("/procurement/orders").status_code == 200
+        assert b'name="unit_cost"' not in client.get("/procurement/orders/new").data
+        created = client.post("/procurement/orders/new", data={
+            "supplier_id": str(nocost_env["supplier_id"]), "item_id": "1", "quantity": "2",
+            "unit": "件", "factor": "1", "unit_cost": "99.99", "line_no": "01",
+        }, follow_redirects=True)
+        assert created.status_code == 200 and b"99.99" not in created.data
+        assert conn.execute("SELECT unit_cost FROM purchase_order_lines ORDER BY id DESC").fetchone()[0] is None
+        nocost_env["login"](2, nocost_env["ctrl_id"])
+        assert client.get("/procurement/orders").status_code == 403
+        nocost_env["login"](2, nocost_env["pilot_id"])
+        payload = {"binding_id": binding_id, "version": 1}
+        access.change(
+            conn, issuer=1, request_id="withdraw-no-cost-po", reference="fixture",
+            action="withdraw", payload=payload, expected=access.preview(conn, 1, "withdraw", payload),
+        )
+        assert client.get("/procurement/orders").status_code == 403
+        assert client.get("/procurement/sources").status_code == 200
+        assert client.get("/procurement/inbound").status_code == 200
