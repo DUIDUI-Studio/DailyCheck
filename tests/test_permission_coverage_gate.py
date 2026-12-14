@@ -10,15 +10,19 @@ actual ``check``/``main`` plumbing end to end.
 """
 from __future__ import annotations
 
+import base64
 import json
 import re
+import shutil
 import subprocess
 import sys
 import textwrap
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
+from scripts.ci import candidate_binding, merge_group, trusted_producer
 from scripts.ci import permission_coverage as gate
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -85,7 +89,7 @@ def entry(**overrides):
         "permission": "order.approve",
         "web_endpoint": "store.bulk_approve",
         "mcp_tool": None,
-        "absent_channel_reason": "Web-only：审批仅在管理台操作，MCP 暂不开放（独审已确认）",
+        "absent_channel_reason": "Web-only：审批仅在管理台操作，MCP 暂不开放",
         "admin_configurable": True,
         "tests": {"positive": ["tests/test_store.py::test_bulk_approve_allow"],
                   "negative": ["tests/test_store.py::test_bulk_approve_deny"]},
@@ -610,20 +614,157 @@ def test_hook_lives_in_pinned_required_report_producer():
     assert "runner.capture(candidate, binding, kind, args.context," in producer
 
 
-def test_exact_review_of_channel_exception_is_independent_and_current():
-    head = "a" * 40
-    original = body(entry())
-    marker = gate.exception_review_marker(original)
-    assert marker is not None
-    review = {"state": "APPROVED", "commit_id": head, "body": marker,
-              "author_association": "MEMBER", "user": {"id": 2, "type": "User"}}
-    assert gate.has_exception_review([review], head, 1, marker)
-    assert not gate.has_exception_review([review], "b" * 40, 1, marker)
-    assert not gate.has_exception_review([review], head, 2, marker)
-    assert not gate.has_exception_review([review, dict(review, state="DISMISSED")], head, 1, marker)
-    changed = gate.exception_review_marker(body(entry(absent_channel_reason="新的审批原因")))
-    assert changed is not None
-    assert not gate.has_exception_review([review], head, 1, changed)
+@pytest.mark.parametrize(("event", "case"), [
+    ("pull_request", "valid"), ("merge_group", "valid"),
+    ("pull_request", "mapping"), ("merge_group", "mapping"),
+    ("pull_request", "reason"), ("merge_group", "reason"),
+    ("pull_request", "test"), ("merge_group", "test"),
+    ("pull_request", "head"), ("pull_request", "body"),
+    ("merge_group", "head"), ("merge_group", "body"),
+    ("merge_group", "epoch"), ("merge_group", "candidate"),
+])
+def test_required_reports_use_automatic_coverage(repo, monkeypatch, capsys, event, case):
+    base = git(repo, "rev-parse", "HEAD")
+    add_valid_feature(repo)
+    head = git(repo, "rev-parse", "HEAD")
+    tested = head
+    if event == "merge_group":
+        git(repo, "checkout", "-q", "main")
+        git(repo, "merge", "--no-ff", "-qm", "queue integration", head)
+        tested = git(repo, "rev-parse", "HEAD")
+    declaration = body(entry(absent_channel_reason=None) if case == "reason" else entry())
+    if case == "mapping":
+        declaration = ""
+    evidence = json.loads((repo / "reports/pytest-evidence.json").read_text())
+    if case == "test":
+        evidence["passed_nodeids"].remove("tests/test_store.py::test_bulk_approve_deny")
+
+    binding = {"CI_BASE_SHA": base, "tested_sha": tested}
+    envelope = {"binding": binding, "text": "test output", "evidence": evidence}
+    upstream = {"envelope": envelope, "producer": {}, "obligations": {"docs_only": False}}
+    event_file = repo / "event.json"
+    event_payload = {
+        "pull_request": {"number": 42, "head": {"sha": head, "ref": "feature"}, "body": declaration}
+    }
+    original = {}
+    if event == "merge_group":
+        repository = {"id": merge_group.REPOSITORY_ID, "node_id": merge_group.REPOSITORY_NODE,
+                      "full_name": merge_group.REPOSITORY}
+        group_ref = "refs/heads/gh-readonly-queue/main/fixture"
+        event_payload = {"action": "checks_requested", "repository": repository, "merge_group": {
+            "head_sha": tested, "head_ref": group_ref, "base_sha": base, "base_ref": "refs/heads/main",
+        }}
+        member = {
+            "number": 42, "node_id": "PR_fixture", "base_sha": base, "head_sha": head,
+            "head_ref": "feature", "body_sha256": merge_group.digest(declaration),
+            "queue_entry_id": "entry", "position_at_creation": 1, "integration_sha": tested,
+        }
+        original = {
+            "version": 1, "repository": merge_group.REPOSITORY, "repository_id": merge_group.REPOSITORY_ID,
+            "repository_node_id": merge_group.REPOSITORY_NODE, "queue_id": "queue",
+            "subject_entry_id": "entry", "subject_pr_number": 42, "creation_base_sha": base,
+            "group_sha": tested, "tree_sha": git(repo, "rev-parse", "HEAD^{tree}"),
+            "parents": [base, head], "expected_predecessor_sha": base, "group_ref": group_ref,
+            "event_delivery_id": "1", "members": [member],
+        }
+    event_file.write_text(json.dumps(event_payload))
+    manifest_path = "scripts/ci/producer_manifest.json"
+    manifest = (ROOT / manifest_path).read_bytes()
+    authority = repo / "authority"
+    for path in [manifest_path, *json.loads(manifest)["files"]]:
+        dest = authority / path
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(ROOT / path, dest)
+    for package in ("scripts", "scripts/ci", "scripts/agent_framework"):
+        (authority / package / "__init__.py").touch()
+    for key, value in {
+        "CI_ROOT": str(repo),
+        "CI_EVENT": event,
+        # The hosted producer sets these. Let monkeypatch restore them on exit.
+        "GIT_CONFIG_COUNT": "0",
+        "GIT_CONFIG_KEY_0": "",
+        "GIT_CONFIG_VALUE_0": "",
+        "CI_RUN_ID": "1",
+        "GITHUB_EVENT_PATH": str(event_file),
+        "CI_PRODUCER_MANIFEST_BLOB": trusted_producer.blob_id(manifest),
+        "NATIVE_TEST_B64": base64.b64encode(json.dumps(upstream).encode()).decode(),
+        "UPSTREAM_RESULT": "success",
+        "UPSTREAM_MEMBER_MANIFEST_B64": base64.b64encode(json.dumps(original).encode()).decode(),
+    }.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setenv("NATIVE_QUEUE_READ_TOKEN", "pr-metadata-only")
+    if event == "merge_group":
+        # Change the simulated live facts only after the real permission check has run.
+        coverage_finished = False
+        check = gate.check
+
+        def check_then_change_live_facts(*args, **kwargs):
+            nonlocal coverage_finished
+            result = check(*args, **kwargs)
+            coverage_finished = True
+            return result
+
+        class Reader(merge_group.QueueReader):
+            def entries(self):
+                queue = "rebuilt" if coverage_finished and case == "epoch" else "queue"
+                current = head if coverage_finished and case == "candidate" else tested
+                return queue, [{"id": "entry", "headCommit": {"oid": current},
+                                "pullRequest": {"number": 42}}]
+
+            def public_pr(self, number):
+                current = base if coverage_finished and case == "head" else head
+                text = declaration + "\nChanged outside the declaration."
+                if not coverage_finished or case != "body":
+                    text = declaration
+                identity = {"id": merge_group.REPOSITORY_ID}
+                return {"number": number, "node_id": "PR_fixture",
+                        "head": {"sha": current, "repo": identity},
+                        "base": {"repo": identity}, "body": text}
+
+        monkeypatch.setattr(gate, "check", check_then_change_live_facts)
+        monkeypatch.setattr(merge_group, "QueueReader", Reader)
+        monkeypatch.setenv("CI_MEMBER_MANIFEST", "")
+    else:
+        live_head = base if case == "head" else head
+        live_body = declaration + "\nEdited outside the declaration." if case == "body" else declaration
+        monkeypatch.setattr(merge_group, "QueueReader", lambda token: SimpleNamespace(
+            public_pr=lambda _number: {"head": {"sha": live_head}, "body": live_body}))
+
+    class ReportGenerationReached(Exception):
+        pass
+
+    def capture(_candidate, _binding, kind, _context, _argv, _env, **_kwargs):
+        assert kind == "report-generate"
+        raise ReportGenerationReached
+
+    monkeypatch.chdir(repo)
+    monkeypatch.setattr(trusted_producer, "AUTHORITY", authority)
+    monkeypatch.setattr(candidate_binding, "binding", lambda: binding)
+    monkeypatch.setattr(trusted_producer, "snapshot", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(trusted_producer, "ensure_approved_runtime", lambda *_: "fixture-image")
+    monkeypatch.setattr(trusted_producer, "DockerCapture", lambda *_args, **_kwargs:
+                        SimpleNamespace(capture=capture))
+    monkeypatch.setattr(trusted_producer, "attest", lambda *_: upstream)
+    monkeypatch.setattr(trusted_producer, "validate_producer", lambda *_: None)
+
+    args = SimpleNamespace(context="agent-framework-reports", docker="docker",
+                           docker_config=None, docker_host=None)
+    if case == "valid":
+        with pytest.raises(ReportGenerationReached):
+            trusted_producer.job(args)
+    elif case in {"head", "body", "epoch", "candidate"}:
+        message = "permission coverage PR head or body changed"
+        if event == "merge_group":
+            message = "member changed during CI" if case in {"head", "body"} else "group rebuilt/dequeued"
+        with pytest.raises(ValueError, match=message):
+            trusted_producer.job(args)
+    else:
+        with pytest.raises(ValueError, match="permission coverage gate failed"):
+            trusted_producer.job(args)
+        diagnostic = {"mapping": "lacks coverage declaration",
+                      "reason": "absent channel without explicit reason",
+                      "test": "test_bulk_approve_deny"}
+        assert diagnostic[case] in capsys.readouterr().out
 
 
 def test_required_jobs_unchanged_two_checks():
@@ -763,7 +904,6 @@ def test_conditional_fields_cover_multiple_codes_without_a_global_tool_grant(ctx
     assert assess(disc, context, root, declaration)[0] == []
     plain = {key: value for key, value in declaration.items() if key != "field_conditions"}
     assert set(gate.requested_coverage_tests([body(declaration)])) == PASSED
-    assert gate.exception_review_marker(body(declaration)) != gate.exception_review_marker(body(plain))
     findings, _ = assess(disc, context, root, plain)
     assert sum("new permission code not covered" in finding for finding in findings) == 2
 
@@ -825,11 +965,10 @@ def authority(request, monkeypatch):
     return disc, declaration
 
 
-def test_existing_authority_accepts_unchanged_tool_only_with_reviewed_declaration(ctx, authority):
+def test_existing_authority_accepts_unchanged_tool_with_matching_declaration(ctx, authority):
     context, root = ctx
     disc, declaration = authority
     assert assess(disc, context, root, declaration)[0] == []
-    assert gate.exception_review_marker(body(declaration))
     plain = {key: value for key, value in declaration.items() if key != "existing_authority"}
     assert any("missing admin configurability" in f for f in assess(disc, context, root, plain)[0])
 

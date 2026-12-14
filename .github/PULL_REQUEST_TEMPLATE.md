@@ -53,6 +53,7 @@ DailyCheck PR 模板 v4（2026-10-24）
 ## Checklist
 
 - [ ] MCP 影响评估已填写，工具台账/文档一致性与影响门禁通过
+- [ ] 适用时填写 [业务权限覆盖声明](https://github.com/DUIDUI-Studio/DailyCheck/blob/main/docs/agent-framework/ci-affected-tests-adoption.md#业务权限覆盖门禁)，附渠道、适用边界及允许与拒绝用例的完整 nodeid
 - [ ] 报告 01 全部 R 条目已消解（表格内无未消解红叉）
 - [ ] ruff 0 告警（仅改动文件）
 - [ ] pytest 零新增失败（对比 `tests/known_failures.txt` 基线；清单只许收缩不许扩张）

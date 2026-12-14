@@ -1,11 +1,11 @@
 """C4 merge-admission: permission coverage for newly added business actions.
 
 This gate runs inside the existing required ``agent-framework-reports`` check
-(via ``check_reports.py``); it is not a new optional check. It judges only what
+(via the trusted producer). It judges only what
 the candidate introduces relative to the main merge-base (B...H), so a compatible
 baseline is never retroactively failed.
 
-Design contract (see docs/agent-framework/permission-coverage.md):
+Design contract (see docs/agent-framework/ci-affected-tests-adoption.md):
 
 * New business actions/entrypoints are discovered INDEPENDENTLY of any
   self-declared list, from four real boundaries:
@@ -20,8 +20,8 @@ Design contract (see docs/agent-framework/permission-coverage.md):
   channel, a coherent Web/MCP mapping, runtime admin configurability (not a mere
   test declaration), positive AND negative tests, and sensitive-field /
   warehouse-isolation tests when those boundaries apply.
-* Reviewed Web-only / MCP-only exceptions are allowed only with an explicit,
-  non-placeholder reason plus test evidence.
+* Web-only / MCP-only declarations require an explicit, non-placeholder reason
+  and test evidence.
 * It reuses the real MCP ledger reader and PR impact parser helpers
   (``check_mcp_impact``), the trusted test selector (``select_affected_tests``)
   and the same-run pytest evidence / known-failure baseline. It never imports
@@ -634,34 +634,6 @@ def declaration(body: str) -> list[dict[str, Any]] | None:
 # Test-execution verification against the same-run evidence + trusted selection.
 # ---------------------------------------------------------------------------
 
-def exception_review_marker(body: str) -> str | None:
-    entries = declaration(body) or []
-    exceptions = [entry for entry in entries if entry["channel"] != "web+mcp" or _extended(entry)]
-    if not exceptions:
-        return None
-    payload = json.dumps(exceptions, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
-    return "Permission-Coverage-Review: " + hashlib.sha256(payload.encode()).hexdigest()
-
-
-def has_exception_review(reviews, head: str, author_id: int, marker: str) -> bool:
-    decisions = {}
-    for review in reviews:
-        user = review.get("user") or {}
-        if type(user.get("id")) is not int or user["id"] == author_id:
-            continue
-        if user.get("type") != "User" or review.get("author_association") not in {
-            "OWNER", "MEMBER", "COLLABORATOR"
-        }:
-            continue
-        if review.get("state") in {"APPROVED", "CHANGES_REQUESTED", "DISMISSED"}:
-            decisions[user["id"]] = review
-    return any(
-        review["state"] == "APPROVED" and review.get("commit_id") == head
-        and marker in (review.get("body") or "").splitlines()
-        for review in decisions.values()
-    )
-
-
 def requested_coverage_tests(bodies) -> list[str]:
     nodeids: set[str] = set()
     for body in bodies:
@@ -981,7 +953,7 @@ def assess(body: str, disc: dict[str, Any], ctx: dict[str, Any] | None,
             findings.append(f"new Web entrypoint lacks coverage declaration: {endpoint}")
     if disc["dynamic_registration"]:
         limits.append("add_url_rule dynamic registration cannot be statically resolved; "
-                      "declare the endpoint explicitly and verify registration by review")
+                      "use a statically discoverable route registration")
         findings.append("add_url_rule added; static coverage cannot confirm registration")
     covered_perms = {e["permission"] for e in entries}
     required_fields, required_authority, unsupported_fields = _required_mappings(disc)
@@ -1037,7 +1009,7 @@ def assess(body: str, disc: dict[str, Any], ctx: dict[str, Any] | None,
                 and permission not in after["tool_codes"].get(mcp_tool, ())):
             findings.append(f"declared permission contradicts MCP tool authorization: {mcp_tool}")
 
-        # Absent channel needs an explicit reviewed reason.
+        # Absent channel needs an explicit declared reason.
         if channel != "web+mcp" and not meaningful(entry["absent_channel_reason"]):
             findings.append(f"absent channel without explicit reason: {action}")
 
@@ -1083,7 +1055,7 @@ def assess(body: str, disc: dict[str, Any], ctx: dict[str, Any] | None,
         impl = _impl_lines_for(action, channel, disc)
         if impl is None:
             limits.append(f"implementation lines unscannable for {action}; boundary absence "
-                          "relies on the explicit reviewed reason, not a static proof")
+                          "relies on the explicit declared reason, not a static proof")
         for key, tokens in (("sensitive_fields", SENSITIVE_TOKENS),
                             ("warehouse_isolation", WAREHOUSE_TOKENS)):
             boundary = entry[key]
