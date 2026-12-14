@@ -102,6 +102,38 @@ REGISTRY = "mcp_server/protocol/registry.py"
 POLICY_DISPATCH = "mcp_server/protocol/policy.py"
 POLICY_SERVICE = "mcp_server/service/policy.py"
 FIELD_SERVICE = "mcp_server/service/item_lifecycle.py"
+FIELD_HANDLERS = "mcp_server/protocol/tools/item_lifecycle.py"
+AUTH_PARSER = "mcp_server/service/auth.py"
+PROTOCOL_SERVER = "mcp_server/protocol/server.py"
+ACCESS_PACKAGES = "access_packages.py"
+FIELD_ACTOR = "mcp_server/service/store_order_writes.py"
+TOOL_PACKAGE = "mcp_server/protocol/tools/__init__.py"
+SERVICE_PACKAGE = "mcp_server/service/__init__.py"
+REGISTRY_CORE = "13eaabc6e06e0c251e4fad13f7fa815401806141f6f824c396e57b70ead346ed"
+# Exact app 5bf1a51. These files bind the reviewed path checks, service calls,
+# both field polarities and the shared legacy/managed credential parser.
+FIELD_RUNTIME = {
+    FIELD_HANDLERS: "bcc17a2e87663790cb1eff21b1c9be736e524291",
+    FIELD_SERVICE: "5bcaa9ac6c6d45a87ce7083a7eed1d69d20c276f",
+    AUTH_PARSER: "991c4fff059d72d29322335d22f448faa6a0f1c1",
+    PROTOCOL_SERVER: "29a5ae2dc831fa5e805818128e9f8ba9d58ac6dd",
+    POLICY_DISPATCH: "26fd62969c1517727e5e338b55464fa26f2b3a0b",
+    ACCESS_PACKAGES: "a8bb6925c63b853e6dfc5d5e45c7d36fa54ff931",
+    FIELD_ACTOR: "8b433a339aefc03a102babac5220a38b615273da",
+    TOOL_PACKAGE: "bde8a8b135448f15557b84bfb425865e1bf73db5",
+    SERVICE_PACKAGE: "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+}
+FIELD_PATHS = {
+    "item_lifecycle_list": ("GET", "/api/v1/item-lifecycle"),
+    "item_lifecycle_detail": ("GET", "/api/v1/item-lifecycle/<id>"),
+    "item_lifecycle_update": ("POST", "/api/v1/item-lifecycle/<id>/update"),
+}
+AUTH_CONFIG = {"WEB_CODES", "MCP_CODES", "ACTOR_CODES", "RD_SCOPED_CODES",
+               "RD_SCOPED_ACTIONS", "ORDER_ACTOR_CODES", "FIELD_GRANTS",
+               "POLICY_CODES", "DEPENDENCIES", "VERSION"}
+SHARED_RUNTIME = {AUTH_PARSER, POLICY_DISPATCH, PROTOCOL_SERVER, ACCESS_PACKAGES, TOOL_PACKAGE, SERVICE_PACKAGE}
+SHARED_AUTHORITY = SHARED_RUNTIME | {"permissions.py", "blueprints/agent_tokens.py",
+                                     "blueprints/agent_token_policies.py"}
 LIFECYCLE_TOOLS = {
     "item_lifecycle_list": ("item.lifecycle.view", {"read"}),
     "item_lifecycle_detail": ("item.lifecycle.view", {"read"}),
@@ -330,12 +362,13 @@ def _file_routes(root: Path, ref: str, source_path: str) -> set[tuple[str, str]]
     return routes
 
 
-def _registry_bindings(root: Path, ref: str, *, require_grants: bool) -> dict[str, tuple]:
+def _registry_bindings(root: Path, ref: str, *, require_grants: bool) -> tuple[dict, dict, str | None]:
     """Read only the two registry forms used by the baseline and the app."""
     if not _git(root, "ls-tree", "--name-only", ref, "--", REGISTRY).strip():
-        return {}
+        return {}, {}, None
     module = ast.parse(_git(root, "show", f"{ref}:{REGISTRY}"))
     assignments = {}
+    core = []
     for stmt in module.body:
         if (isinstance(stmt, ast.Assign) and len(stmt.targets) == 1
                 and isinstance(stmt.targets[0], ast.Name)
@@ -344,6 +377,9 @@ def _registry_bindings(root: Path, ref: str, *, require_grants: bool) -> dict[st
             if name in assignments:
                 raise _ManifestError(f"duplicate MCP registry declaration: {name}")
             assignments[name] = stmt.value
+        else:
+            core.append(stmt)
+    core_digest = hashlib.sha256(ast.dump(ast.Module(body=core, type_ignores=[])).encode()).hexdigest()
     registrations = assignments.get("REGISTRY")
     if isinstance(registrations, ast.Call) and ast.dump(registrations) == ast.dump(
         ast.parse("_apply_permission_grants(_REGISTRY_BASE)", mode="eval").body
@@ -363,7 +399,12 @@ def _registry_bindings(root: Path, ref: str, *, require_grants: bool) -> dict[st
         raise _ManifestError("unsupported static MCP registry")
     routing_factory = next((stmt for stmt in module.body
                             if isinstance(stmt, ast.FunctionDef) and stmt.name == "_routing_entry"), None)
+    field_imports = [item for stmt in module.body if isinstance(stmt, ast.ImportFrom)
+                     and stmt.level == 0 and stmt.module == "mcp_server.protocol.tools"
+                     for item in stmt.names if (item.asname or item.name) == "item_lifecycle"]
+    field_import = len(field_imports) == 1 and field_imports[0].name == "item_lifecycle"
     bindings = {}
+    field_routes = {}
     for call in registrations.elts:
         if not isinstance(call, ast.Call) or not isinstance(call.func, ast.Name):
             raise _ManifestError("unsupported MCP registration")
@@ -384,12 +425,18 @@ def _registry_bindings(root: Path, ref: str, *, require_grants: bool) -> dict[st
             })
             policy_only = _eval(values.get("policy_only", ast.Constant(False)), {})
             factory = None
+            access = values.get("access")
+            if (field_import and name in FIELD_PATHS and "handler" in values
+                    and isinstance(access, ast.Call) and isinstance(access.func, ast.Name)
+                    and access.func.id == "AccessContract" and len(access.args) >= 3):
+                field_routes[name] = (ast.unparse(values["handler"]),
+                                      *(_eval(arg, {}) for arg in access.args[:3]))
         else:
             raise _ManifestError("unsupported MCP registration factory")
         if not isinstance(name, str) or name in bindings or type(policy_only) is not bool:
             raise _ManifestError("invalid or duplicate MCP registration")
         bindings[name] = (ast.dump(call), factory, action, policy_only)
-    return bindings
+    return bindings, field_routes, core_digest
 
 
 def discover(root: Path, merge_base: str, head: str, *, extended: bool = False) -> dict[str, Any]:
@@ -400,10 +447,6 @@ def discover(root: Path, merge_base: str, head: str, *, extended: bool = False) 
     after["configurable"] = _authorization_values(
         root, head, CATALOG_CONFIG, {"WEB_CODES", "MCP_CODES", "RD_SCOPED_CODES", "RD_SCOPED_ACTIONS"},
     )
-    grants = _authorization_values(
-        root, head, TOOL_CONFIG, {"TOOL_GRANTS"}, strict=extended
-    ).get("TOOL_GRANTS", {})
-    after["tool_codes"] = {tool: codes for tool, (codes, _) in grants.items()}
     added = _added_lines_by_file(root, merge_base, head)
 
     new_endpoints = set(after["route_matrix"]) - set(before["route_matrix"])
@@ -420,21 +463,34 @@ def discover(root: Path, merge_base: str, head: str, *, extended: bool = False) 
             endpoint for endpoint, _ in _file_routes(root, head, path) - _file_routes(root, merge_base, path)
         )
         dynamic |= any(ADD_URL_RULE.search(line) is not None for line in added.get(path, ()))
-    if extended:
-        after.update(_authorization_values(root, head, CATALOG_CONFIG, {
-            "WEB_CODES", "MCP_CODES", "ACTOR_CODES", "RD_SCOPED_CODES",
-            "RD_SCOPED_ACTIONS", "ORDER_ACTOR_CODES", "FIELD_GRANTS", "POLICY_CODES",
-            "DEPENDENCIES",
-        }, strict=True))
+    scoped_codes = set(LEGACY_TOOL_GRANTS) | set(POLICY_TOOL_GRANTS) | {
+        code for _, read, write in LIFECYCLE_FIELDS.values() for code in (read, write)
+    }
+    # A missing declaration cannot switch off discovery for an applicable code.
+    authority_change = bool(scoped_codes & (before["catalog"].keys() | after["catalog"].keys()))
+    authority_change = authority_change and impact.requires_assessment(changed)
+    if not (extended or authority_change) and new_perms:
+        # New field codes outside the reviewed map must fail closed too.
+        point_config = _authorization_values(root, head, CATALOG_CONFIG, {"FIELD_GRANTS"})
+        after.update(point_config)
+    if extended or authority_change:
+        for snapshot, ref in ((before, merge_base), (after, head)):
+            snapshot.update(_authorization_values(root, ref, CATALOG_CONFIG, AUTH_CONFIG, strict=True))
+            snapshot["grants"] = _authorization_values(
+                root, ref, TOOL_CONFIG, {"TOOL_GRANTS"}, strict=True
+            ).get("TOOL_GRANTS")
+            snapshot["registry_bindings"], snapshot["field_routes"], snapshot["registry_core"] = _registry_bindings(
+                root, ref, require_grants=ref == head
+            )
         after.update(_authorization_values(
             root, head, FIELD_SERVICE, {"_PRICE_READ_CODES", "_PRICE_WRITE_CODES"}, strict=True
         ))
-        before["registry_bindings"] = _registry_bindings(root, merge_base, require_grants=False)
-        after["registry_bindings"] = _registry_bindings(root, head, require_grants=True)
-        before["grants"] = _authorization_values(
-            root, merge_base, TOOL_CONFIG, {"TOOL_GRANTS"}, strict=True
-        ).get("TOOL_GRANTS")
-        after["grants"] = grants
+        present = set(_git(root, "ls-tree", "-r", "--name-only", head, "--", *FIELD_RUNTIME).splitlines())
+        after["runtime_blobs"] = {path: _blob(root, head, path) for path in FIELD_RUNTIME if path in present}
+        grants = after["grants"] or {}
+    else:
+        grants = _authorization_values(root, head, TOOL_CONFIG, {"TOOL_GRANTS"}).get("TOOL_GRANTS", {})
+    after["tool_codes"] = {tool: codes for tool, (codes, _) in grants.items()}
     return {
         "before": before, "after": after,
         "base": merge_base, "head": head,
@@ -694,6 +750,92 @@ def _admin_configurable(permission: str, channel: str, after: dict[str, Any], we
     return permission in after["catalog"] and {"web": web, "mcp": mcp, "web+mcp": web and mcp}[channel]
 
 
+def _field_route_matches(tool: str, disc: dict) -> bool:
+    record = disc["ledger_after"].get(tool, {})
+    access = record.get("access", {})
+    method, path = FIELD_PATHS[tool]
+    handler = f"{tool}_impl"
+    return (
+        disc["after"]["runtime_blobs"] == FIELD_RUNTIME
+        and disc["after"]["registry_core"] == REGISTRY_CORE
+        and disc["after"]["field_routes"].get(tool) == (f"item_lifecycle.{handler}", method, path, "handler")
+        and record.get("handler") == f"mcp_server.protocol.tools.item_lifecycle:{handler}"
+        and record.get("mode") == ("read" if method == "GET" else "write")
+        and (access.get("method"), access.get("path"), access.get("path_enforcement")) == (method, path, "handler")
+    )
+
+
+def _field_codes(config: dict) -> set[str]:
+    return {value for key in ("read", "write", "managed_actor_read", "managed_actor_write")
+            if (value := config.get(key)) is not None}
+
+
+def _code_authority(code: str, snapshot: dict) -> tuple:
+    return (
+        snapshot["catalog"].get(code), code in snapshot["platform_only"], snapshot.get("VERSION"),
+        tuple(key for key in ("WEB_CODES", "MCP_CODES", "ACTOR_CODES", "RD_SCOPED_CODES")
+              if code in snapshot.get(key, ())),
+        tuple(key for key, value in snapshot.get("RD_SCOPED_ACTIONS", {}).items() if value == code),
+        tuple(key for key, value in snapshot.get("POLICY_CODES", {}).items() if value == code),
+        tuple(key for key, codes in snapshot.get("ORDER_ACTOR_CODES", {}).items() if code in codes),
+        tuple(key for key, codes in snapshot["packages"].items() if code in codes),
+        tuple((key, intent) for key, intent in snapshot["route_matrix"].items() if code in intent_permissions(intent)),
+        tuple((key, config) for key, config in snapshot.get("FIELD_GRANTS", {}).items() if code in _field_codes(config)),
+        snapshot.get("DEPENDENCIES", {}).get(code),
+        {tool: grant for tool, grant in (snapshot.get("grants") or {}).items() if code in grant[0]},
+    )
+
+
+def _required_mappings(disc: dict) -> tuple[set, set, set]:
+    """Find applicability independently of the PR body, including existing codes."""
+    before, after = disc["before"], disc["after"]
+    changes = set(disc["changed_paths"])
+    registered_codes = before["catalog"].keys() | after["catalog"].keys()
+    shared_changed = (bool(SHARED_AUTHORITY & changes)
+                      or before.get("registry_core") != after.get("registry_core"))
+    field_changed = shared_changed or bool(FIELD_RUNTIME.keys() & changes)
+    policy_changed = shared_changed or POLICY_SERVICE in changes
+
+    def code_changed(code):
+        return code in disc["new_perms"] or _code_authority(code, before) != _code_authority(code, after)
+
+    def tool_changed(tool):
+        old = disc.get("ledger_before", {}).get(tool)
+        current = disc["ledger_after"].get(tool)
+        handlers = {(r.get("handler") or "").split(":", 1)[0].replace(".", "/") + ".py"
+                    for r in (old, current) if r}
+        return (
+            bool(handlers & changes) or old != current
+            or before.get("registry_bindings", {}).get(tool) != after.get("registry_bindings", {}).get(tool)
+            or (before.get("grants") or {}).get(tool) != (after.get("grants") or {}).get(tool)
+        )
+
+    fields = {(tool, field, operation, code)
+              for field, (_, read, write) in LIFECYCLE_FIELDS.items()
+              for operation, code in (("read", read), ("write", write)) if code in registered_codes
+              for tool, (_, operations) in LIFECYCLE_TOOLS.items() if operation in operations
+              and (field_changed or code_changed(code) or tool_changed(tool))}
+    legacy = {(tool, code, "legacy_tool_grant")
+              for code, tools in LEGACY_TOOL_GRANTS.items() if code in registered_codes
+              for tool in tools if shared_changed or code_changed(code) or tool_changed(tool)}
+    policy = {(tool, code, "policy_only")
+              for code, (tool, _) in POLICY_TOOL_GRANTS.items() if code in registered_codes
+              and (policy_changed or code_changed(code) or tool_changed(tool))}
+    known_fields = {(field, operation, code) for field, (_, read, write) in LIFECYCLE_FIELDS.items()
+                    for operation, code in (("read", read), ("write", write))}
+    known_codes = {code for _, _, code in known_fields}
+    unsupported = {
+        (field, operation, code)
+        for field, config in after.get("FIELD_GRANTS", {}).items()
+        for operation in ("read", "write")
+        for code in (config.get(operation), config.get(f"managed_actor_{operation}"))
+        if (field, operation, code) not in known_fields
+        and (code in disc["new_perms"] or (code in known_codes
+             and config != before.get("FIELD_GRANTS", {}).get(field)))
+    }
+    return fields, legacy | policy, unsupported
+
+
 def _field_matches(entry: dict, condition: dict, disc: dict) -> bool:
     after = disc["after"]
     tool = entry["mcp_tool"]
@@ -707,6 +849,7 @@ def _field_matches(entry: dict, condition: dict, disc: dict) -> bool:
         entry["channel"] == "mcp" and entry["admin_configurable"]
         and code == {"read": read, "write": write}[operation] and operation in operations
         and registration is not None and registration[2:] == (None, False)
+        and _field_route_matches(tool, disc)
         and entry["permission"] == base_code
         and after["grants"].get(tool) == ((base_code,), "all")
         and field_config.get("channels") == ["mcp"]
@@ -737,6 +880,9 @@ def _existing_authority_matches(entry: dict, disc: dict, root: Path) -> bool:
     authority = entry["existing_authority"]
     before, after = disc["before"], disc["after"]
     if (entry["channel"] != "mcp" or entry["admin_configurable"]
+            or after["registry_core"] != REGISTRY_CORE
+            or any(after["runtime_blobs"].get(path) != FIELD_RUNTIME[path]
+                   for path in SHARED_RUNTIME)
             or not meaningful(entry.get("non_delegable_reason")) or code not in after["catalog"]
             or code in after["platform_only"]
             or any(code in after.get(key, ()) for key in ("WEB_CODES", "MCP_CODES", "ACTOR_CODES",
@@ -838,6 +984,9 @@ def assess(body: str, disc: dict[str, Any], ctx: dict[str, Any] | None,
                       "declare the endpoint explicitly and verify registration by review")
         findings.append("add_url_rule added; static coverage cannot confirm registration")
     covered_perms = {e["permission"] for e in entries}
+    required_fields, required_authority, unsupported_fields = _required_mappings(disc)
+    covered_fields = set()
+    covered_authority = set()
 
     for action, entry in declared.items():
         channel = entry["channel"]
@@ -879,8 +1028,11 @@ def assess(body: str, disc: dict[str, Any], ctx: dict[str, Any] | None,
                 findings.append(f"web+mcp action identity must match an endpoint or tool: {action}")
 
         existing_authority = "existing_authority" in entry
-        if existing_authority and not _existing_authority_matches(entry, disc, root):
-            findings.append(f"existing MCP authority does not match frozen authority: {action} ({permission})")
+        if existing_authority:
+            if _existing_authority_matches(entry, disc, root):
+                covered_authority.add((mcp_tool, permission, entry["existing_authority"]["kind"]))
+            else:
+                findings.append(f"existing MCP authority does not match frozen authority: {action} ({permission})")
         if (not existing_authority and mcp_tool in ledger
                 and permission not in after["tool_codes"].get(mcp_tool, ())):
             findings.append(f"declared permission contradicts MCP tool authorization: {mcp_tool}")
@@ -921,6 +1073,7 @@ def assess(body: str, disc: dict[str, Any], ctx: dict[str, Any] | None,
             seen.add(identity)
             if _field_matches(entry, field, disc):
                 covered_perms.add(field["permission"])
+                covered_fields.add((mcp_tool, *identity, field["permission"]))
             else:
                 findings.append(f"field condition does not match runtime authorization: {subject}")
             findings.extend(f"{subject}: {problem}"
@@ -948,6 +1101,12 @@ def assess(body: str, disc: dict[str, Any], ctx: dict[str, Any] | None,
         if not meaningful(entry["evidence"]) and not entry["evidence"]:
             findings.append(f"missing test evidence: {action}")
 
+    for tool, field, operation, code in sorted(required_fields - covered_fields):
+        findings.append(f"missing applicable field condition: {tool} {field} {operation} ({code})")
+    for tool, code, kind in sorted(required_authority - covered_authority):
+        findings.append(f"missing applicable MCP authority: {tool} ({code}, {kind})")
+    for field, operation, code in sorted(unsupported_fields):
+        findings.append(f"field permission lacks a trusted applicability mapping: {field} {operation} ({code})")
     for perm in sorted(disc["new_perms"] - covered_perms):
         findings.append(f"new permission code not covered by any declared action: {perm}")
     return findings, limits
@@ -980,18 +1139,18 @@ def check(root: Path, base: str, head: str, body: str,
     extended = bool(extended_entries)
     disc = discover(root, merge_base, head_sha, extended=extended)
     if extended and tested_sha and tested_sha != head_sha:
-        paths = {MANIFEST, CATALOG_CONFIG, TOOL_CONFIG, REGISTRY, impact.LEDGER,
-                 POLICY_DISPATCH, POLICY_SERVICE, FIELD_SERVICE, "access_packages.py",
-                 "mcp_server/service/auth.py"}
-        for entry in extended_entries:
-            record = disc["ledger_after"].get(entry["mcp_tool"], {})
-            handler = record.get("handler", "").split(":", 1)[0]
-            if handler:
-                paths.add(handler.replace(".", "/") + ".py")
-        changed = _git(root, "diff", "--name-only", head_sha, tested_sha, "--", *sorted(paths))
+        from scripts.ci import select_affected_tests as selector
+
+        # The aggregate cannot change conftest, indirect helpers or test data.
+        # Apply the producer's docs/process boundary outside the test tree.
+        changed = [path for path in impact.changed_paths(root, head_sha, tested_sha)
+                   if path.startswith("tests/")
+                   or not (selector.is_docs_path(path) or selector.is_process_path(path))]
         if changed:
-            return merge_base, ["coverage authority inputs differ at declared and tested revision: "
-                                + ", ".join(changed.splitlines())], []
+            return merge_base, [
+                "coverage authority inputs or shared test dependencies differ at declared and tested revision: "
+                + ", ".join(sorted(changed))
+            ], []
     ctx: dict[str, Any] | None = None
     needs_tests = bool(disc["new_endpoints"] or disc["new_tools"] or disc["new_perms"])
     if needs_tests or entries:
