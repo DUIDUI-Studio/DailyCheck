@@ -270,7 +270,8 @@ def discover(root: Path, merge_base: str, head: str) -> dict[str, Any]:
     ledger_before = impact.ledger(root, merge_base, allow_missing=True)
     ledger_after = impact.ledger(root, head)
     after["configurable"] = _authorization_values(
-        root, head, "permission_catalog.py", {"WEB_CODES", "MCP_CODES"})
+        root, head, "permission_catalog.py", {"WEB_CODES", "MCP_CODES", "RD_SCOPED_CODES", "RD_SCOPED_ACTIONS"},
+    )
     after["tool_codes"] = _authorization_values(
         root, head, "mcp_server/protocol/tool_grants.py", {"TOOL_GRANTS"}
     ).get("TOOL_GRANTS", {})
@@ -492,12 +493,25 @@ def _test_ok(nodeid: str, ctx: dict[str, Any], root: Path) -> str | None:
 # Pure policy.
 # ---------------------------------------------------------------------------
 
-def _admin_configurable(permission: str, channel: str, after: dict[str, Any]) -> bool:
-    return permission in after["catalog"] and all(
-        permission in after["configurable"].get(name, ())
-        for name in {"web": ("WEB_CODES",), "mcp": ("MCP_CODES",),
-                     "web+mcp": ("WEB_CODES", "MCP_CODES")}[channel]
+def _scoped_web_permission(endpoint: str | None, after: dict[str, Any]) -> str | None:
+    config = after["configurable"]
+    code = config.get("RD_SCOPED_ACTIONS", {}).get(endpoint)
+    return code if code in config.get("RD_SCOPED_CODES", ()) else None
+
+
+def _web_permission_matches(endpoint: str, permission: str, after: dict[str, Any]) -> bool:
+    intent = after["route_matrix"][endpoint]
+    return (
+        permission == intent or permission in intent_permissions(intent)
+        or permission == _scoped_web_permission(endpoint, after)
     )
+
+
+def _admin_configurable(permission: str, channel: str, after: dict[str, Any], web_endpoint: str | None) -> bool:
+    config = after["configurable"]
+    web = permission in config.get("WEB_CODES", ()) or permission == _scoped_web_permission(web_endpoint, after)
+    mcp = permission in config.get("MCP_CODES", ())
+    return permission in after["catalog"] and {"web": web, "mcp": mcp, "web+mcp": web and mcp}[channel]
 
 
 def assess(body: str, disc: dict[str, Any], ctx: dict[str, Any] | None,
@@ -566,8 +580,7 @@ def assess(body: str, disc: dict[str, Any], ctx: dict[str, Any] | None,
                 findings.append(f"incoherent Web/MCP mapping for web action: {action}")
             if action not in matrix:
                 findings.append(f"web action not in ROUTE_MATRIX: {action}")
-            elif permission not in intent_permissions(matrix[action]) \
-                    and permission != matrix[action]:
+            elif not _web_permission_matches(action, permission, after):
                 findings.append(f"declared permission contradicts route intent: {action}")
         elif channel == "mcp":
             if mcp_tool != action or web_endpoint is not None:
@@ -583,8 +596,7 @@ def assess(body: str, disc: dict[str, Any], ctx: dict[str, Any] | None,
                 findings.append(f"web+mcp action requires both web_endpoint and mcp_tool: {action}")
             if web_endpoint not in matrix:
                 findings.append(f"web+mcp web_endpoint not in ROUTE_MATRIX: {web_endpoint}")
-            elif permission not in intent_permissions(matrix[web_endpoint]) \
-                    and permission != matrix[web_endpoint]:
+            elif not _web_permission_matches(web_endpoint, permission, after):
                 findings.append(f"declared permission contradicts route intent: {web_endpoint}")
             if mcp_tool not in ledger:
                 findings.append(f"web+mcp mcp_tool not in registry ledger: {mcp_tool}")
@@ -605,7 +617,7 @@ def assess(body: str, disc: dict[str, Any], ctx: dict[str, Any] | None,
             and meaningful(entry.get("non_delegable_reason"))
         )
         if entry["admin_configurable"]:
-            if not _admin_configurable(permission, channel, after):
+            if not _admin_configurable(permission, channel, after, web_endpoint):
                 findings.append(f"permission not admin-configurable at runtime: {action} ({permission})")
         elif not platform_control:
             findings.append(f"missing admin configurability: {action}")

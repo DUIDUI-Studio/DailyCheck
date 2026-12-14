@@ -1774,6 +1774,7 @@ nodeid 写入会话证明。reports 控制器对拉取请求或并组成员各�
 的 GitHub 批准及针对例外声明的摘要。命令和声明格式见
 [权限覆盖门禁](agent-framework/ci-affected-tests-adoption.md#业务权限覆盖门禁)。
 动态权限目录、服务和管理后台入口各自映射到同一组管理、凭证、采购和收货契约测试。
+按配方或版本配置的研发权限只按其显式 Web 处理器关联验真，并保留仓级兼容授权。
 hosted pytest 每次 capture 使用独立 disk-backed untrusted scratch（与 authority/evidence 分开），
 pytest wait 预算 3600s，只用于正式 GitHub `pull_request` / `merge_group` 的 hosted capture。
 这两种事件的 `test` job 为 75min，普通 Gitea 和 GitHub 非 native `test` 保留 60min。

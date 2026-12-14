@@ -671,3 +671,21 @@ def test_new_alias_on_an_existing_view_requires_coverage(repo):
     assert found["new_decorators"] == {"store.existing"}
     findings, _ = gate.assess("", found, None, repo)
     assert "new Web entrypoint lacks coverage declaration: store.existing" in findings
+
+
+def test_object_scoped_permission_only_counts_for_its_registered_web_action(ctx):
+    context, root = ctx
+    endpoint = "recipe_cost.recipe_submit"
+    code = "recipe.rd.scoped.edit"
+    disc = make_disc(matrix={endpoint: "perm:recipe.rd.edit"})
+    disc["after"]["catalog"][code] = {"risk": "normal"}
+    config = disc["after"]["configurable"]
+    config["RD_SCOPED_CODES"] = {code}
+    config["RD_SCOPED_ACTIONS"] = {endpoint: code}
+    declaration = entry(action=endpoint, web_endpoint=endpoint, permission=code)
+    findings, _ = assess(disc, context, root, declaration)
+    assert findings == []
+    config["RD_SCOPED_ACTIONS"] = {"recipe_cost.recipe_approve": code}
+    findings, _ = assess(disc, context, root, declaration)
+    assert f"declared permission contradicts route intent: {endpoint}" in findings
+    assert f"permission not admin-configurable at runtime: {endpoint} ({code})" in findings
