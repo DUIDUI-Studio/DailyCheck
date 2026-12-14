@@ -689,3 +689,340 @@ def test_object_scoped_permission_only_counts_for_its_registered_web_action(ctx)
     findings, _ = assess(disc, context, root, declaration)
     assert f"declared permission contradicts route intent: {endpoint}" in findings
     assert f"permission not admin-configurable at runtime: {endpoint} ({code})" in findings
+
+
+def mcp_entry(tool, code, **overrides):
+    return entry(**{
+        "action": tool,
+        "channel": "mcp",
+        "permission": code,
+        "web_endpoint": None,
+        "mcp_tool": tool,
+        "warehouse_isolation": {"required": True,
+                                "tests": ["tests/test_store.py::test_warehouse_isolated"], "reason": None},
+        **overrides,
+    })
+
+
+def mcp_disc(tool, code, *, policy_action=None):
+    ledger = {tool: {"mode": "read", "access": {"method": "GET", "path": "/api/v1/example",
+                                               "warehouse_scope": "one explicit warehouse"},
+                     "handler": "mcp_server.protocol.tools.example:some_impl"}}
+    binding = {tool: ("Registration AST", None, policy_action, policy_action is not None)}
+    codes = () if policy_action else (code,)
+    disc = make_disc(ledger=ledger, new_perms={code})
+    disc.update(base="base", head="head", ledger_before=ledger.copy())
+    disc["before"].update(grants=None, registry_bindings=binding.copy(), registry_core=gate.REGISTRY_CORE)
+    disc["after"].update(registry_bindings=binding, grants={tool: (codes, "all")},
+                         runtime_blobs=gate.FIELD_RUNTIME.copy(), registry_core=gate.REGISTRY_CORE,
+                         tool_codes={tool: codes}, MCP_CODES={code},
+                         POLICY_CODES={tool: code} if policy_action else {})
+    disc["after"]["configurable"]["MCP_CODES"].add(code)
+    disc["after"]["catalog"][code] = {}
+    return disc
+
+
+@pytest.fixture()
+def lifecycle_fields():
+    tool, base_code = "item_lifecycle_update", "item.lifecycle.update"
+    disc = mcp_disc(tool, base_code)
+    after = disc["after"]
+    conditions = []
+    method, path = gate.FIELD_PATHS[tool]
+    disc["ledger_after"][tool] = {
+        "handler": f"mcp_server.protocol.tools.item_lifecycle:{tool}_impl", "mode": "write",
+        "access": {"method": method, "path": path, "path_enforcement": "handler", "warehouse_scope": "source"},
+    }
+    after["field_routes"] = {tool: (f"item_lifecycle.{tool}_impl", method, path, "handler")}
+    after.update(FIELD_GRANTS={}, _PRICE_WRITE_CODES={}, DEPENDENCIES={}, ACTOR_CODES=set())
+    for field, service_field, code in (
+        ("item.lifecycle.unit_cost", "unit_cost", "item.lifecycle.cost.edit"),
+        ("item.lifecycle.store_supply_price", "selling_price", "item.lifecycle.store_supply.edit"),
+    ):
+        after["_PRICE_WRITE_CODES"][service_field] = code
+        after["FIELD_GRANTS"][field] = {"channels": ["mcp"], "write": code, "managed_actor_write": code}
+        after["DEPENDENCIES"][code] = [base_code]
+        after["ACTOR_CODES"].add(code)
+        after["catalog"][code] = {}
+        after["configurable"]["MCP_CODES"].add(code)
+        disc["new_perms"].add(code)
+        conditions.append({
+            "field": field, "operation": "write", "permission": code,
+            "tests": {"positive": ["tests/test_store.py::test_cost_masked"],
+                      "negative": ["tests/test_store.py::test_warehouse_isolated"]},
+        })
+    declaration = mcp_entry(tool, base_code, field_conditions=conditions,
+                            sensitive_fields={"required": True,
+                                              "tests": ["tests/test_store.py::test_cost_masked"], "reason": None})
+    return disc, declaration
+
+
+def test_conditional_fields_cover_multiple_codes_without_a_global_tool_grant(ctx, lifecycle_fields):
+    context, root = ctx
+    disc, declaration = lifecycle_fields
+    assert assess(disc, context, root, declaration)[0] == []
+    plain = {key: value for key, value in declaration.items() if key != "field_conditions"}
+    assert set(gate.requested_coverage_tests([body(declaration)])) == PASSED
+    assert gate.exception_review_marker(body(declaration)) != gate.exception_review_marker(body(plain))
+    findings, _ = assess(disc, context, root, plain)
+    assert sum("new permission code not covered" in finding for finding in findings) == 2
+
+
+@pytest.mark.parametrize("case", ["unknown_field", "wrong_operation", "actor_mismatch", "service_mismatch",
+                                  "unrelated_tool", "required_globally", "any_match", "duplicate", "no_scope"])
+def test_field_claim_requires_exact_conditional_runtime_mapping(ctx, lifecycle_fields, case):
+    context, root = ctx
+    disc, declaration = lifecycle_fields
+    after = disc["after"]
+    first = declaration["field_conditions"][0]
+    if case == "unknown_field":
+        first["field"] = "item.lifecycle.margin"
+    elif case == "wrong_operation":
+        first["operation"] = "read"
+    elif case == "actor_mismatch":
+        after["FIELD_GRANTS"][first["field"]]["managed_actor_write"] = "another.code"
+    elif case == "service_mismatch":
+        after["_PRICE_WRITE_CODES"]["unit_cost"] = first["permission"] + ".other"
+    elif case == "unrelated_tool":
+        declaration["mcp_tool"] = "purchase_receive"
+    elif case == "required_globally":
+        after["tool_codes"][declaration["action"]] += (first["permission"],)
+    elif case == "any_match":
+        after["grants"][declaration["action"]] = ((declaration["permission"],), "any")
+    elif case == "duplicate":
+        declaration["field_conditions"].append(first.copy())
+    else:
+        declaration["warehouse_isolation"] = entry()["warehouse_isolation"]
+    findings, _ = assess(disc, context, root, declaration)
+    assert any("field condition" in finding or "warehouse_isolation" in finding for finding in findings)
+
+
+def test_field_tests_must_have_same_run_exact_polarities(ctx, lifecycle_fields):
+    context, root = ctx
+    disc, declaration = lifecycle_fields
+    tests = declaration["field_conditions"][0]["tests"]
+    tests["negative"] = tests["positive"] + ["tests/test_store.py::test_cost_masked[wrong]"]
+    findings, _ = assess(disc, context, root, declaration)
+    assert any("overlap: item_lifecycle_update item.lifecycle.unit_cost write" in f for f in findings)
+    assert any("no exact passed node" in f and "item.lifecycle.unit_cost write" in f for f in findings)
+
+
+@pytest.fixture(params=["legacy_tool_grant", "policy_only"])
+def authority(request, monkeypatch):
+    kind = request.param
+    if kind == "legacy_tool_grant":
+        tool, code, action = "canonical_claim", "canonical.claim", None
+    else:
+        tool, code, action = "routing_pause_item", "routing.pause", "routing.pause"
+    disc = mcp_disc(tool, code, policy_action=action)
+    disc["after"]["MCP_CODES"].remove(code)
+    disc["after"]["configurable"]["MCP_CODES"].remove(code)
+    monkeypatch.setattr(gate, "_blob", lambda *_: next(iter(gate.POLICY_DISPATCH_BLOBS)))
+    monkeypatch.setattr(gate, "_git", lambda *_: "")
+    declaration = mcp_entry(tool, code, admin_configurable=False,
+                            non_delegable_reason="Existing token authority with original warehouse guard",
+                            existing_authority={"kind": kind, "policy_action": action})
+    return disc, declaration
+
+
+def test_existing_authority_accepts_unchanged_tool_only_with_reviewed_declaration(ctx, authority):
+    context, root = ctx
+    disc, declaration = authority
+    assert assess(disc, context, root, declaration)[0] == []
+    assert gate.exception_review_marker(body(declaration))
+    plain = {key: value for key, value in declaration.items() if key != "existing_authority"}
+    assert any("missing admin configurability" in f for f in assess(disc, context, root, plain)[0])
+
+
+@pytest.mark.parametrize("change", ["new_tool", "path", "mode", "scope", "runtime_registration",
+                                    "managed", "actor", "role_package", "web_route",
+                                    "new_grant", "base_grant", "grant_match"])
+def test_existing_authority_refuses_scope_or_grant_expansion(ctx, authority, change):
+    context, root = ctx
+    disc, declaration = authority
+    after = disc["after"]
+    code, tool = declaration["permission"], declaration["mcp_tool"]
+    head = disc["ledger_after"][tool]
+    if change == "new_tool":
+        del disc["ledger_before"][tool]
+    elif change in {"path", "scope"}:
+        key = "path" if change == "path" else "warehouse_scope"
+        disc["ledger_after"][tool] = {**head, "access": {**head["access"], key: "different"}}
+    elif change == "mode":
+        disc["ledger_after"][tool] = {**head, "mode": "write"}
+    elif change == "runtime_registration":
+        after["registry_bindings"][tool] = ("Modified registration", None, None, False)
+    elif change == "managed":
+        after["MCP_CODES"].add(code)
+    elif change == "actor":
+        after["ACTOR_CODES"] = {code}
+    elif change == "role_package":
+        after["packages"]["manager"] = {code}
+    elif change == "web_route":
+        after["route_matrix"]["store.existing"] = f"perm:{code}"
+    elif change == "new_grant":
+        after["tool_codes"]["new_tool"] = {code}
+    elif change == "base_grant":
+        disc["before"]["grants"] = {tool: (("different.code",), "all")}
+    else:
+        after["grants"][tool] = (after["grants"][tool][0], "any")
+    findings, _ = assess(disc, context, root, declaration)
+    assert any("does not match frozen authority" in f for f in findings)
+
+
+def test_policy_authority_requires_the_original_dispatch_and_action(ctx, authority, monkeypatch):
+    context, root = ctx
+    disc, declaration = authority
+    if declaration["existing_authority"]["kind"] == "legacy_tool_grant":
+        declaration["existing_authority"] = {"kind": "policy_only", "policy_action": "routing.pause"}
+    else:
+        monkeypatch.setattr(gate, "_blob", lambda *_: "unreviewed dispatch")
+    assert any("does not match frozen authority" in f for f in assess(disc, context, root, declaration)[0])
+
+
+def test_aggregate_cannot_substitute_a_passing_test_file(repo):
+    member = git(repo, "rev-parse", "HEAD")
+    test = repo / "tests/test_store.py"
+    test.write_text(test.read_text() + "\n# another PR changed the test file\n")
+    tested = commit(repo, "merge group candidate")
+    context = {"selected_paths": ["tests/"], "known_ids": set(), "failed_files": set(),
+               "passed_nodeids": PASSED, "member_head": member, "tested_head": tested}
+    assert "differs at declared and tested revision" in gate._test_ok(
+        "tests/test_store.py::test_bulk_approve_allow", context, repo)
+
+
+def test_aggregate_cannot_substitute_authority_inputs(repo, monkeypatch):
+    member = git(repo, "rev-parse", "HEAD")
+    catalog = repo / "permission_catalog.py"
+    catalog.write_text(catalog.read_text() + '\nACTOR_CODES = frozenset({"canonical.claim"})\n')
+    tested = commit(repo, "merge group widens assignment")
+    monkeypatch.setattr(gate, "discover", lambda *args, **kwargs: {"ledger_after": {}})
+    declaration = mcp_entry("canonical_claim", "canonical.claim", admin_configurable=False,
+                            non_delegable_reason="Existing classic token only",
+                            existing_authority={"kind": "legacy_tool_grant", "policy_action": None})
+    _, findings, _ = gate.check(repo, member, member, body(declaration), repo / "reports",
+                               tested_sha=tested)
+    assert len(findings) == 1 and findings[0].endswith("revision: permission_catalog.py")
+
+
+def test_new_legacy_code_requires_every_frozen_tool_pair(ctx):
+    context, root = ctx
+    tool, code = "procurement_store", "procurement.view"
+    disc = mcp_disc(tool, code)
+    after = disc["after"]
+    after["MCP_CODES"].clear()
+    after["configurable"]["MCP_CODES"].discard(code)
+    other = "procurement_hub"
+    record = disc["ledger_after"][tool]
+    disc["ledger_before"][other] = disc["ledger_after"][other] = record
+    for snapshot in (disc["before"], after):
+        snapshot["registry_bindings"][other] = snapshot["registry_bindings"][tool]
+    after["grants"][other] = after["grants"][tool]
+    after["tool_codes"][other] = after["tool_codes"][tool]
+    declaration = mcp_entry(tool, code, admin_configurable=False,
+                            non_delegable_reason="Existing path-bound classic token access",
+                            existing_authority={"kind": "legacy_tool_grant", "policy_action": None})
+    findings, _ = assess(disc, context, root, declaration)
+    assert findings == ["missing applicable MCP authority: procurement_hub (procurement.view, legacy_tool_grant)"]
+    other_declaration = {**declaration, "action": other, "mcp_tool": other}
+    assert assess(disc, context, root, declaration, other_declaration)[0] == []
+
+
+def test_read_field_code_requires_list_detail_and_update_receipt(ctx, lifecycle_fields):
+    context, root = ctx
+    disc, update = lifecycle_fields
+    after = disc["after"]
+    field = "item.lifecycle.unit_cost"
+    code = "item.lifecycle.cost.view"
+    tool = update["action"]
+    after["catalog"][code] = {}
+    after["configurable"]["MCP_CODES"].add(code)
+    after["ACTOR_CODES"].add(code)
+    after["DEPENDENCIES"][code] = [update["permission"]]
+    after["FIELD_GRANTS"][field].update(read=code, managed_actor_read=code)
+    after["_PRICE_READ_CODES"] = {"unit_cost": code}
+    disc["new_perms"].add(code)
+    update["field_conditions"].append({
+        **update["field_conditions"][0], "operation": "read", "permission": code,
+    })
+    assert gate._field_matches(update, update["field_conditions"][-1], disc)
+    findings, _ = assess(disc, context, root, update)
+    assert findings == [
+        f"missing applicable field condition: {name} {field} read ({code})"
+        for name in ("item_lifecycle_detail", "item_lifecycle_list")
+    ]
+    # Even without a new permission key or a body, a changed shared guard
+    # activates every registered field mapping for re-review.
+    disc["new_perms"].clear()
+    disc["before"]["catalog"] = after["catalog"].copy()
+    disc["changed_paths"] = [gate.AUTH_PARSER]
+    required, _, _ = gate._required_mappings(disc)
+    assert (tool, field, "read", code) in required
+    assert ("item_lifecycle_list", field, "read", code) in required
+
+
+@pytest.mark.parametrize("substitute", ["handler", "service"])
+def test_field_route_cannot_substitute_registry_handler_or_service(repo, lifecycle_fields, substitute):
+    disc, declaration = lifecycle_fields
+    tool = declaration["action"]
+    method, path = gate.FIELD_PATHS[tool]
+    registry = repo / gate.REGISTRY
+    registry.parent.mkdir(parents=True)
+    source = f"""
+from mcp_server.protocol.tools import item_lifecycle
+
+REGISTRY = (
+    ToolRegistration(tool=Tool(name={tool!r}), handler=item_lifecycle.{tool}_impl,
+                     access=AccessContract({method!r}, {path!r}, "handler", "source")),
+)
+"""
+    registry.write_text(source)
+    member = commit(repo, "reviewed handler binding")
+    after = disc["after"]
+    _, after["field_routes"], _ = gate._registry_bindings(repo, member, require_grants=False)
+    assert gate._field_matches(declaration, declaration["field_conditions"][0], disc)
+    if substitute == "handler":
+        # Change the real registration while leaving the truthful-looking ledger untouched.
+        registry.write_text(source.replace(f"item_lifecycle.{tool}_impl", "item_lifecycle.item_lifecycle_create_impl"))
+        changed = commit(repo, "substituted handler")
+        _, after["field_routes"], _ = gate._registry_bindings(repo, changed, require_grants=False)
+    else:
+        service = repo / gate.FIELD_SERVICE
+        service.parent.mkdir(parents=True)
+        service.write_text("def update_item(*args):\n    return {'applied': True}\n")
+        changed = commit(repo, "substituted field service")
+        after["runtime_blobs"][gate.FIELD_SERVICE] = gate._blob(repo, changed, gate.FIELD_SERVICE)
+    assert not gate._field_matches(declaration, declaration["field_conditions"][0], disc)
+
+
+@pytest.mark.parametrize("fixture", ["conftest.py", "tests/conftest.py", "tests/support/factory.py",
+                                     "scripts/testing_support.py", "static/test_support.json"])
+def test_aggregate_cannot_substitute_shared_fixtures(repo, fixture):
+    member = git(repo, "rev-parse", "HEAD")
+    helper = repo / fixture
+    helper.parent.mkdir(parents=True, exist_ok=True)
+    helper.write_text("def substitute(): return True\n")
+    tested = commit(repo, "substitute shared test dependency")
+    declaration = mcp_entry("canonical_claim", "canonical.claim", admin_configurable=False,
+                            non_delegable_reason="Existing classic token only",
+                            existing_authority={"kind": "legacy_tool_grant", "policy_action": None})
+    assert git(repo, "rev-parse", f"{member}:tests/test_store.py") == git(
+        repo, "rev-parse", f"{tested}:tests/test_store.py")
+    _, findings, _ = gate.check(repo, member, member, body(declaration), repo / "reports", tested_sha=tested)
+    assert len(findings) == 1 and findings[0].endswith(f"revision: {fixture}")
+
+
+def test_existing_code_reopens_coverage_after_shared_authority_changes(ctx, authority):
+    context, root = ctx
+    disc, declaration = authority
+    disc["new_perms"].clear()
+    disc["before"] = disc["after"].copy()
+    assert gate.assess("", disc, context, root)[0] == []
+    disc["changed_paths"].append(gate.AUTH_PARSER)
+    assert gate.assess("", disc, context, root)[0] == [
+        f'missing applicable MCP authority: {declaration["action"]} '
+        f'({declaration["permission"]}, {declaration["existing_authority"]["kind"]})'
+    ]
+    disc["after"]["runtime_blobs"][gate.AUTH_PARSER] = "unreviewed parser"
+    assert any("does not match frozen authority" in finding
+               for finding in assess(disc, context, root, declaration)[0])

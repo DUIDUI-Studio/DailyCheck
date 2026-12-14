@@ -1728,7 +1728,9 @@ SystemExit0、os._exit0、异常、缺失返回均失败。该机制不是任意
 `ProducerPolicy.producer_manifest_blob_sha` 与 workflow blob 分别固定；approved YAML 用
 literal manifest Git blob 导出 `producer_manifest.json` 的整个执行闭包。manifest 不包含自身
 或 YAML，避免循环 commit pin；helper/runtime 更新必须产生新的、独立审批的两个 pin，PR
-body/HEAD manifest/自报 hash 无审批权。Git blob identity 在已批准的 public history rewrite
+body/HEAD manifest/自报 hash 无审批权。C4 的 v1 字段条件和存量 MCP authority 声明也由同一可信生产者验证，
+依赖基线注册、静态授权映射及同版 nodeid 证据，并沿用原有独审。
+见[业务权限覆盖门禁](agent-framework/ci-affected-tests-adoption.md#业务权限覆盖门禁)。Git blob identity 在已批准的 public history rewrite
 后保持稳定，不能混同 source/public commit SHA。缺失 producer policy pin 一律拒绝 native proof。
 
 `trusted_producer.py` 由平台 Python `-I` 在 candidate 之外执行；不安装或导入 candidate
@@ -1769,7 +1771,9 @@ daemon socket/credentials/host PID 的固定 image 容器按选择结果运行 p
 权限覆盖声明列出需要验真的 pytest 节点。受信任捕获只把这些节点中实际通过的精确
 nodeid 写入会话证明。reports 控制器对拉取请求或并组成员各自的提交和基线运行已固定的
 覆盖检测器。新版生产者闭包使用 manifest v2，读者可继续校验旧的 v1 回执。
-并组复用已绑定的组测试，逐成员核对授权覆盖声明。
+并组复用已绑定的组测试，逐成员核对授权覆盖声明。字段条件及存量 MCP authority
+按每个适用映射发现遗漏，既有权限的授权变更也触发独审。字段验证绑定已审 handler、执行路径
+和服务授权实现。并组的同版证据覆盖整个测试树及选择器认定的非文档运行输入。
 仅一个渠道提供的业务动作须提交明确原因。报告控制器核对当前提交上独立评审人
 的 GitHub 批准及针对例外声明的摘要。命令和声明格式见
 [权限覆盖门禁](agent-framework/ci-affected-tests-adoption.md#业务权限覆盖门禁)。
