@@ -149,6 +149,21 @@ def test_gitignore_is_process_docs_only(tmp_path):
     assert sat.pytest_argv(selection) is None
 
 
+def test_pr_template_selects_its_two_contract_tests(tmp_path):
+    repo = _init_repo(tmp_path)
+    template = repo / ".github/PULL_REQUEST_TEMPLATE.md"
+    template.parent.mkdir()
+    paths = ["tests/test_mcp_impact_gate.py", "tests/test_pr_template_gate.py"]
+    for path in paths:
+        (repo / path).touch()
+    base = _commit(repo, "Add template contract tests")
+    template.write_text("# Updated PR template\n")
+    head = _commit(repo, "Update PR template")
+    selection = sat.select(repo, base, head)
+    assert selection["suite_mode"] == "affected"
+    assert sat.pytest_argv(selection) == paths
+
+
 def test_deploy_systemd_without_tests_hard_fails(tmp_path):
     repo = _init_repo(tmp_path)
     (repo / "deploy" / "systemd").mkdir(parents=True)

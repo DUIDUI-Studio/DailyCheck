@@ -1215,6 +1215,15 @@ def test_unchanged_G2_reports_keep_creation_manifest_after_G1_leaves_queue(nativ
     manifest, bodies = Reader("synthetic-read").revalidate(base["repo"], original, event, original["event_delivery_id"])
     assert digest(manifest) == before and bodies == {1: ci_body(1), 2: ci_body(2)}
     assert manifest["creation_base_sha"] != manifest["expected_predecessor_sha"]
+    live_subject = base["host"].routes["/remaining-pr/2"]
+    for key, changed in (("head", {**live_subject["head"], "sha": base["h1"]}),
+                         ("body", live_subject["body"] + "\nEdited outside the declaration.")):
+        saved = live_subject[key]
+        live_subject[key] = changed
+        with pytest.raises(ValueError, match="member changed during CI"):
+            Reader("synthetic-read").revalidate(base["repo"], original, event, original["event_delivery_id"])
+        live_subject[key] = saved
+
     base["host"].routes["/remaining-pr/1"]["merge_commit_sha"] = base["h1"]
     with pytest.raises(ValueError, match="recorded G"):
         Reader("synthetic-read").revalidate(base["repo"], original, event, original["event_delivery_id"])

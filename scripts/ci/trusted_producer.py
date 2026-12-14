@@ -1214,11 +1214,8 @@ def job(args):
     from scripts.ci.candidate_binding import binding as make_binding
     from scripts.ci.merge_group import QueueReader
     from scripts.ci.permission_coverage import check as check_permissions
-    from scripts.ci.permission_coverage import (
-        exception_review_marker,
-        has_exception_review,
-        requested_coverage_tests,
-    )
+    from scripts.ci.permission_coverage import declaration as coverage_declarations
+    from scripts.ci.permission_coverage import requested_coverage_tests
 
     _stage("manifest")
     manifest_blob = os.environ["CI_PRODUCER_MANIFEST_BLOB"]
@@ -1340,8 +1337,9 @@ def job(args):
         for member in members:
             base = member["base_sha"] if members_manifest else binding["CI_BASE_SHA"]
             head = member["head_sha"] if members_manifest else binding["tested_sha"]
+            body = member["body"] or ""
             _, findings, limits = check_permissions(
-                repo, base, head, member["body"] or "", permission_evidence_dir,
+                repo, base, head, body, permission_evidence_dir,
                 tested_sha=binding["tested_sha"])
             for limit in limits:
                 print(f"[permission coverage] PR #{member['number']}: {json.dumps(limit)}")
@@ -1349,15 +1347,18 @@ def job(args):
                 for finding in findings:
                     print(f"[permission coverage] PR #{member['number']}: {json.dumps(finding)}")
                 raise ValueError("permission coverage gate failed")
-            marker = exception_review_marker(member["body"] or "")
-            if marker:
+        if any(coverage_declarations(member["body"] or "") for member in members):
+            if members_manifest is not None:
+                # Revalidate the frozen group again after coverage analysis. Keep
+                # the original members and proof bound to the upstream test run.
+                reader.revalidate(repo, original, event, os.environ["CI_RUN_ID"])
+            else:
+                member = members[0]
                 reader = QueueReader(os.environ["NATIVE_QUEUE_READ_TOKEN"])
                 pr = reader.public_pr(member["number"])
-                if (pr["head"]["sha"] != head or digest(pr["body"]) != member["body_sha256"]
-                        or not has_exception_review(
-                            reader.pull_reviews(member["number"]), head, pr["user"]["id"], marker)):
-                    print(f"[permission coverage] PR #{member['number']} requires approval with {marker}")
-                    raise ValueError("permission coverage exception lacks current review")
+                if (pr["head"]["sha"] != binding["tested_sha"]
+                        or digest(pr["body"]) != member["body_sha256"]):
+                    raise ValueError("permission coverage PR head or body changed during CI")
         for member in members:
             (proof / f'body-{member["number"]}.md').write_text(member["body"])
         (proof / "data.json").write_text(json.dumps({

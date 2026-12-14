@@ -26,3 +26,14 @@ The current GitHub release rules are in the opening section of
   rollback. Report the actual stage and evidence of any failure.
 - The Coordinator tracks evidence and routes rework. Peter or the approved
   release Worker performs deployment, merge and production verification.
+
+## Business permission coverage
+
+Declare new or changed authorization mappings in the PR's
+`permission-coverage:v1` block as described in the
+[permission coverage guide](docs/agent-framework/ci-affected-tests-adoption.md#业务权限覆盖门禁).
+Use the actual Web and MCP mappings, explain single-channel cases, and supply
+exact passing pytest node IDs for allowed and denied access and applicable
+field and warehouse boundaries. The required `agent-framework-reports` job
+enforces these checks automatically for PRs and merge-group members. The
+project's existing engineering review and branch and release rules apply.
