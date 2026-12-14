@@ -51,6 +51,7 @@ from scripts.prod_agent.relay_protocol import (
     target,
 )
 from scripts.prod_agent.relay_vps import MINIMUM, STAGES, exact_remote, observation
+from scripts.prod_agent.release_risk import classify_diff, paths_from_z_diff
 
 
 class Worker:
@@ -170,12 +171,33 @@ class Worker:
         require(result["target"] == self.expected, "local custody changed")
         return result
 
+    def required_observation(self):
+        """Recompute the observe floor from exact H/B; never trust VPS self-report alone."""
+        if self.fixture:
+            minimum = self.profile["fixture_observation_seconds"]
+            require(type(minimum) is int and 1 <= minimum <= 15, "fixture observation window")
+            return minimum, "fixture"
+        with tempfile.TemporaryDirectory(dir=self.directory, prefix="relay-risk-") as directory:
+            repo = relay_git.make_store(Path(directory) / "git")
+            require(relay_git.fetch(repo, self.expected), "observation risk fetch failed")
+            payload = relay_git.git(
+                repo, "diff", "--no-renames", "--name-only", "-z",
+                self.expected["base"], self.expected["head"],
+            )
+            decision = classify_diff(paths_from_z_diff(payload))
+        return decision.minimum_observation_seconds, decision.mode
+
     def verified(self, row, record, phases):
+        minimum, risk = self.required_observation()
         require(row["phase"] in phases and row["ci"] == record["ci"]
                 and row.get("live") is True and row["observed"]["sha"] == self.expected["head"]
                 and row["observed"]["route"] == "green" and hex_id(row["observed"]["identity"], 64)
                 and row["fixture"] is (self.fixture is not None)
-                and row["observation_seconds"] >= (1 if self.fixture else MINIMUM)
+                and row.get("observation_minimum") == minimum
+                and row.get("observation_risk") == risk
+                and type(row.get("observation_seconds")) is int
+                and row["observation_seconds"] >= minimum
+                and (risk != "high" or minimum >= MINIMUM)
                 and row["samples"] >= 2
                 and row["source_method"] in {"incremental_bundle", "anonymous_https"}
                 and [s["stage"] for s in row["journal"]] == [*STAGES, "observe"]

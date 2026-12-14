@@ -41,6 +41,7 @@ from scripts.prod_agent.relay_protocol import (
     target,
     verify,
 )
+from scripts.prod_agent.release_risk import classify_diff, paths_from_z_diff
 
 ENTRY = "import runpy,sys;sys.path.insert(0,sys.argv.pop(1));runpy.run_module(sys.argv.pop(1),run_name='__main__')"
 MARKER = ds.NATIVE_GUARD_FILENAME
@@ -59,6 +60,7 @@ class Server:
         self.authority = self.path("authority")
         self.work = self.directory / ("relay-" + self.expected["attempt"])
         self.minimum = MINIMUM
+        self.risk_mode = "high"
         if self.fixture:
             self.minimum = self.profile["fixture_observation_seconds"]
             require(type(self.minimum) is int and 1 <= self.minimum <= 15, "fixture duration")
@@ -270,6 +272,17 @@ class Server:
         return {"provider": "github", "host": "github.com", "repository": REPO,
                 "pr": self.expected["pr"]}
 
+    def observation_risk(self, repo):
+        """Derive observe floor from the exact admitted H/B path diff."""
+        try:
+            payload = objects.git(
+                repo, "diff", "--no-renames", "--name-only", "-z",
+                self.expected["base"], self.expected["head"],
+            )
+            return classify_diff(paths_from_z_diff(payload))
+        except (ValueError, OSError, subprocess.SubprocessError) as exc:
+            raise StageFailure(f"observation risk classification failed: {exc}") from exc
+
     def _select_objects(self, bundle_digest):
         repo = objects.make_store(self.work / "direct.git", self.seed)
         settings = ({"fixture_root": self.fixture, "url": self.profile["fixture_fetch_url"],
@@ -301,6 +314,17 @@ class Server:
             previous = self.runtime("previous")
             rollback_route = self.runtime("standby")
             self.stage_preflight(repo)
+            # Classify before any traffic-moving stage so empty/unknown diffs reject
+            # without leaving green live from a failed observe floor decision.
+            if self.fixture:
+                decision_mode, decision_reasons = "fixture", ("fixture observation window",)
+            else:
+                decision = self.observation_risk(repo)
+                self.minimum = decision.minimum_observation_seconds
+                self.risk_mode = decision.mode
+                decision_mode, decision_reasons = decision.mode, decision.reasons
+            self._set(observation_minimum=self.minimum, observation_risk=decision_mode,
+                      observation_risk_reasons=list(decision_reasons))
         except RoutingSwitchBlocked as exc:
             (self.work / "incoming.bundle").unlink(missing_ok=True)
             self._set(routing_block={"stage": "candidate", "reason": str(exc), "at": ds.now_epoch()})
@@ -342,6 +366,7 @@ class Server:
             journal[-1]["completed_at"] = ds.now_epoch()
             self._set(phase="verified", journal=journal, observed=route,
                       observation_seconds=int(time.monotonic() - started), samples=samples,
+                      observation_minimum=self.minimum, observation_risk=decision_mode,
                       fixture=self.fixture is not None)
         except RoutingSwitchBlocked as exc:
             self._set(failed_stage=stage,
@@ -555,8 +580,10 @@ def unchanged_remote(expected, row):
 def observation(row):
     if row["phase"] not in {"verified", "armed", "settlement_pending", "settled"}:
         return None
-    return digest({k: row[k] for k in ("target", "ci", "journal", "observation_seconds",
-                                       "samples", "observed", "source_method", "fixture")})
+    return digest({k: row[k] for k in (
+        "target", "ci", "journal", "observation_seconds", "observation_minimum",
+        "observation_risk", "samples", "observed", "source_method", "fixture",
+    )})
 
 
 def exact_remote(expected, row):
