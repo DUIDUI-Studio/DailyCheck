@@ -311,6 +311,15 @@ def map_path(repo: Path, path: str) -> tuple[list[str] | None, str | None]:
     reason = is_explicit_full(path)
     if reason:
         return ["tests/"], reason
+    if path == ".github/workflows/dailycheck-release-request.yml":
+        tests = ["tests/test_dailycheck_release_request_workflow.py"]
+        # Retain the release module's coverage when its sources are integrated.
+        release_rule = MODULE_TEST_RULES.get("lightweight_release")
+        if release_rule and path in release_rule["sources"]:
+            tests.extend(release_rule["tests"])
+        if not all((repo / test).is_file() for test in tests):
+            return None, None
+        return tests, f"ci_workflow:{path}"
     for module, rule in MODULE_TEST_RULES.items():
         if path in rule["sources"]:
             tests = list(rule["tests"])

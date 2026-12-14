@@ -1751,6 +1751,12 @@ report/MCP/preview helpers、`select_affected_tests.py` 及未修改的 hosting 
 `workflow_dispatch` 和专用维护分支的 `push` 均按可信比较范围选测。维护运行以当前
 `main` 为基线，GitHub 事件提交为候选，两个检查分别核对身份。诊断制品仍仅在原生作业失败时上传。
 PR 模板改动定向运行 PR 正文及 MCP 影响声明的契约测试。
+
+`dailycheck-release-request.yml` 是手动发布请求入口，仅在指定仓库的 `main` 上运行校验作业。
+它以空权限运行，只校验 32 位小写十六进制请求 ID。请求提交本身不执行发布，发布准入
+与现有 CI 门禁照常适用。此工作流的改动定向运行离线契约测试
+`tests/test_dailycheck_release_request_workflow.py`，验证触发范围、权限及原 Bash 校验逻辑。
+
 选择器对可信
 `base...head` 三点 diff 做显式映射：`docs_only`（含空可信 diff）不跑 pytest并写
 `suite_mode=docs_only` 零选中证据；`affected` 仅跑映射到的路径。`.gitignore` 等

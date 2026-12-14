@@ -1,0 +1,28 @@
+name: DailyCheck release request
+run-name: DailyCheck release ${{ inputs.request_id }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      request_id:
+        description: Release request ID from the authorized intake
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  request:
+    if: github.repository_id == '1448986421' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Validate the release request ID
+        env:
+          REQUEST_ID: ${{ inputs.request_id }}
+        shell: bash
+        run: |
+          if [[ ! "$REQUEST_ID" =~ ^[0-9a-f]{32}$ ]]; then
+            echo 'Invalid release request ID' >&2
+            exit 1
+          fi
