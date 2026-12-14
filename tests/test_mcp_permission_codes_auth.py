@@ -1,6 +1,7 @@
 """Classic and code-bearing MCP credentials retain explicit channel and path bounds."""
 from __future__ import annotations
 
+import asyncio
 import json
 import sqlite3
 from contextlib import closing
@@ -106,9 +107,12 @@ def test_registered_legacy_tool_rejects_missing_path_and_managed_grants(legacy_t
         preview(None, 1, "create", {"codes": [code]})
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("tool_name", POLICY_TOOLS, ids=list(POLICY_TOOLS))
-async def test_policy_tool_rejects_ordinary_credentials_and_dynamic_packages(tool_name, monkeypatch):
+def test_policy_tool_rejects_ordinary_credentials_and_dynamic_packages(tool_name, monkeypatch):
+    asyncio.run(_check_policy_tool_denials(tool_name, monkeypatch))
+
+
+async def _check_policy_tool_denials(tool_name, monkeypatch):
     from mcp import types
 
     from access_packages import preview

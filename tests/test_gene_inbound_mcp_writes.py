@@ -1,6 +1,7 @@
 """Gene 采购到货与调拨收货 MCP 写矩阵（隔离合成库，无生产副作用）。"""
 from __future__ import annotations
 
+import asyncio
 import sqlite3
 
 import pytest
@@ -413,8 +414,11 @@ def test_transfer_receive_matrix(inbound_env):
         })
 
 
-@pytest.mark.asyncio
-async def test_managed_receipt_intersects_credential_actor_and_warehouse(inbound_env, monkeypatch):
+def test_managed_receipt_intersects_credential_actor_and_warehouse(inbound_env, monkeypatch):
+    asyncio.run(_exercise_managed_receipt(inbound_env, monkeypatch))
+
+
+async def _exercise_managed_receipt(inbound_env, monkeypatch):
     import json
 
     import httpx

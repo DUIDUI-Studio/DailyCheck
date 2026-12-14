@@ -3996,6 +3996,8 @@ flowchart LR
 
 ## 12. 测试架构
 
+正式 Linux CI 禁用 pytest 第三方插件自动加载。MCP 收货和策略拒绝回归由同步 pytest 用例通过 `asyncio.run` 执行异步场景，以同一组断言验证凭证、操作者和仓范围。
+
 单行履约纠正回归明确核对路由写入门禁兼容 master v10/v11，并拒绝未知的 v12。
 v11 迁移在稀疏旧库中仅于 `store_order_receipts` 存在时创建收货保护触发器；
 `init_master_db()` 在主库 schema 建立后幂等重跑注册迁移，确保收货表随后可用时补装触发器。
