@@ -266,10 +266,13 @@ def test_shipment_workbook_uses_each_committed_batch(dc_env, tmp_path, monkeypat
         master.commit()
         assert client.get(url).status_code == 403
         assert label not in client.get(detail).data
+        with client.session_transaction() as session:
+            assert 'user_id' not in session
         master.execute("UPDATE users SET is_active=1 WHERE id=3")
         master.execute("INSERT INTO tenants (id, name, created_at) VALUES (2, '测试租户', datetime('now'))")
         master.execute("UPDATE warehouses SET tenant_id=2 WHERE code='store_test'")
         master.commit()
+        _login_as(client, 3, 1)
         assert client.get(url).status_code == 403
         assert label not in client.get(detail).data
         assert master.execute('SELECT COUNT(*) FROM store_order_deliveries').fetchone()[0] == 2

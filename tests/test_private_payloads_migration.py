@@ -7,7 +7,9 @@ import sqlite3
 
 from db import FEEDBACK_DELIVERY_RECEIPTS_DDL, MASTER_SCHEMA, init_master_db
 from migrations import MIGRATIONS
+from migrations.access_packages import DDL as ACCESS_PACKAGE_DDL
 from migrations.feedback_receipts import registered_up as feedback_receipts_up
+from migrations.inulin_fulfillment_correction import DDL as INULIN_CORRECTION_DDL
 from migrations.routing_stockout import ROUTING_DDL
 
 EXPECTED_COLUMNS = {
@@ -78,9 +80,11 @@ def test_registered_migration_up_installs_receipt_table_on_pre162_master(
         db.commit()
 
     legacy = tmp_path / "pre162-v7-master.db"
-    with sqlite3.connect(legacy) as db:
-        sqlite3.connect(master).backup(db)
-        for ddl in reversed(ROUTING_DDL):
+    with sqlite3.connect(master) as source, sqlite3.connect(legacy) as db:
+        source.backup(db)
+        db.execute("DROP TABLE access_recipe_scopes")
+        db.execute("ALTER TABLE agent_tokens DROP COLUMN permission_codes_json")
+        for ddl in reversed((*ROUTING_DDL, *INULIN_CORRECTION_DDL, *ACCESS_PACKAGE_DDL)):
             kind, name = re.search(r"CREATE (?:UNIQUE )?(TABLE|TRIGGER|INDEX) IF NOT EXISTS (\w+)", ddl).groups()
             db.execute(f"DROP {kind} {name}")
         db.execute("DROP TABLE feedback_delivery_receipts")
@@ -117,18 +121,20 @@ def test_registered_migration_up_installs_receipt_table_on_pre162_master(
     print(json.dumps(observed, indent=2))
 
     assert status.exit_code == up.exit_code == 0
-    assert "待应用: [8, 9, 10, 11]" in status.output
-    assert "applied: [8, 9, 10, 11]" in up.output
+    migration_versions = [migration[0] for migration in MIGRATIONS if migration[0] > legacy_version]
+    assert migration_versions[:4] == [8, 9, 10, 11]
+    assert f"待应用: {migration_versions}" in status.output
+    assert f"applied: {migration_versions}" in up.output
     assert "feedback_delivery_receipts" in tables
     assert POLICY_TABLES <= tables
     assert columns == EXPECTED_COLUMNS
-    assert version == 11
+    assert version == migration_versions[-1]
     assert pending_versions(legacy, MIGRATIONS) == []
-    assert len(backups) == 4
+    assert len(backups) == len(migration_versions)
     assert ticket == expected_ticket
     assert comment == expected_comment
     backups_by_version = {state[2]: state for state in map(_table_state, backups)}
-    assert set(backups_by_version) == {7, 8, 9, 10}
+    assert set(backups_by_version) == {legacy_version, *migration_versions[:-1]}
     assert "mcp_policy_routing_admin_events" in tables
     assert "mcp_policy_routing_admin_events" not in backups_by_version[9][0]
     intermediate_tables, intermediate_columns, _, intermediate_ticket, intermediate_comment = backups_by_version[8]
