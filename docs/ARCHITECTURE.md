@@ -1740,6 +1740,14 @@ venv/helper。approved bootstrap 生成空 package init，防止 candidate `scri
 初始化代码进入 verifier。closure 包括 capture/session/checker/baseline/binding/summary/member/
 report/MCP/preview helpers、`select_affected_tests.py` 及未修改的 hosting 依赖。
 
+发布请求工作流按精确路径 `.github/workflows/dailycheck-release-request.yml` 进入受保护选测。
+该路径发生变更时，候选必须包含 `tests/test_dailycheck_release_request_workflow.py`；
+测试文件缺失或出现未映射的其他工作流时，选测拒绝继续。映射可以先随 CI 维护采用，
+随后由包含请求工作流和离线契约测试的候选使用。`test` 与 `agent-framework-reports`
+从同一字面 manifest Git blob 载入更新后的选择器。启用原生发布读者的环境按
+[生产 pin 采用流程](agent-framework/ci-affected-tests-adoption.md)核对并同步
+`workflow_blob_sha` 和 `producer_manifest_blob_sha`。
+
 **路由模块选测关联（W2-261212-DA5607F4）**：受保护选择器以模块关系明确关联
 `routing_mode.py`、`scripts/check_routing_web_rollback.py` 到已有的
 `tests/test_routing_stockout_http.py`，不依赖源文件与测试同名。关联目标缺失时继续拒绝。

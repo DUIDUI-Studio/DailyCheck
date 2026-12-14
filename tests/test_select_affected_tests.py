@@ -63,6 +63,32 @@ def test_single_blueprint_selects_module_tests(tmp_path):
     assert sat.pytest_argv(selection) == selection["selected_paths"]
 
 
+@pytest.mark.parametrize("has_contract", [True, False])
+def test_release_request_workflow_requires_its_exact_contract(tmp_path, has_contract):
+    repo = _init_repo(tmp_path)
+    contract = "tests/test_dailycheck_release_request_workflow.py"
+    if has_contract:
+        (repo / contract).write_text("def test_request_contract(): pass\n")
+        _commit(repo, "add release request contract")
+    base = _git(repo, "rev-parse", "HEAD")
+
+    workflow = ".github/workflows/dailycheck-release-request.yml"
+    (repo / workflow).parent.mkdir(parents=True)
+    (repo / workflow).write_text("name: Release request fixture\n")
+    head = _commit(repo, "add release request workflow")
+    selection = sat.select(repo, base, head)
+    assert selection["changed_paths"] == [workflow]
+    if has_contract:
+        assert selection["status"] == "ok"
+        assert selection["suite_mode"] == "affected"
+        assert selection["selected_paths"] == [contract]
+    else:
+        assert selection["status"] == "unmapped"
+        assert selection["unmapped_paths"] == [workflow]
+
+    assert sat.map_path(repo, ".github/workflows/dailycheck-release-request-copy.yml") == (None, None)
+
+
 def test_cross_module_union(tmp_path):
     repo = _init_repo(tmp_path)
     base = _git(repo, "rev-parse", "HEAD")
