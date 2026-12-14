@@ -27,6 +27,25 @@ def setup(logged_client):
     return client, wh_path
 
 
+@pytest.mark.parametrize("query", ["发货导出", "store_order_shipment_export"])
+def test_directory_finds_shipment_export_without_making_it_assignable(setup, query):
+    client, _ = setup
+    page = client.get("/admin/access/", query_string={"q": query})
+    assert page.status_code == 200
+    html = page.get_data(as_text=True)
+    assert "发货导出（原件）" in html
+    assert "<code>store_order_shipment_export</code>" in html
+    assert 'name="codes" value="order.ship"' not in html
+
+    catalog = client.get("/admin/access/?format=json").json
+    shipment = next(row for row in catalog["mcp"] if row["tool"] == "store_order_shipment_export")
+    assert shipment["codes"] == ["order.ship"]
+    assert catalog["permissions"]["order.ship"]["configurable_channels"] == []
+
+    _login(client, 2)
+    assert client.get("/admin/access/", query_string={"q": query}).status_code == 403
+
+
 def _conn():
     conn = sqlite3.connect(db.MASTER_DB)
     conn.row_factory = sqlite3.Row

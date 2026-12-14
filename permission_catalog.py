@@ -100,6 +100,7 @@ ORDER_ACTOR_CODES = {
     "store_order_change_preview": ["order.approve"],
     "store_order_change_withdraw": ["order.approve"],
 }
+ACTION_LABELS = {"store_order_shipment_export": "发货导出（原件）"}
 CORRECTION_EXCEPTIONS = {
     "store_ordering.correct_inulin_fulfillment":
         "One approved production fulfillment correction; platform admin, fixed source and frozen gate.",
@@ -168,6 +169,13 @@ def export_catalog(url_map) -> dict:
         }
         for code, meta in sorted(PERMISSION_CATALOG.items())
     }
+    for tool in mcp:
+        label = ACTION_LABELS.get(tool["tool"])
+        if label:
+            for code in tool["codes"]:
+                permissions[code].setdefault("actions", []).append({
+                    "name": tool["tool"], "label": label,
+                })
     return {
         "version": VERSION, "permissions": permissions,
         "built_in_packages": {name: sorted(value) for name, value in ROLE_PACKAGES.items()},

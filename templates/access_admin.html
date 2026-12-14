@@ -39,6 +39,7 @@
       {% else %}
       {{ meta.description }} <small>{{ code }} · {{ meta.channel_exception or '沿用现有签发入口' }}</small>
       {% endif %}
+      {% for action in meta.actions %}<small>{{ action.label }} · <code>{{ action.name }}</code></small>{% endfor %}
       {% if meta.depends_on %}<small>依赖 {% for code in meta.depends_on %}{{ label(code) }}{% if not loop.last %} / {% endif %}{% endfor %}</small>{% endif %}
     </div>
     {% endfor %}

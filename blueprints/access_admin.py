@@ -41,6 +41,8 @@ def index():
         role = {**role, "name": role["name"] + "（副本）", "code": "custom_", "id": None}
     options = [(code, meta) for code, meta in sorted(catalog["permissions"].items())
                if not query or query in code.casefold() or query in meta["description"].casefold()
+               or any(query in action["label"].casefold() or query in action["name"].casefold()
+                      for action in meta.get("actions", ()))
                or code in role_codes]
     return render_template(
         "access_admin.html", options=options, roles=roles, role=role, role_codes=role_codes,
