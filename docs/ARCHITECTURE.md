@@ -169,6 +169,154 @@ flowchart LR
 
 Prod 专用（dev 不涉及）。`scripts/blue_green/` 6 脚本：`up.sh`（起绿：DB `cp -a` + systemd **restart** + 30×2s 健康检查，**重启前先判绿是否在承流**，在役则先切蓝；**并把 unit 复位成静息态**——`DRY_RUN=true` + 副本库）→ `verify.sh`（八项生产验证，报告落 `backups/prod-verifications/`）→ `promote.sh`（**绿转正**：关 `DRY_RUN` + DB 指回真库 + daemon-reload/restart + 健康复核，幂等 + 备份 + 失败回滚）→ `switch.sh`（nginx upstream weight/down 切流量，`nginx -t` 验证 + 失败自动还原备份）→ `rollback.sh`（秒级切回蓝 + journalctl/DB 取证）→ `down.sh`（绿下线，`--keep-blue` 保留 DB 7 天）。端口：蓝 :8090/:5100，绿 :8091/:5101。全脚本支持 `--dry-run`（只回显不执行）。**完整时序**：up（复位静息态 → 重启为 `DRY_RUN=true` + 副本库）→ verify → promote → switch（5/50/100）。
 
+### 固定发布请求的准入与回执
+
+`dailycheck-release-request.yml` 在 GitHub 托管 runner 校验一条不含工单与凭据的请求 ID。VPS
+按 Lucy 正式授权登记的精确目标读取受保护许可，并重新核验 GitHub 仓库、提交/基线/树、
+获准的触发身份、触发工作流 blob 及两个必需 CI 检查的具体运行和尝试。请求工作流本身仅提供触发信号。
+目录所有权、锁和版本事实由受信服务本地核对。
+
+已获准的管理上下文从正式工单核对精确候选，沿现有 operator SSH 将许可与正式等待登记到 VPS root 私有目录。
+已登记 Worker 用原发布签名身份查询许可，并签署 VPS 对本次原许可、等待与 checkpoint 的随机挑战。stage 只投影已登记的许可。
+开工和最终提交前，VPS 以新 nonce 请求原管理会话重读正式台账，同时复查岗位当前批准、暂停和独立准入。
+管理能力须独立于普通岗位。缺少独立通道、通道断开、权限暂停或撤销时关闭发布。管理员候选读口、LocalWorker
+和固定 Server 复用同一受保护的来源注册与固定 profile。已持久启动的尝试可沿原会话只读其精确 run 的终态证据。
+已关联回执与实时路由仍能核验时，过期或撤回后可读。未结算写意图继续受围栏保护，禁止重发。
+Linux 隔离验签用独立非 root 测试账号与临时密钥执行，验证原 Worker 签名、代签拒绝和签名内容篡改拒绝。
+发布请求与终态回放使用合成 PR、分支及代数，仍核对同一候选和评论的绑定。
+见 [固定授权生产与一次性岗位入口](runbooks/lightweight_release_source_orchestration.md)。
+
+`deploy/scripts/dailycheck-release-fixed` 是待安装的 Linux root 固定入口，以隔离 Python
+读取独立的 `/etc/dailycheck-relay/lightweight-v13.json`。既有受保护调度器调用一次 `drain` 即从许可目录和
+固定工作流发现符合当前代数的请求，优先接续已记录起动意图的尝试。命令无需 stdin 并在本轮
+处理后退出。固定工作流保持纯触发提示。显式 `run` 和只读 `evidence` 从 stdin 接收
+`{"request_id":"<32 位小写十六进制>"}`，请求 ID 绑定受保护目录中同名许可的 attempt。许可固定原单、批准、
+H/B/tree/source、实际在服 `runtime_base` 和 CI run/attempt。profile 固定
+`release_workflow_id`、Git blob SHA-1（`release_workflow_blob`）、`report_actor_id` 和角色签发端。固定入口从固定仓库匿名获取精确 Git 对象到 VPS 私有仓，沿用受保护的在服 Git seed。
+发布者无需准备、上传或传入每次专属包。仓库基线与在服基线不同时，实际树差异限于 `README.md`、`CHANGELOG.md` 和 `docs/DEV_ENV.md`。
+
+SQLite 对同一 PR/H 持久化唯一首次领取，保留原请求 run 和许可快照。固定入口通过
+`Server.admit` 与旧入口共用状态目录、`.attempt.lock`、持久围栏及代数。它持锁查明旧写入未在途，
+核验 Web/MCP 当前承流基线，重验原请求和双检查，取得 Lucy 实时批准后记录一次起动意图。
+当前尝试的起动或收件没有结算时，其他固定发布请求继续等待。阶段子进程继承同一锁和密封的目标/证据描述符，校验 profile 摘要和已准入的状态。它复用原
+候选、数据库兼容性、切流、观察及回退门禁。候选进程拿到独立预览环境与数据库视图，控制面
+凭据、许可及角色签发目录受现有服务隔离。旧 SSH 路径继续用原协议，不能代办固定入口的尝试。
+
+遇到已领取、未记录意图的尝试，在原 run 下重验后可以继续。明确过期且围栏下确认从未起动的
+领取可归档。已有起动意图时用原快照和持久状态对账，即使有效许可已撤下也保留这一恢复能力。
+relay 状态缺失或结果未明时保留原尝试，禁止再次起动、合并 POST 和评论 POST。进入 GitHub
+写入前重查批准，确认没有发出写请求时沿原回退门禁处理暂停或撤销。切流前明确拒绝或回退后，
+仅接受绑定旧失败回执的同 H 新批准。终态要求独立读回在服 Web/MCP、PR/main 和关联评论。
+成功需达到至少 600 秒持续观察并核对评论作者、目的地及正文摘要。合成终态不会进入 Lucy 结果登记。
+
+**VPS 本地 GitHub App 签发**
+
+固定 Worker 使用 Linux root 私有的 `lightweight-release-forge-auth`，沿用现有 VPS SHIM 和原
+App/installation。精确角色权限、仓库身份、当前批准、持久前任、代数与锁经发证前后复查，
+token 只经同机私有管道供原 Worker 使用。原 GitHub 写入沿用现有持久意图与读回，响应不明时只对账。
+独占状态事务开始前取得只读 grant，事务中复查精确候选、许可和有效期。
+
+正式来源由同一个固定读口从原受保护 PR 注册复算。预许可只查询仓库与 PR，事后再比对
+permit 的完整目标和来源摘要。Worker 与 VPS Server 共用该验证。既有绑定留在原处；
+发现目标来源不一致则关闭本次授权。许可到期或撤销后本地签发关闭，需要既有获准只读路径
+才能继续读取 GitHub 证据。端口、配置和接线条件见
+[VPS 本地签发手册](runbooks/lightweight-release-forge.md)。
+
+**固定 v13 入口接管**
+
+独立安装工具 `lightweight_release_handover.py` 提供 `inspect`、`prepare` 和 `readback`。
+预检在原 attempt 锁、全局控制锁和 writer 共享租约下核对已结算且关联评论的原发布、精确
+在服 Git 树、绿端 Web/MCP、原物理数据库与 v13 schema、路由和已退出的蓝端进程。
+安装绑定预检摘要和经过审核的安装清单，依次发布独立 authority、私有 v13 profile 和固定
+启动器，并确认模块可以在隔离模式下导入。精确匹配的已发布产物支持断点重入。
+
+首个获准候选沿用 `V13._handover`，在同一次发布尝试内回收绿端写者并取得原 writer
+独占租约，在同一物理库上启动和验证同版蓝端，然后进入候选阶段。回退及对账继续绑定
+该尝试、SQLite claim 和原回执。
+
+首次维护 main 的差异证明由 `_fetch()` 从保护的 v13 profile 读取，仅接受核准的绿端接管提交对。
+它要求分别核对两端完整提交和根树、逐路径
+模式及内容摘要，并从受保护配置读取独立批准的清单摘要。发布请求的 CI 接入按精确文件组
+审核，绑定 CI workflow、producer manifest、选择器、请求工作流与契约测试，两个 CI job
+均使用同一经核对的生产者清单 pin。未配置首发证明时沿用原文档差异规则。安装、验收及恢复步骤见
+[固定发布接管手册](runbooks/lightweight-release-handover.md)。
+
+首装支持只读生成待审核输入。安装工具由 linked 结算和在服绿 Web/MCP 确定基线，
+使用结算的已转正绿 unit 摘要以及旧 profile 的退役蓝 unit 摘要。待审核清单固定 Git
+运行闭包、动态阶段 helper、两套控制解释器和主机工具证据。已审核的独立私有 bare seed
+须持有同版基线和批准维护 main 的完整对象；旧共享 seed 继续由旧入口使用。草案生成与
+安装批准分开，具体见[首装取证与独立 seed](runbooks/lightweight-release-handover.md)。
+
+固定 v13 环境用物理安装路径识别切流保护，缺 writer 状态、继承锁或有效配置均直接拒绝绿切和蓝回退。
+固定 shell 从受保护的 authority 载入门禁，在写备份、审计、临时配置或重载前对照原准入和控制配置摘要，
+并核实名义端口、落点、数据库及锁。未安装固定 v13 的旧环境沿用原部署围栏。
+
+Worker SSH 固定使用现有零参 ForceCommand 和原文件权限。独立接管入口只分派 issuer
+stage/verify、owner session 和已签名的 Worker 只读授权查询。管理 SSH 保持独立。
+接管绑定旧现场入口 pin、已审 Git 闭包、全套签名和已关联结算，持原锁封存旧字节，
+原子替换入口，再提交持久回执。首装与接管共用同一安装闭包。中断按已记录阶段恢复，
+回执提交后，新入口开放固定白名单并拒绝旧 relay 令牌。
+[Worker 入口接管手册](runbooks/lightweight-release-worker-ingress.md)。
+
+**受信桥的安装契约**
+
+- **许可写入与实时读取** — 由独立、已授权的 Lucy 桥按原单和正式批准原子写入受保护许可。
+  `release_approval_checker` 是 relay 配置目录内的 root 私有可执行文件，使用
+  `release_approval_checker_sha256` 固定字节。它从 stdin 读取单个 JSON，
+  接受 `version=1`、`nonce`、`attempt`、`ticket`、`approval` 和 `permit_sha256`。在共享权威
+  来源实时读取同一许可摘要、尝试、工单、当前负责人授权、撤销和暂停状态。stdout 严格回显
+  请求字段，并带布尔 `active`、`paused` 和整数 UTC epoch `checked_at`。启动、写入前均逐次
+  重查，匹配本次随机 nonce 和 10 秒调用窗口。源不可用或响应不确定则拒绝继续写入。
+  发布引擎无签发许可、解除暂停或给自己批准的接口。
+- **GitHub 角色签发** — `auth` 是同一受保护配置目录内独立的 root 私有、SHA-256 固定的短期
+  凭据签发端，安装 pin 为 `auth_sha256`。沿用 Worker 的 phase/target、仓库和安装 ID、
+  短期 token/expiry 契约。
+  各读角色按阶段覆盖原请求、保护规则、CI 及对账所需读回。合并授权和评论授权各自受限。
+  长期凭据留在签发端的私有边界。部署阶段、预览、Web 和 MCP 不接收它们。
+- **结果传输与收件** — `drain` 将与 `run` 相同的正式终态 JSON 原样写入受保护的本地
+  待送记录，再交给 relay 配置目录内的 `release_result_receiver`。该 root 私有程序使用
+  `release_result_receiver_sha256` 固定字节并沿现有授权渠道交接。stdin 为单个
+  `outcome, phase, target, receipt, publication, actual_main, result` 对象，其中 `result`
+  带 `run_id, candidate, outcome, evidence`。stdout 须返回这四项及
+  `ticket_id, checkpoint_id, duplicate, made_due`。回执校验通过后才记录送达。
+  传输响应丢失时重送同一份终态，接收器凭原单已有结果幂等回执。未知状态维持原等待。
+- **只读证据端** — 已认证的 Lucy 原负责人适配器按固定 `evidence` 命令传入请求 ID，
+  得到 `start, relay, report, runtime`。其中 `start` 提供许可摘要、原请求 run 和起动意图
+  UTC epoch。其余三项分别为绑定该尝试的 relay 终态、已关联报告（预检拒绝时为空）
+  及现场 Web/MCP 的版本、健康和运行身份。该命令复核实时状态，只读原尝试；
+  尚未确认的终态和夹具均拒绝出具证据。GitHub main、PR 和评论由 VPS 公共读口读取并投影，岗位按终态契约核对。
+
+`lightweight_release_lucy.py` 在原单当前负责人的受保护岗位中通过绝对路径
+`work-v2 --state` 核对许可选定的正式答复制品、当前负责人、暂停、目标版本和
+`result_wait`。固定岗位启动器保留原生身份，经一次出站 operator SSH 用 stdio 帧交换批准、结果和证据。
+批准查询绑定随机数及许可摘要，正向答复还须复核受保护准入记录。新结果登记前重查暂停和当前等待，
+由原生 `work-v2 result record` 事务校验等待绑定。响应丢失后，只读与原通知摘要和等待匹配的正式结果事件。
+终态重连在同一尝试锁内补回执，复用 `evidence` 复核现场证据。正式答复路径保留，
+管理员代建单可由受保护签发方提供原指令证明，绑定原制品和事件、决策、许可与 checkpoint，
+按当前状态复核撤销。见 [固定发布桥安装说明](runbooks/lightweight_release_bridge.md)。
+
+**固定签发** — 已登记岗位的 `issue` 从受保护批准源、原等待、GitHub 门禁和 VPS 独立投影
+核对同一许可，先持久化私有发送意图，再向固定工作流发送一次只含请求 ID 的 dispatch。响应不明时
+`reconcile` 只查精确的原请求。VPS 从独立来源重查当前审批、暂停、期限和等待，静态投影只证明
+内容一致性。签发器不登记 Lucy 结果。发布执行及结果仍经同一出站 stdio 会话。见
+[固定签发入口](runbooks/lightweight-release-issuer.md)。岗位来源重查原生等待，VPS 从
+原管理员账户拥有的保护目录读取独立限时快照。两端分别反映撤销；过期、身份或绑定漂移
+关闭新准入。安装端口、投递及凭据边界见[固定许可来源](runbooks/lightweight_release_source.md)。
+
+**V13 现场兼容** — 通用固定入口使用独立代码树和 profile。旧入口、部署状态、
+物理数据库、部署锁、全局锁与写者租约保留原位置。新入口要求旧尝试已退出写入，
+并证明实际承流颜色正在使用许可的 B 和同一物理 v13 库。已结算绿 B 先在原锁内交接到蓝端，
+再复用绿端预览。切流关闭写者入口并排空服务，
+取得原写者锁独占租约后确认原 schema，再启动选定颜色。回退只还原 B 的进程与路由，
+保留绿端已经提交的写入。v13 预览验证在原锁内核对蓝 B 的两路承流和原物理库，
+实际切换仍要求该阶段的持久化意图。引擎不调用迁移。中断后沿原起动意图、准入、回退和收件状态
+对账。后续普通发布从受保护的部署锚点、已结算且已关联的前任和真实承流证据选取 B。
+前任尝试保留独立 Git 对象库，首发 profile 无需改动。新尝试冻结前任收据、根树和
+蓝绿配方证据，恢复时复用原尝试。跨发布重查稳定的实际承流、运行配置、库、审计、
+锁和写者链，单次观察继续校验进程连续性。已确认回退后，从保留写入的同一蓝 B 接续，
+包括可用原失败回执证明未动过写者的空日志拒绝。
+安装和能力边界见 [V13 固定入口](runbooks/lightweight-release-v13.md)。
+
 `up.sh` 在 DB/服务操作前，于 `DC_NATIVE_REPO`（未设置则 `APP_DIR`）将 HEAD 与输入解析为唯一完整 commit identity 后比较；无法解析、非 commit 或身份不符均拒绝，不依赖 `core.abbrev`。
 
 **多仓履约发布节奏（T1→T2→T3，2026-10-29，spec §6/D14）**：

@@ -162,13 +162,15 @@ def exercise_live_route(monkeypatch, root):
     repo = root / "repo"
     repo.mkdir()
     git(repo, "init", "--template=")
-    for name in ("base", "head"):
-        (repo / "version").write_text(name)
-        git(repo, "add", "version")
+    for name in ("base", "docs", "head"):
+        path = "README.md" if name == "docs" else "version"
+        (repo / path).write_text(name)
+        git(repo, "add", path)
         git(repo, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
             "commit", "-qm", name)
     head = git(repo, "rev-parse", "HEAD").decode().strip()
-    base = git(repo, "rev-parse", "HEAD^").decode().strip()
+    git_base = git(repo, "rev-parse", "HEAD^").decode().strip()
+    base = git(repo, "rev-parse", "HEAD^^").decode().strip()
     release_root = root / "releases"
     release_root.mkdir()
     release = release_root / head
@@ -214,8 +216,9 @@ def exercise_live_route(monkeypatch, root):
     server.directory.mkdir(mode=0o700)
     server.seed = repo
     server.authority = ROOT
-    server.expected = {"head": head, "base": base, "tree": tree}
-    server.profile = {"control_python": "/usr/bin/python3", "app_uid": UID,
+    server.expected = {"head": head, "base": git_base, "tree": tree}
+    server.runtime_base = base
+    server.profile = {"control_python": sys.executable, "app_uid": UID,
                       "baseline_blue": str(baseline), "baseline_green": str(baseline),
                       "release_root": str(release_root), "admin_audit_log": str(audit),
                       "source_db_identity": port.database_identity(db, registration),

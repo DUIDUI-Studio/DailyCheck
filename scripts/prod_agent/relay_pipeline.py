@@ -1,6 +1,7 @@
 """Installed relay port for DailyCheck's protected blue/green shell helpers."""
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import hmac
 import http.client
@@ -23,6 +24,10 @@ from scripts.check_routing_web_rollback import active_holds
 from scripts.prod_agent import relay_git
 from scripts.prod_agent.native_pipeline import (
     RELEASE_MODES,
+    SHIPMENT_EXPORT_MCP_GID_KEY,
+    SHIPMENT_EXPORT_MCP_KEY,
+    SHIPMENT_EXPORT_MCP_PROFILE,
+    SHIPMENT_EXPORT_MCP_SOURCE,
     SHIPMENT_EXPORT_PROFILE_KEY,
     SHIPMENT_EXPORT_PROFILE_SOURCE,
     SHIPMENT_EXPORT_WEB_PROFILE,
@@ -35,13 +40,18 @@ from scripts.prod_agent.native_pipeline import (
 )
 from scripts.prod_agent.native_ports import SystemdObserver, protected_path, read_protected
 from scripts.prod_agent.relay_protocol import (
+    LIGHTWEIGHT_STATE_PATH,
     STATE_PATH,
     SYSTEM_ENV,
     RoutingSwitchBlocked,
     StageFailure,
+    checked_file,
     digest,
     hex_id,
+    read_file,
     require,
+    secure_profile,
+    target,
 )
 
 UNITS = {
@@ -115,11 +125,11 @@ def _routing_unit(content, unit, control_python):
             + "/usr/bin/setpriv " + launch + newline + suffix)
 
 
-def _verify_routing_environment(environment, key, web):
+def _verify_routing_environment(environment, key, web, *, port=GREEN_WEB_PORT):
     expected = {
         ROUTING_PROOF_KEY: key,
         ROUTING_MODE_KEY: b"true",
-        ROUTING_PROOF_PORT: None if web else str(GREEN_WEB_PORT).encode(),
+        ROUTING_PROOF_PORT: None if web else str(port).encode(),
     }
     for name, value in expected.items():
         prefix = name.encode() + b"="
@@ -127,10 +137,10 @@ def _verify_routing_environment(environment, key, web):
                 ([] if value is None else [prefix + value]), "runtime routing proof input mismatch")
 
 
-def _verify_routing_witness(master, key):
+def _verify_routing_witness(master, key, *, port=GREEN_WEB_PORT):
     nonce = secrets.token_hex(32)
     challenge = hmac.digest(key, b"request:" + nonce.encode() + b":", "sha256").hex()
-    code, body = _http(GREEN_WEB_PORT, "/health", headers={
+    code, body = _http(port, "/health", headers={
         "X-DailyCheck-Routing-Nonce": nonce, "X-DailyCheck-Routing-Proof": challenge,
     })
     try:
@@ -202,6 +212,8 @@ class Policy:
     path = STATE_PATH
 
     def __init__(self, server):
+        if getattr(server, "v13", False):
+            self.path = LIGHTWEIGHT_STATE_PATH
         self.authority = server.authority
         self.python = Path(server.profile["control_python"])
         self.value = server.profile
@@ -227,7 +239,7 @@ class RelayPipeline(ProtectedPipeline):
         super().__init__(Policy(server))
 
     def _application_environment(self, raw):
-        return parse_application_environment(raw)
+        return parse_application_environment(raw, v13=self.server.v13)
 
     def _private_paths(self):
         return [str(self.server.directory), str(STATE_PATH.parent),
@@ -298,6 +310,8 @@ class RelayPipeline(ProtectedPipeline):
         require(re.fullmatch(r"/[a-zA-Z0-9_./-]+", str(db)) and ".." not in db.parts,
                 "invalid protected database launch path")
         proof = promoted and self._candidate_routing_proof() is not None
+        v13 = promoted and getattr(self.server, "v13", False)
+        mcp_group = v13_mcp_group(self.app_env, self.value["app_gid"]) if v13 else None
         for unit, content in super()._candidate_units(candidate, promoted=promoted):
             # The legacy up/promote shell calls inspect both Environment and
             # ExecStart. Render these two fixed policy values literally in both
@@ -308,7 +322,14 @@ class RelayPipeline(ProtectedPipeline):
                 require(content.count(reference) == 1 and f"Environment={key}={value}\n" in content,
                         "unexpected protected unit declaration")
                 content = content.replace(reference, f"{key}={value}", 1)
-            yield unit, _routing_unit(content, unit, self.policy.python.resolve()) if proof else content
+            if v13 and unit == UNITS["green"][1]:
+                content = v13_mcp_recipe(content, self.app_env, mcp_group)
+            if proof:
+                content = _routing_unit(content, unit, self.policy.python.resolve())
+            if v13:
+                from scripts.prod_agent.relay_v13 import writer_recipe
+                content = writer_recipe(self.server, content, "green")
+            yield unit, content
 
     def _candidate_role_settings(self, settings, role, *, promoted):
         access_log = self._candidate_access_log(promoted=promoted)
@@ -342,7 +363,7 @@ class RelayPipeline(ProtectedPipeline):
         fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
         with os.fdopen(fd, "w") as output:
             output.writelines(f"{key}={value}\n" for key, value in preview.items())
-        retry = self.server.profile.get("verified_retry") is not None
+        retry = self.server.is_retry()
         suffix = ".attempt-" + self.server.expected["attempt"] if retry else ""
         super().prepare_services(backup_suffix=suffix)
 
@@ -498,6 +519,9 @@ class RelayPipeline(ProtectedPipeline):
             })
 
     def prepare(self, repo):
+        if self.server.v13:
+            from scripts.prod_agent.relay_v13 import no_migration
+            no_migration(repo, self.server.expected)
         candidate = self._owned()
         with self._routing_switch_guard("candidate"):
             self._candidate_routing_proof()
@@ -506,13 +530,20 @@ class RelayPipeline(ProtectedPipeline):
         require(repo == self.policy.location("repo"), "wrong protected source store")
         tree, entries = literal_tree(repo, expected["head"])
         require(tree == expected["tree"], "literal candidate tree changed")
-        reuse = "verify" if self.server.profile.get("verified_retry") is not None else "reject"
+        reuse = "verify" if self.server.is_retry() else "reject"
         release = self._release(candidate)
         write_literal_release(repo, expected["head"], tree, release, entries, existing=reuse)
         require(not release.stat().st_mode & 0o222
                 and all(path.lstat().st_uid == 0 for path in (release, *release.rglob("*"))),
                 "immutable root-owned release required")
         relay_git.git(repo, "update-ref", "--no-deref", "HEAD", expected["head"])
+
+    def verify_v13_baseline(self):
+        """Check the routed B without issuing a transition during preview."""
+        self._owned()
+        row, _ = self.server.owned(self.server.state())
+        require(self.server.v13 and self.server.runtime("blue") == row["rollback_runtime"],
+                "v13 preview lost the established rollback runtime")
 
     def verification_plan(self):
         self._owned()
@@ -544,7 +575,7 @@ class RelayPipeline(ProtectedPipeline):
             source = self.path("source_db")
             external = self.server.profile.get("external_warehouse_dbs")
             expected = self.server.profile["source_db_identity"]
-            base = self._stockout_release(self.server.expected["base"])
+            base = self._stockout_release(self.server.runtime_base)
             candidate = self._stockout_release(self.server.expected["head"])
             fence = None
             if base or candidate:
@@ -570,10 +601,26 @@ class RelayPipeline(ProtectedPipeline):
 
     def stage(self, name):
         candidate = self._owned()
+        if self.server.v13:
+            from scripts.prod_agent.relay_v13 import V13
+
+            adapter = V13(self.server, self)
+            try:
+                if name in {"switch", "rollback"}:
+                    return adapter.transition("green" if name == "switch" else "blue", ds.process_lock_fd())
+                return adapter.prepare_stage(name, lambda fd: self._run_stage(name, candidate, global_fd=fd))
+            except (BlockingIOError, subprocess.TimeoutExpired) as exc:
+                raise RoutingSwitchBlocked("protected v13 transition still has an unconfirmed owner") from exc
+            except subprocess.CalledProcessError as exc:
+                if exc.returncode < 0:
+                    raise RoutingSwitchBlocked("protected v13 transition helper was interrupted") from exc
+                raise StageFailure(name) from exc
+            except (OSError, ValueError) as exc:
+                raise StageFailure(name) from exc
         with self._routing_switch_guard(name) as routing_fd:
             self._run_stage(name, candidate, routing_fd)
 
-    def _run_stage(self, name, candidate, routing_fd):
+    def _run_stage(self, name, candidate, routing_fd=None, *, global_fd=None):
         expected = self.server.expected
         if name != "rollback":
             repo = self.policy.location("repo")
@@ -591,6 +638,12 @@ class RelayPipeline(ProtectedPipeline):
             verify_dir.mkdir(mode=0o700)
             env.update(REPORT_DIR=str(verify_dir), DC_NATIVE_LOG_DIR=str(verify_dir))
         inherited = (ds.process_lock_fd(),) if routing_fd is None else (ds.process_lock_fd(), routing_fd)
+        if global_fd is not None:
+            from scripts.prod_agent.relay_v13_linux import GLOBAL_LOCK, V13_ENV, global_directory
+            directory = global_directory(self.server.profile["v13_transition"]["control_lock_dir"])
+            env.update({V13_ENV: str(global_fd), "DAILYCHECK_BG_LOCK_HELD": "1",
+                        "DAILYCHECK_BG_LOCK_FILE": str(directory / GLOBAL_LOCK)})
+            inherited += (global_fd,)
         with log.open("xb") as stream:
             with subprocess.Popen(
                 ["/bin/bash", str(self.policy.authority / "scripts/blue_green" / script), *argv],
@@ -645,13 +698,42 @@ def prepare_test_checkout(repo, expected, checkout):
     metadata.chmod(0o555)
 
 
+def fixed_helper_server(fd, global_fd):
+    from scripts.prod_agent.relay_v13 import installed_settings
+    from scripts.prod_agent.relay_v13_linux import check_lock, paths
+    from scripts.prod_agent.relay_vps import Server
+
+    profile, _ = secure_profile(LIGHTWEIGHT_STATE_PATH, None)
+    directory = Path(profile["state"])
+    require(Path(os.environ["DAILYCHECK_DEPLOY_STATE_DIR"]) == directory, "v13 helper state path changed")
+    state = ds.load_state(directory, strict=True)
+    row = state.get("worker_relay") or {}
+    candidate = target(row.get("target"))
+    record = read_file(checked_file(directory / f"relay-{candidate['attempt']}" / "release-data.json"))
+    require(record.get("target") == candidate and digest(record) == row.get("release_data")
+            and record.get("ci") == row.get("ci") and row.get("v13"), "v13 helper admission changed")
+    server = Server(LIGHTWEIGHT_STATE_PATH, release_data=record, local=True)
+    limits = installed_settings(server)
+    locks = paths(directory, limits)
+    check_lock(locks["attempt"], fd, limits["locks"]["attempt"])
+    check_lock(locks["global"], global_fd, limits["locks"]["global"])
+    fcntl.flock(global_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    server.owned(state)
+    return server
+
+
 def candidate_operation(operation):
     from scripts.prod_agent.relay_vps import Server
 
     fd = ds.process_lock_fd()
     require(os.geteuid() == 0 and fd is not None, "private protected helper")
     probe = {k: os.environ[k] for k in ("SIM_USER_USER", "SIM_USER_PASSWORD")}
-    server = Server(STATE_PATH)
+    from scripts.prod_agent.relay_v13_linux import V13_ENV
+    global_fd = os.environ.get(V13_ENV)
+    if global_fd is None:
+        server = Server(STATE_PATH)
+    else:
+        server = fixed_helper_server(fd, int(global_fd))
     server._bind_owner(fd)
     os.environ.update(probe)
     pipeline = RelayPipeline(server)
@@ -666,6 +748,8 @@ def candidate_operation(operation):
         pipeline.promote_services()
     elif operation == "verification-plan":
         pipeline.verification_plan()
+    elif operation == "v13-baseline-route":
+        pipeline.verify_v13_baseline()
     else:
         return pipeline.operation(operation)
     return 0
@@ -778,7 +862,43 @@ def _journal(unit, since):
     return result.stdout
 
 
-def live_route(server, role):
+def v13_mcp_group(environment, app_gid):
+    enabled = environment.get(SHIPMENT_EXPORT_MCP_KEY, "").lower() in {"1", "true", "on", "yes"}
+    configured = environment.get(SHIPMENT_EXPORT_MCP_GID_KEY)
+    if not enabled:
+        require(configured is None, "MCP shipment GID supplied without projection")
+        return None
+    web_gid = shipment_export_web_gid(environment, app_gid)
+    require(SHIPMENT_EXPORT_PROFILE_KEY in environment and configured is not None
+            and configured.isdecimal() and 0 < int(configured) < 2**32 - 1
+            and int(configured) not in {app_gid, web_gid}, "unsafe protected MCP projection GID")
+    source = SHIPMENT_EXPORT_PROFILE_SOURCE.lstat()
+    projection = SHIPMENT_EXPORT_MCP_SOURCE.lstat()
+    require(all(stat.S_ISREG(entry.st_mode) and entry.st_uid == 0 and entry.st_nlink == 1
+                and stat.S_IMODE(entry.st_mode) == 0o440 for entry in (source, projection))
+            and (source.st_gid, projection.st_gid) == (web_gid, int(configured))
+            and read_protected(SHIPMENT_EXPORT_PROFILE_SOURCE, 0, private=False)
+            == read_protected(SHIPMENT_EXPORT_MCP_SOURCE, 0, private=False),
+            "MCP projection is not the approved read-only copy")
+    return int(configured)
+
+
+def v13_mcp_recipe(content, environment, group):
+    require(content.count("ExecStart=/usr/bin/env -i ") == 1, "unexpected protected MCP unit")
+    if "DAILYCHECK_ORDER_CHANGES" in environment:
+        content = content.replace("ExecStart=/usr/bin/env -i ",
+                                  "ExecStart=/usr/bin/env -i DAILYCHECK_ORDER_CHANGES=${DAILYCHECK_ORDER_CHANGES} ", 1)
+    if group is not None:
+        marker = "ExecStart=/usr/bin/env -i "
+        require(content.count(" --clear-groups ") == 1, "unexpected protected MCP groups")
+        content = content.replace(" --clear-groups ", f" --groups={group} ", 1)
+        content = content.replace(
+            marker, f"BindReadOnlyPaths={SHIPMENT_EXPORT_MCP_SOURCE}:{SHIPMENT_EXPORT_MCP_PROFILE}\n"
+            + marker + f"{SHIPMENT_EXPORT_PROFILE_KEY}={SHIPMENT_EXPORT_MCP_PROFILE} ", 1)
+    return content
+
+
+def live_route(server, role, *, v13_adapter=None, stable=False):
     policy = Policy(server)
     pipeline = policy.value["pipeline"]
     config = protected_path(Path(pipeline["nginx_conf"]), 0)
@@ -790,16 +910,21 @@ def live_route(server, role):
     else:
         require(role == "standby" or active == color, "wrong live route")
     expected = server.expected
-    sha = expected["head"] if candidate else expected["base"]
+    sha = expected["head"] if candidate else server.runtime_base
+    v13 = getattr(server, "v13", False)
+    if v13:
+        from scripts.prod_agent.relay_v13 import V13
+        adapter = v13_adapter or V13(server)
     if candidate:
         repo, release = policy.location("repo"), policy.location("release_root") / sha
+        pinned_tree = expected["tree"]
+    elif v13:
+        repo, release, pinned_tree = adapter.baseline_location(color)
     else:
-        repo = server.seed
-        release = server.path("baseline_" + color)
+        repo, release, pinned_tree = server.seed, server.path("baseline_" + color), None
     protected_path(release, 0)
     tree, entries = literal_tree(repo, sha)
-    if candidate:
-        require(tree == expected["tree"], "live candidate tree changed")
+    require(pinned_tree is None or pinned_tree == tree, "live runtime tree changed")
     verify_literal_release(repo, sha, tree, release, entries)
     require(all(path.lstat().st_uid == 0 for path in (release, *release.rglob("*")))
             and not release.stat().st_mode & 0o222, "live release ownership or mode changed")
@@ -808,11 +933,26 @@ def live_route(server, role):
             and type(pipeline["app_gid"]) is int and pipeline["app_gid"] > 0,
             "nonroot runtime principal required")
     env_path = protected_path(Path(pipeline["app_environment_file"]), 0, private=True)
-    app_env = parse_application_environment(env_path.read_bytes())
-    routing_key = _routing_proof_key(server.profile) if candidate else None
+    app_env = parse_application_environment(env_path.read_bytes(), v13=v13)
+    routing_key = _routing_proof_key(server.profile) if candidate or v13 else None
     web_unit = UNITS[color][0]
     web_gid = shipment_export_web_gid(app_env, pipeline["app_gid"])
-    observer = SystemdObserver(exact_unit=True, expected_gids={web_unit: web_gid})
+    mcp_unit = UNITS[color][1]
+    mcp_group = v13_mcp_group(app_env, pipeline["app_gid"]) if v13 else None
+    observe_args = {"exact_unit": True, "expected_gids": {web_unit: web_gid}}
+    if v13:
+        current = server.state().get("worker_relay") or {}
+        pins = current["v13_green_recipes"] if candidate else adapter.baseline_pins(color)
+        adapter._units(color, pins, running=True)
+        from scripts.prod_agent.relay_v13_linux import inode, writer_record
+        writer = writer_record(adapter.root, anchor=server.fixture)
+        require(writer["phase"] in {"boot", "serving"} and writer["color"] == color
+                and writer["master"] == inode(adapter.master)
+                and writer["database"] == server.profile["source_db_identity"]
+                and (not candidate or writer["attempt"] == server.expected["attempt"]),
+                "runtime v13 writer record changed")
+        observe_args["expected_groups"] = {mcp_unit: frozenset({mcp_group})} if mcp_group is not None else {}
+    observer = SystemdObserver(**observe_args)
     processes = observer.observe(policy)
     require(len({row["pid"] for row in processes}) == 2
             and all(row["cwd"] == str(release) for row in processes),
@@ -822,13 +962,18 @@ def live_route(server, role):
             and not source_db.is_relative_to(release), "canonical external DB required")
     db_identity = policy.value["source_db_identity"]
     external = policy.value.get("external_warehouse_dbs")
-    audit = admin_audit_path(server, web_gid) if candidate else None
+    audit = admin_audit_path(server, web_gid) if candidate or v13 else None
     audit_id = _audit_inode(audit, policy.value["app_uid"], web_gid) if audit else None
     web_inputs = {key: app_env[key] for key in ("DAILYCHECK_ORDER_CHANGES", SHIPMENT_EXPORT_PROFILE_KEY)
                   if key in app_env}
 
     def verify_data():
+        schema = None
         require(database_identity(source_db, external) == db_identity, "approved DB identity changed")
+        if v13:
+            schema = adapter.database()
+            if current.get("target") == server.expected and current.get("v13"):
+                require(schema == current["v13"]["schema"], "v13 schema changed since admission")
         for row in processes:
             proc = Path("/proc") / str(row["pid"])
             environment = (proc / "environ").read_bytes().split(b"\0")
@@ -843,9 +988,22 @@ def live_route(server, role):
                             and os.statvfs(mounted).f_flag & os.ST_RDONLY,
                             "runtime Web shipment profile mount differs")
             else:
-                require(not any(field.startswith(os.fsencode(key + "="))
-                                for key in web_inputs for field in environment),
-                        "Web shipment or order-change input reached MCP")
+                if v13 and mcp_group is not None:
+                    options[SHIPMENT_EXPORT_PROFILE_KEY] = str(SHIPMENT_EXPORT_MCP_PROFILE)
+                    mounted = proc / "root" / SHIPMENT_EXPORT_MCP_PROFILE.relative_to("/")
+                    require(stat.S_ISREG(mounted.lstat().st_mode)
+                            and os.path.samefile(mounted, SHIPMENT_EXPORT_MCP_SOURCE)
+                            and os.statvfs(mounted).f_flag & os.ST_RDONLY,
+                            "runtime MCP shipment profile mount differs")
+                else:
+                    require(not any(field.startswith(os.fsencode(SHIPMENT_EXPORT_PROFILE_KEY + "="))
+                                    for field in environment), "Web shipment input reached MCP")
+                mcp_orders = v13 and (candidate or adapter.dynamic or adapter.config["baseline_mcp_order_changes"])
+                if mcp_orders and "DAILYCHECK_ORDER_CHANGES" in app_env:
+                    options["DAILYCHECK_ORDER_CHANGES"] = app_env["DAILYCHECK_ORDER_CHANGES"]
+                else:
+                    require(not any(field.startswith(b"DAILYCHECK_ORDER_CHANGES=")
+                                    for field in environment), "unapproved order-change input reached MCP")
             if audit is not None and row["unit"] == web_unit:
                 options["DAILYCHECK_ADMIN_AUDIT_LOG"] = str(audit)
                 uid = policy.value["app_uid"]
@@ -859,9 +1017,11 @@ def live_route(server, role):
                 require([x for x in environment if x.startswith(prefix)] ==
                         [prefix + os.fsencode(value)], "runtime is not on the approved write route")
             if routing_key is not None:
-                _verify_routing_environment(environment, routing_key, row["unit"] == web_unit)
+                _verify_routing_environment(environment, routing_key, row["unit"] == web_unit,
+                                            port=8090 if v13 and color == "blue" else GREEN_WEB_PORT)
             require(database_identity(source_db, external, view=proc / "root") == db_identity,
                     "process mount DB identity changed")
+        return schema
 
     verify_data()
     app_port, mcp_port = (8090, 5100) if color == "blue" else (GREEN_WEB_PORT, 5101)
@@ -871,7 +1031,8 @@ def live_route(server, role):
         require(code == 200 and len(body) <= 65536, "direct app/MCP health failed")
     require(_http(mcp_port, "/health")[0] == 401, "direct MCP auth exclusion failed")
     if routing_key is not None:
-        _verify_routing_witness(source_db / "master.db", routing_key)
+        _verify_routing_witness(source_db / "master.db", routing_key,
+                                port=app_port if v13 else GREEN_WEB_PORT)
     if role not in {"standby", "candidate-standby"}:
         nonce = ("dc_relay_" + secrets.token_hex(16)).encode()
         code, body = _http(8080, "/health?" + nonce.decode() + "=1")
@@ -903,8 +1064,23 @@ def live_route(server, role):
                 "live writes blocked")
     require(observer.observe(policy) == processes and _route(config.read_text()) == active,
             "runtime changed during observation")
-    verify_data()
+    schema = verify_data()
     identity = {"tree": tree, "processes": processes, "database": db_identity, "admin_audit": audit_id}
     if routing_key is not None:
         identity["routing_proof"] = True
-    return {"sha": sha, "route": color, "identity": digest(identity)}
+    live = {"sha": sha, "route": color, "identity": digest(identity)}
+    if not stable:
+        return live
+    require(v13 and adapter.route() == active and writer_record(adapter.root, anchor=server.fixture) == writer,
+            "stable v13 route or writer changed during readback")
+    # An independently authorized successor can reuse the serving deployment
+    # after a process restart. The writer's attempt is checked against the
+    # frozen release chain; the route proof itself survives owner adoption.
+    stable_identity = {
+        **identity, "sha": sha, "route": color, "layout": adapter.config["nginx_layout"],
+        "recipes": pins, "locks": adapter.config["locks"], "schema": schema,
+        "master": writer["master"],
+        "processes": [{k: v for k, v in process.items() if k not in {"pid", "start_ticks"}}
+                      for process in processes],
+    }
+    return live, digest(stable_identity)

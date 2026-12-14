@@ -44,7 +44,7 @@
 #     没生效（回滚）；探针全异常 / 日志不可读仍只告警。
 #
 # 退出码：0 成功 / 1 运行期核验失败（已自动回滚）/ 2 布局守卫拒绝 /
-#         3 DRY_RUN 守卫拒绝 / 64 参数错误
+#         3 DRY_RUN 守卫拒绝 / 10 部署围栏拒绝 / 64 参数错误
 
 set -euo pipefail
 
@@ -102,18 +102,67 @@ BLUE_SERVICE_UNIT="${BLUE_SERVICE_UNIT:-dailycheck.service}"
 GREEN_SERVICE_UNIT="${GREEN_SERVICE_UNIT:-dailycheck-green.service}"
 BLUE_ACCESS_LOG="${BLUE_ACCESS_LOG:-/root/DailyCheck/access.log}"
 GREEN_ACCESS_LOG="${GREEN_ACCESS_LOG:-/var/log/dailycheck/green-access.log}"
+NGINX_ENTRY="${NGINX_ENTRY:-http://127.0.0.1:8080}"
 
 # ============================================================
 # 部署单飞守卫 + 进程级互斥（deploy-singleflight，2026-10-16）
 # ============================================================
-# 语义（仅 live；dry-run 完全跳过）：
-#   - 目标为 green（承接流量方向）→ 需要活跃部署锁（或 UNLOCKED=1 逃生）；
-#   - 目标为 blue（安全/回滚方向）→ 免校验（rollback.sh / verify 演练的
-#     内嵌 switch 调用依赖此豁免，止损操作不得被部署锁阻塞）。
+# 固定 v13 和旧环境分别使用自己的部署围栏。只有 live 切换可能改写路由。
 if [[ ${DRY_RUN_FLAG} -eq 0 ]]; then
   _DS_DIR="${DAILYCHECK_DEPLOY_STATE_DIR:-/var/lib/dailycheck-deploy}"
-  _DS_SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-  if [[ "${TARGET}" == "green" ]]; then
+  _FIXED_ROOT="/opt/dailycheck-relay/fixed-authority"
+  _V13_REQUIRED=0
+  # Independent installed artifacts still identify v13 when its writer state or lease is absent.
+  for _marker in "${_FIXED_ROOT}" /etc/dailycheck-relay/lightweight-v13.json \
+    /etc/dailycheck-relay/dailycheck-release-fixed /etc/dailycheck-relay/worker-ingress-cutover.json \
+    /var/lib/dc102-writer-fence "${_DS_DIR%/*}/dc102-writer-fence"; do
+    if [[ -e "$_marker" || -L "$_marker" ]]; then
+      _V13_REQUIRED=1
+      break
+    fi
+  done
+  if [[ -n "${DAILYCHECK_V13_GLOBAL_FD+x}" ]] ||
+     [[ -e /etc/dailycheck-relay && ! -x /etc/dailycheck-relay ]] ||
+     [[ -e /opt/dailycheck-relay && ! -x /opt/dailycheck-relay ]]; then
+    _V13_REQUIRED=1
+  fi
+
+  if [[ ${_V13_REQUIRED} -eq 1 ]]; then
+    if [[ "$BLUE_PORT" != 8090 || "$GREEN_PORT" != 8091 ||
+          "$BLUE_MCP_PORT" != 5100 || "$GREEN_MCP_PORT" != 5101 ||
+          "$BLUE_SERVICE_UNIT" != dailycheck.service || "$GREEN_SERVICE_UNIT" != dailycheck-green.service ||
+          "$NGINX_ENTRY" != http://127.0.0.1:8080 ]]; then
+      echo "[switch] ERROR: fixed v13 route configuration differs" >&2
+      exit 10
+    fi
+    if ! /usr/bin/python3 -I -B -c '
+import os
+import stat
+import sys
+from importlib.util import find_spec
+from pathlib import Path
+root = Path("/opt/dailycheck-relay/fixed-authority")
+module = "scripts.prod_agent.relay_v13_linux"
+source = root / "scripts/prod_agent/relay_v13_linux.py"
+if os.geteuid() != 0:
+    raise SystemExit("fixed v13 route requires the protected controller")
+for path in (source, *source.parents):
+    info = path.lstat()
+    expected_type = stat.S_ISREG if path == source else stat.S_ISDIR
+    if info.st_uid != 0 or info.st_mode & 0o022 or not expected_type(info.st_mode):
+        raise SystemExit("fixed v13 route authority is not protected")
+sys.path.insert(0, str(root))
+spec = find_spec(module)
+if spec is None or spec.origin != str(source):
+    raise SystemExit("fixed v13 route guard is outside the installed authority")
+from scripts.prod_agent.relay_v13_linux import switch_gate
+switch_gate(sys.argv[1], int(sys.argv[2]), *sys.argv[3:])
+' "$TARGET" "$PERCENT" "$NGINX_CONF" "$BACKUP_DIR" "$BLUE_ACCESS_LOG" "$GREEN_ACCESS_LOG"; then
+      echo "[switch] ERROR: protected v13 route guard refused" >&2
+      exit 10
+    fi
+  elif [[ "${TARGET}" == "green" ]]; then
+    _DS_SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
     # Pipeline children must prove the original attempt even for the same PR.
     if [[ -n "${DAILYCHECK_DEPLOY_ATTEMPT+x}" ]]; then
       if ! "${DC_CONTROL_PYTHON:-python3}" "${_DS_SCRIPT_DIR}/deploy_state.py" assert-owner ; then
@@ -143,7 +192,7 @@ if [[ ${DRY_RUN_FLAG} -eq 0 ]]; then
     fi
   fi
 
-  if [[ "${DAILYCHECK_BG_LOCK_HELD:-0}" != "1" ]]; then
+  if [[ ${_V13_REQUIRED} -eq 0 && "${DAILYCHECK_BG_LOCK_HELD:-0}" != "1" ]]; then
     _BG_LOCK_FILE="${DAILYCHECK_BG_LOCK_FILE:-/var/lock/dailycheck-bluegreen.lock}"
     if ! command -v flock >/dev/null 2>&1; then
       echo "[switch] WARN: flock 不可用 —— 进程级互斥跳过（会话级锁仍生效）" >&2
@@ -424,7 +473,6 @@ fi
 # 探活非 502 才算成功；任一 5xx/超时自动 cp 备份回滚 + reload 恢复
 # （失败也 exit 非零，让 verify.sh check 8 知道）。
 # ============================================================
-NGINX_ENTRY="${NGINX_ENTRY:-http://127.0.0.1:8080}"
 if [[ ${DRY_RUN_FLAG} -eq 1 ]]; then
   echo "[DRY-RUN] would probe ${NGINX_ENTRY}/ 与 ${NGINX_ENTRY}/api/mcp/（非 502 才算成功）"
   echo "[DRY-RUN] would 落点核验（仅 100%/0% 边界：带 nonce 探针重发核对目标实例 access log，最多 ${LAND_TRY_MAX:-5} 次）"
@@ -447,9 +495,23 @@ _probe() {
   return 0
 }
 
-PROBE_FAIL=0
-_probe "${NGINX_ENTRY}/" || PROBE_FAIL=1
-_probe "${NGINX_ENTRY}/api/mcp/" || PROBE_FAIL=1
+# The v13 fence drains the old writers before reload. Old nginx workers
+# can still see those now-closed upstreams until the new config takes effect.
+PROBE_TRIES=1
+if [[ -n "${DAILYCHECK_V13_GLOBAL_FD:-}" ]]; then
+  PROBE_TRIES=6
+fi
+for ((probe_try=1; probe_try<=PROBE_TRIES; probe_try++)); do
+  PROBE_FAIL=0
+  _probe "${NGINX_ENTRY}/" || PROBE_FAIL=1
+  _probe "${NGINX_ENTRY}/api/mcp/" || PROBE_FAIL=1
+  if [[ ${PROBE_FAIL} -eq 0 ]]; then
+    break
+  fi
+  if [[ ${probe_try} -lt ${PROBE_TRIES} ]]; then
+    sleep 0.25
+  fi
+done
 
 if [[ ${PROBE_FAIL} -ne 0 ]]; then
   echo "[switch] 探活失败，自动回滚备份 + reload ..." >&2

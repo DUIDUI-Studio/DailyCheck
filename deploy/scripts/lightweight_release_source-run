@@ -1,0 +1,11 @@
+#!/bin/sh
+# Existing registered owner session. The sole input is one reviewed reference and exact H.
+set -eu
+case "$#:${1-}" in
+    0:) mode=run ;;
+    1:readback) mode=readback ;;
+    *) exit 64 ;;
+esac
+umask 077
+exec /opt/homebrew/bin/python3.12 -I -B -c \
+    'import os,pwd,runpy,sys;from pathlib import Path;home=Path(pwd.getpwuid(os.geteuid()).pw_dir);sys.path.insert(0,str(home/"Library/Application Support/LucyV2/dailycheck-release-bridge/authority"));runpy.run_module("scripts.prod_agent.lightweight_release_source_run",run_name="__main__")' "$mode"

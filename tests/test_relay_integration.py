@@ -80,7 +80,8 @@ class Quiet(http.server.SimpleHTTPRequestHandler):
         self.report_http()
 
     def report_http(self):
-        assert self.headers["Authorization"].startswith("Bearer " + CANARY + "report_")
+        phases = ("report_",) if self.command == "POST" else ("report_", "reconcile_")
+        assert self.headers["Authorization"].startswith(tuple("Bearer " + CANARY + p for p in phases))
         root = Path(self.directory).parent
         path = urlsplit(self.path).path
         ledger = root / "comments.json"
@@ -227,7 +228,7 @@ write(root / 'last_stage_pid.json', {'pid': os.getpid(), 'operation': operation}
 path = root / 'route.json'
 current = json.loads(path.read_text())
 if operation == 'standby':
-    current = {'route':'blue', 'sha':target['base']}
+    current = {'route':'blue', 'sha':target.get('runtime_base', target['base'])}
 elif operation in ('up','verify','promote','switch','rollback'):
     with (root / 'stages.log').open('a') as log:
         log.write(operation + '\\n')
@@ -243,7 +244,7 @@ elif operation in ('up','verify','promote','switch','rollback'):
         assert (Path('direct.git/refs/relay/head').exists()
                 or tuple(Path('bundle.git/objects/pack').glob('*.idx')))
     if operation in ('switch','rollback'):
-        color, sha = ('green', target['head']) if operation == 'switch' else ('blue', target['base'])
+        color, sha = ('green', target['head']) if operation == 'switch' else ('blue', target.get('runtime_base', target['base']))
         write(path, {'route':color,'sha':sha})
     sys.exit(0)
 print(json.dumps(dict(current, identity=hashlib.sha256(json.dumps(current,sort_keys=True).encode()).hexdigest())))
@@ -252,6 +253,12 @@ print(json.dumps(dict(current, identity=hashlib.sha256(json.dumps(current,sort_k
     auth_pin = executable(auth, common + f"""
 request = json.load(sys.stdin)
 phase = request['phase']
+if phase == 'preflight' and control.get('assert_preflight_outside_state_lock'):
+    import fcntl
+    with (root / 'state' / '.state.lock').open('rb') as lock:
+        fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    with (root / 'preflight-grants.log').open('a') as log:
+        log.write('scoped preflight\\n')
 now = int(time.time())
 expiry = now + (10 if phase == 'preflight' else 120)
 if phase == 'finalize' and control.get('expired_finalize'):
@@ -278,7 +285,7 @@ print(json.dumps(grant))
     curl_pin = executable(curl, common + f"""
 from datetime import datetime, timezone
 from urllib.parse import urlsplit, parse_qs
-import subprocess
+import http.client, ssl
 args = sys.argv[1:]
 payload = sys.stdin.read()
 assert {CANARY!r} in payload and {CANARY!r} not in str(args) and {CANARY!r} not in str(os.environ)
@@ -288,11 +295,30 @@ table_file = root / 'api.json'
 table = json.loads(table_file.read_text())
 url = urlsplit(args[-1])
 if url.path.startswith({ROOT!r} + '/issues/'):
-    args[-1] = {f"https://127.0.0.1:{server.server_port}"!r} + url.path
-    if url.query:
-        args[-1] += '?' + url.query
-    sys.exit(subprocess.run(['/usr/bin/curl', *args[:-1], '--cacert', {str(ca)!r}, args[-1]],
-                            input=payload.encode()).returncode)
+    # The test image has no curl binary. Mirror the transport CLI's response
+    # framing over actual certificate-validated loopback TLS.
+    config = {{key.strip(): json.loads(value) for key, _, value in
+              (line.partition('=') for line in payload.splitlines()) if key.strip() == 'data'}}
+    headers = dict(json.loads(line.partition('=')[2]).split(': ', 1)
+                   for line in payload.splitlines() if line.startswith('header = '))
+    method = args[args.index('--request') + 1]
+    path = url.path + ('?' + url.query if url.query else '')
+    connection = http.client.HTTPSConnection(
+        '127.0.0.1', {server.server_port}, timeout=5,
+        context=ssl.create_default_context(cafile={str(ca)!r}))
+    try:
+        connection.request(method, path, body=config.get('data'), headers=headers)
+        response = connection.getresponse()
+        raw = response.read(4_194_305)
+        assert len(raw) <= 4_194_304
+        Path(args[args.index('--dump-header') + 1]).write_text(
+            ''.join(key + ': ' + value + '\\r\\n' for key, value in response.getheaders()))
+        sys.stdout.buffer.write(raw + b'\\n' + str(response.status).encode())
+    except (OSError, http.client.HTTPException):
+        sys.exit(52)
+    finally:
+        connection.close()
+    sys.exit(0)
 query = parse_qs(url.query)
 path = url.path + ('?page='+query['page'][0] if 'page' in query else '')
 if '/compare/' in path:
@@ -334,6 +360,8 @@ print(row.get('status',200),end='')
     authority = root / "authority"
     authority.mkdir()
     # Re-exec source comes from a private fixture mirror, copied before SSH startup.
+    # The observation probe imports the installed routing fence alongside scripts.
+    shutil.copy2(REPO / "routing_writer_fence.py", authority / "routing_writer_fence.py")
     shutil.copytree(REPO / "scripts", authority / "scripts", dirs_exist_ok=True,
                     ignore=shutil.ignore_patterns("__pycache__"))
     shutil.copytree(REPO / "tests", authority / "tests", dirs_exist_ok=True,

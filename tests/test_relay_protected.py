@@ -5,6 +5,7 @@ import fcntl
 import hashlib
 import http.server
 import os
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -96,7 +97,8 @@ def test_protected_relay_runs_real_switch_with_native_identity(tmp_path, monkeyp
     vps.directory.mkdir(mode=0o700)
     vps.work = tmp_path / "stages"
     vps.work.mkdir()
-    vps.fixture = None
+    vps.fixture = vps.release_data = None
+    vps.runtime_base = base
     vps.expected = {"attempt": "9" * 32, "pr": 123, "pr_id": 456, "pr_node": "synthetic123",
                     "head": head, "base": base, "tree": tree, "generation": 4}
     monkeypatch.setenv("DAILYCHECK_DEPLOY_STATE_DIR", str(vps.directory))
@@ -124,6 +126,21 @@ def test_protected_relay_runs_real_switch_with_native_identity(tmp_path, monkeyp
     nginx = bin_dir / "nginx"
     nginx.write_text("#!/bin/sh\n[ \"$1\" = -t ]\n")
     nginx.chmod(0o755)
+    if shutil.which("curl") is None:
+        # Exercise the shell's actual HTTP probes in the offline image, which
+        # lacks curl. Only this loopback test gets the CLI transport adapter.
+        curl = bin_dir / "curl"
+        curl.write_text(f"""#!{sys.executable}
+import sys
+from urllib.parse import urlsplit
+from urllib.request import urlopen
+assert sys.argv[1:-1] == ["-sS", "-o", "/dev/null", "-w", "%{{http_code}}", "--max-time", "5"]
+url = sys.argv[-1]
+assert urlsplit(url).scheme == "http" and urlsplit(url).hostname == "127.0.0.1"
+with urlopen(url, timeout=5) as response:
+    print(response.status, end="")
+""")
+        curl.chmod(0o700)
 
     source_db = tmp_path / "source"
     (source_db / "warehouses").mkdir(parents=True)
@@ -206,6 +223,17 @@ def test_protected_relay_runs_real_switch_with_native_identity(tmp_path, monkeyp
                     fence.write_text("disabled\n")
                     with port._routing_switch_guard("candidate"):
                         pass
+                    with closing(sqlite3.connect(master)) as conn, conn:
+                        conn.execute("INSERT INTO item_routing VALUES (731)")
+                        conn.execute("PRAGMA user_version=999")
+                    incompatible_data = master.read_bytes()
+                    with pytest.raises(RoutingSwitchBlocked, match="hold_state_unavailable"):
+                        with port._routing_switch_guard("candidate"):
+                            pytest.fail("an incompatible database passed candidate admission")
+                    assert master.read_bytes() == incompatible_data
+                    assert _route(conf.read_text()) == "blue"
+                    with closing(sqlite3.connect(master)) as conn, conn:
+                        conn.execute("PRAGMA user_version=9")
                     with pytest.raises(RoutingSwitchBlocked, match="hold_state_unavailable"):
                         port.stage("switch")
                     with closing(sqlite3.connect(master)) as conn:
@@ -270,9 +298,15 @@ def test_protected_relay_runs_real_switch_with_native_identity(tmp_path, monkeyp
             with pytest.raises(ValueError, match="rollback is blocked"):
                 vps.action({"op": "arm", "ci": "d" * 64, "observation": receipt})
             fence.write_text("disabled\n")
+            with closing(sqlite3.connect(master)) as conn, conn:
+                conn.execute("INSERT INTO item_routing VALUES (732)")
+            live_data = master.read_bytes()
             result = vps.action(abort)
             assert result["phase"] == "rolled_back" and result["live"] is True and result["receipt"]
             assert _route(conf.read_text()) == "blue"
+            assert master.read_bytes() == live_data
+            with closing(sqlite3.connect(master)) as conn:
+                assert conn.execute("SELECT id FROM item_routing ORDER BY id").fetchall() == [(731,), (732,)]
             assert calls == ["blue observed", "green stopped", "blue observed", "blue observed"]
             assert vps.state()["deployed"] == deployed
             assert all("dc_probe_" in path.read_text() for path in logs.values())

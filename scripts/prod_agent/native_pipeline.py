@@ -48,6 +48,10 @@ RELEASE_EXCLUDED_PARTS = frozenset({".git", ".venv"})
 CAPABILITY_BOUNDING_SET = "CAP_SETUID CAP_SETGID CAP_SETPCAP"
 REQUIRED_APPLICATION_KEYS = ("DAILYCHECK_SECRET_KEY", "DAILYCHECK_MCP_TOKEN")
 SHIPMENT_EXPORT_PROFILE_KEY = "DAILYCHECK_SHIPMENT_EXPORT_PROFILE_PATH"
+SHIPMENT_EXPORT_MCP_KEY = "DAILYCHECK_SHIPMENT_EXPORT_MCP_ENABLED"
+SHIPMENT_EXPORT_MCP_GID_KEY = "DAILYCHECK_SHIPMENT_EXPORT_MCP_GID"
+SHIPMENT_EXPORT_MCP_SOURCE = Path("/etc/dailycheck-application/shipment_export_profile.mcp.json")
+SHIPMENT_EXPORT_MCP_PROFILE = Path("/run/dailycheck-mcp/shipment_export_profile.json")
 SHIPMENT_EXPORT_PROFILE_SOURCE = Path("/etc/dailycheck-application/shipment_export_profile.json")
 SHIPMENT_EXPORT_WEB_PROFILE = Path("/run/dailycheck-web/shipment_export_profile.json")
 WMS_APPLICATION_KEYS = (
@@ -94,10 +98,12 @@ _OPTIONAL_VALUE_FORMATS = {
     "FEEDBACK_LLM_MODEL": re.compile(r"[A-Za-z0-9._:/-]{1,128}"),
     "WECOM_FEEDBACK_WEBHOOK": _APPLICATION_URL,
     "WECOM_STORE_ORDER_WEBHOOK": _APPLICATION_URL,
+    SHIPMENT_EXPORT_MCP_KEY: re.compile(r"(?:true|false|1|0|yes|no|on|off)", re.I),
+    SHIPMENT_EXPORT_MCP_GID_KEY: re.compile(r"[1-9][0-9]{0,9}"),
 }
 
 
-def parse_application_environment(raw: bytes) -> dict[str, str]:
+def parse_application_environment(raw: bytes, *, v13=False) -> dict[str, str]:
     """Parse the one fixed application EnvironmentFile contract.
 
     Records are LF-delimited; CRLF is accepted as the same terminator. Bare CR,
@@ -122,12 +128,15 @@ def parse_application_environment(raw: bytes) -> dict[str, str]:
     if text.endswith("\n"):
         text = text[:-1]
     lines = text.split("\n")
-    if not lines or len(lines) > len(APPLICATION_ENVIRONMENT_KEYS):
+    allowed = APPLICATION_ENVIRONMENT_KEYS
+    if v13:
+        allowed |= {SHIPMENT_EXPORT_MCP_KEY, SHIPMENT_EXPORT_MCP_GID_KEY}
+    if not lines or len(lines) > len(allowed):
         raise ValueError("invalid application environment line count")
     values: dict[str, str] = {}
     for line in lines:
         key, separator, value = line.partition("=")
-        if not separator or key not in APPLICATION_ENVIRONMENT_KEYS or key in values:
+        if not separator or key not in allowed or key in values:
             raise ValueError("invalid application environment assignment")
         if key in REQUIRED_APPLICATION_KEYS:
             if _APPLICATION_TOKEN.fullmatch(value) is None:
@@ -815,7 +824,7 @@ class ProtectedPipeline:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--operation", choices=sorted(OPERATIONS | {"prepare-services", "copy-db", "preview-storage", "promote-services", "verification-plan"}))
+    parser.add_argument("--operation", choices=sorted(OPERATIONS | {"prepare-services", "copy-db", "preview-storage", "promote-services", "verification-plan", "v13-baseline-route"}))
     args = parser.parse_args()
     if os.environ.get("DC_RELAY_MODE") == "1":
         from scripts.prod_agent.relay_pipeline import candidate_operation

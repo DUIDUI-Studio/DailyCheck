@@ -1,0 +1,8 @@
+#!/bin/sh
+# Fixed read-only source for the original owner's installed issuer.
+set -eu
+[ "$#" -eq 1 ] || exit 64
+case "$1" in approval|instruction-proof) ;; *) exit 64 ;; esac
+umask 077
+exec /opt/homebrew/bin/python3.12 -I -B -c \
+    'import os,pwd,runpy,sys;from pathlib import Path;home=Path(pwd.getpwuid(os.geteuid()).pw_dir);sys.path.insert(0,str(home/"Library/Application Support/LucyV2/dailycheck-release-bridge/authority"));runpy.run_module("scripts.prod_agent.lightweight_release_source",run_name="__main__")' owner "$1"

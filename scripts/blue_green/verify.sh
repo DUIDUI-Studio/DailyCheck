@@ -547,8 +547,13 @@ _run_check "3" "绿 vs 蓝 性能比对 (ab -n 100 -c 10)" \
 # ============================================================
 # 4. 回滚演练
 # ============================================================
-_run_check "4" "回滚演练 (switch.sh blue 100 → health → switch.sh green 0)" \
-  "'$(dirname "$0")/switch.sh' blue 100 && sleep 3 && curl -fsS '${BLUE_URL}/health' >/dev/null && sleep 2 && '$(dirname "$0")/switch.sh' green 0 && sleep 3 && curl -fsS '${BLUE_URL}/health' >/dev/null"
+if [[ -n "${DAILYCHECK_V13_GLOBAL_FD:-}" ]]; then
+  _run_check "4" "v13 回退基线 (原锁内验证蓝 Web/MCP 和物理数据库)" \
+    "_native_operation v13-baseline-route"
+else
+  _run_check "4" "回滚演练 (switch.sh blue 100 → health → switch.sh green 0)" \
+    "'$(dirname "$0")/switch.sh' blue 100 && sleep 3 && curl -fsS '${BLUE_URL}/health' >/dev/null && sleep 2 && '$(dirname "$0")/switch.sh' green 0 && sleep 3 && curl -fsS '${BLUE_URL}/health' >/dev/null"
+fi
 
 # ============================================================
 # 5. 资源与依赖

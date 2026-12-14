@@ -68,6 +68,8 @@ def test_release_request_workflow_requires_its_exact_contract(tmp_path, has_cont
     repo = _init_repo(tmp_path)
     contract = "tests/test_dailycheck_release_request_workflow.py"
     if has_contract:
+        for related in sat.LIGHTWEIGHT_RELEASE_TESTS:
+            (repo / related).write_text("def test_integration_contract(): pass\n")
         (repo / contract).write_text("def test_request_contract(): pass\n")
         _commit(repo, "add release request contract")
     base = _git(repo, "rev-parse", "HEAD")
@@ -81,7 +83,7 @@ def test_release_request_workflow_requires_its_exact_contract(tmp_path, has_cont
     if has_contract:
         assert selection["status"] == "ok"
         assert selection["suite_mode"] == "affected"
-        assert selection["selected_paths"] == [contract]
+        assert set(selection["selected_paths"]) == {contract, *sat.LIGHTWEIGHT_RELEASE_TESTS}
     else:
         assert selection["status"] == "unmapped"
         assert selection["unmapped_paths"] == [workflow]
@@ -277,6 +279,7 @@ def test_github_readiness_maps_to_native_contract_tests():
 
 @pytest.mark.parametrize(("changed", "expected"), [
     (".github/workflows/ci.yml", "tests/test_ci_hosted_runtime.py"),
+    (".github/workflows/dailycheck-release-request.yml", "tests/test_lightweight_release_request.py"),
     ("scripts/ci/select_affected_tests.py", "tests/test_select_affected_tests.py"),
     ("cli.py", "tests/test_master_db_migrate.py"),
     ("db/__init__.py", "tests/test_master_db_migrate.py"),
@@ -341,3 +344,57 @@ def test_mapping_audit_reports_unknown_without_running_code(tmp_path):
     assert "other_root.py" in audit["unmapped_paths"]
     assert audit["status"] == "unmapped"
     assert sat.map_path(repo, "scripts/check_routing_unknown.py") == (None, None)
+
+
+@pytest.mark.parametrize("changed,expected", [
+    ("deploy/scripts/dailycheck-release-fixed", "tests/test_lightweight_release_engine.py"),
+    ("deploy/scripts/lightweight-release-forge-auth", "tests/test_lightweight_release_forge.py"),
+    ("deploy/scripts/lightweight-release-forge-source", "tests/test_lightweight_release_forge.py"),
+    ("deploy/scripts/lightweight-release-worker-ingress", "tests/test_lightweight_release_cutover.py"),
+    ("scripts/prod_agent/lightweight_release_cutover.py", "tests/test_lightweight_release_cutover.py"),
+    ("scripts/prod_agent/lightweight_release_cutover_ingress.py", "tests/test_lightweight_release_cutover.py"),
+    ("tests/test_lightweight_release_cutover.py", "tests/test_lightweight_release_cutover.py"),
+    ("scripts/prod_agent/lightweight_release_forge.py", "tests/test_lightweight_release_forge.py"),
+    ("scripts/prod_agent/lightweight_release_forge_source.py", "tests/test_lightweight_release_forge.py"),
+    ("scripts/prod_agent/lightweight_release_handover.py", "tests/test_lightweight_release_handover.py"),
+    ("scripts/prod_agent/lightweight_release_handover_baseline.py", "tests/test_lightweight_release_engine.py"),
+    ("scripts/prod_agent/lightweight_release_handover_dependencies.py", "tests/test_lightweight_release_handover.py"),
+    ("deploy/scripts/lightweight-release-issuer-owner", "tests/test_lightweight_release_issuer.py"),
+    ("deploy/scripts/lightweight-release-issuer-vps", "tests/test_lightweight_release_issuer_ports.py"),
+    ("scripts/prod_agent/lightweight_release_issuer.py", "tests/test_lightweight_release_issuer_instruction.py"),
+    ("scripts/prod_agent/lightweight_release_issuer_ports.py", "tests/test_lightweight_release_bridge.py"),
+    ("deploy/scripts/lightweight_release_source-owner", "tests/test_lightweight_release_source.py"),
+    ("deploy/scripts/lightweight_release_source-admin", "tests/test_lightweight_release_source_run.py"),
+    ("deploy/scripts/lightweight_release_source-manager", "tests/test_lightweight_release_source_run.py"),
+    ("deploy/scripts/lightweight_release_source-operator", "tests/test_lightweight_release_source_run.py"),
+    ("scripts/prod_agent/lightweight_release_source_operator.py", "tests/test_lightweight_release_bridge.py"),
+    ("deploy/scripts/lightweight_release_source-receipt", "tests/test_lightweight_release_source_run.py"),
+    ("deploy/scripts/lightweight_release_source-reviewed-vps", "tests/test_lightweight_release_source_run.py"),
+    ("deploy/scripts/lightweight_release_source-run", "tests/test_lightweight_release_source_run.py"),
+    ("scripts/prod_agent/lightweight_release_source_admin.py", "tests/test_lightweight_release_source_run.py"),
+    ("scripts/prod_agent/lightweight_release_source_prepare.py", "tests/test_lightweight_release_source_run.py"),
+    ("scripts/prod_agent/lightweight_release_source_run.py", "tests/test_lightweight_release_source_run.py"),
+    ("deploy/scripts/lightweight_release_source-vps", "tests/test_lightweight_release_source.py"),
+    ("scripts/prod_agent/lightweight_release_source.py", "tests/test_lightweight_release_issuer.py"),
+    ("deploy/scripts/lightweight_release_bridge-owner", "tests/test_lightweight_release_bridge.py"),
+    ("deploy/scripts/lightweight_release_bridge-vps-port", "tests/test_lightweight_release_bridge.py"),
+    ("scripts/prod_agent/lightweight_release_lucy.py", "tests/test_lightweight_release_bridge.py"),
+    ("scripts/prod_agent/relay_vps.py", "tests/test_relay_release_data.py"),
+    ("scripts/prod_agent/relay_pipeline.py", "tests/test_relay_live_route.py"),
+    ("scripts/prod_agent/relay_worker.py", "tests/test_relay_integration.py"),
+    ("scripts/prod_agent/relay_v13.py", "tests/test_relay_v13.py"),
+    ("scripts/prod_agent/relay_v13_linux.py", "tests/test_relay_v13.py"),
+    ("scripts/blue_green/switch.sh", "tests/test_relay_v13_linux_chain.py"),
+    ("scripts/blue_green/switch.sh", "tests/test_blue_green_deploy_lock.py"),
+    ("scripts/blue_green/verify.sh", "tests/test_relay_v13_linux_chain.py"),
+    ("tests/lightweight_release_replay/.gitignore", "tests/test_lightweight_release_replay.py"),
+    ("tests/lightweight_release_replay/run.sh", "tests/test_lightweight_release_replay.py"),
+    ("tests/lightweight_release_replay/replay.py", "tests/test_lightweight_release_replay.py"),
+    ("tests/lightweight_release_replay/ports.py", "tests/test_lightweight_release_replay.py"),
+    ("tests/lightweight_release_replay/forge.py", "tests/test_lightweight_release_replay.py"),
+])
+def test_lightweight_release_controls_select_pytest_collectable_paths(changed, expected):
+    repo = Path(__file__).resolve().parents[1]
+    selected, reason = sat.map_path(repo, changed)
+    assert reason and expected in selected
+    assert all(path.endswith(".py") and (repo / path).is_file() for path in selected)

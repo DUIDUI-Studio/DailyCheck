@@ -11,6 +11,7 @@ import signal
 import subprocess
 import sys
 import time
+from contextlib import ExitStack
 from pathlib import Path
 
 from scripts.blue_green import deploy_state as ds
@@ -21,6 +22,7 @@ from scripts.prod_agent import relay_publication
 from scripts.prod_agent.native_ports import protected_path
 from scripts.prod_agent.relay_protocol import (
     COMMAND,
+    LIGHTWEIGHT_STATE_PATH,
     MAX_BUNDLE,
     MAX_CONTROL,
     REPO,
@@ -36,6 +38,7 @@ from scripts.prod_agent.relay_protocol import (
     positive,
     read_file,
     require,
+    save_file,
     secure_profile,
     sync_dir,
     target,
@@ -50,15 +53,33 @@ TERMINAL = {"settled", "rolled_back", "rejected"}
 
 
 class Server:
-    def __init__(self, profile_path, fixture_root=None):
+    v13 = False
+
+    def __init__(self, profile_path, fixture_root=None, *, release_data=None, local=False):
         self.profile_path = Path(profile_path)
         self.profile, self.fixture = secure_profile(self.profile_path, fixture_root)
-        self.expected = target(self.profile["target"])
+        profile_file = checked_file(self.profile_path, anchor=self.fixture)
+        profile_raw = profile_file.read_bytes()
+        require(strict_json_loads(profile_raw) == self.profile, "protected profile changed during load")
+        self.profile_sha256 = hashlib.sha256(profile_raw).hexdigest()
+        if release_data is None:
+            self.release_data = None
+            self.expected = target(self.profile["target"])
+            self.runtime_base = self.expected["base"]
+        else:
+            self.release_data = self._validate_release_data(release_data)
+            self.expected = self.release_data["target"]
+            self.runtime_base = self.release_data["runtime_base"]
         self.directory = self.path("state", private=True)
         self.seed = self.path("seed", private=True)
         self.authority = self.path("authority")
         self.work = self.directory / ("relay-" + self.expected["attempt"])
         self.minimum = MINIMUM
+        self.v13 = self.release_data is not None and "v13_transition" in self.profile
+        if self.release_data is not None and not self.fixture:
+            from scripts.prod_agent.relay_v13_linux import FENCE_DIR
+            require(self.v13 or not os.path.lexists(self.directory.parent / FENCE_DIR),
+                    "installed writer fence requires the dedicated v13 adapter")
         if self.fixture:
             self.minimum = self.profile["fixture_observation_seconds"]
             require(type(self.minimum) is int and 1 <= self.minimum <= 15, "fixture duration")
@@ -72,8 +93,61 @@ class Server:
             from scripts.prod_agent.relay_pipeline import verification_uid
 
             verification_uid(self.profile)
-        os.environ.clear()
-        os.environ.update(SYSTEM_ENV, DAILYCHECK_DEPLOY_STATE_DIR=str(self.directory))
+        if not local:
+            os.environ.clear()
+            os.environ.update(SYSTEM_ENV, DAILYCHECK_DEPLOY_STATE_DIR=str(self.directory))
+
+    def _validate_release_data(self, value):
+        fields = {"target", "runtime_base", "ci", "profile_sha256", "permit_sha256",
+                  "verified_receipt_sha256"}
+        require(isinstance(value, dict) and set(value) in (fields, fields | {"retry"}), "release data shape")
+        if "retry" in value:
+            retry = value["retry"]
+            require(isinstance(retry, dict) and set(retry) == {"attempt", "evidence"}
+                    and hex_id(retry["attempt"], 32) and isinstance(retry["evidence"], str),
+                    "release retry evidence shape")
+        expected = target(value["target"])
+        require(hex_id(value["runtime_base"], 40)
+                and all(hex_id(value[key], 64) for key in
+                    ("ci", "profile_sha256", "permit_sha256", "verified_receipt_sha256")),
+                "release data digest")
+        require(value["ci"] == value["verified_receipt_sha256"], "release CI evidence mismatch")
+        require(value["profile_sha256"] == self.profile_sha256,
+                "protected profile changed since permit verification")
+        return {**value, "target": expected}
+
+    def _release_data_fd(self):
+        """Create an immutable inherited descriptor; never pass request paths to stage."""
+        require(self.release_data is not None and sys.platform == "linux"
+                and hasattr(os, "memfd_create"), "sealed release data descriptor unavailable")
+        fd = os.memfd_create("dailycheck-release-data", os.MFD_ALLOW_SEALING | os.MFD_CLOEXEC)
+        try:
+            raw = canonical(self.release_data)
+            require(len(raw) <= MAX_CONTROL, "release data size")
+            with os.fdopen(os.dup(fd), "wb") as stream:
+                stream.write(raw)
+                stream.flush()
+            os.lseek(fd, 0, os.SEEK_SET)
+            seals = (fcntl.F_SEAL_SEAL | fcntl.F_SEAL_SHRINK | fcntl.F_SEAL_GROW
+                     | fcntl.F_SEAL_WRITE)
+            fcntl.fcntl(fd, fcntl.F_ADD_SEALS, seals)
+            return fd
+        except Exception:
+            os.close(fd)
+            raise
+
+    @staticmethod
+    def _read_release_data_fd(fd):
+        require(type(fd) is int and fd >= 3 and sys.platform == "linux"
+                and hasattr(fcntl, "F_GET_SEALS"), "release data descriptor required")
+        required = (fcntl.F_SEAL_SEAL | fcntl.F_SEAL_SHRINK | fcntl.F_SEAL_GROW
+                    | fcntl.F_SEAL_WRITE)
+        require(fcntl.fcntl(fd, fcntl.F_GET_SEALS) & required == required,
+                "release data descriptor is not sealed")
+        os.lseek(fd, 0, os.SEEK_SET)
+        raw = os.read(fd, MAX_CONTROL + 1)
+        require(0 < len(raw) <= MAX_CONTROL, "release data descriptor size")
+        return strict_json_loads(raw, max_bytes=MAX_CONTROL)
 
     def path(self, key, private=False):
         return protected_path(Path(self.profile[key]), os.geteuid(),
@@ -83,6 +157,11 @@ class Server:
         return ds.load_state(self.directory, strict=True)
 
     def source(self):
+        if getattr(self, "release_data", None) is not None and not self.fixture:
+            from scripts.prod_agent.lightweight_release_forge import verify_release_source
+
+            verify_release_source(self.expected, profile_sha256=self.profile_sha256)
+            return
         checked_file(self.directory / "bindings.json", anchor=self.fixture)
         binding = resolve_source_binding(self.directory, self.expected["pr"])
         require(binding.source[0] == "github" and binding.issue_identities is not None
@@ -95,6 +174,7 @@ class Server:
     def owned(self, state):
         row, lock = state.get("worker_relay"), state.get("lock")
         require(isinstance(row, dict) and row["target"] == self.expected
+                and row.get("release_data") == (digest(self.release_data) if self.release_data else None)
                 and state["generation"] == self.expected["generation"]
                 and state["deployed"] == row["previous_deployed"]
                 and isinstance(lock, dict) and lock["attempt_id"] == self.expected["attempt"]
@@ -106,6 +186,7 @@ class Server:
     def _bind_owner(self, fd):
         with ds.state_transaction(self.directory):
             _, lock = self.owned(self.state())
+        os.environ["DAILYCHECK_DEPLOY_STATE_DIR"] = str(self.directory)
         os.environ[ds.ATTEMPT_FD_ENV] = str(fd)
         os.environ[ds.ATTEMPT_ENV] = canonical({
             key: lock[key] for key in ("token", "pr", "sha", "session")
@@ -120,7 +201,8 @@ class Server:
             lock["heartbeat_at"] = ds.now_epoch()
             ds.save_state(self.directory, state)
 
-    def runtime(self, role):
+    def runtime(self, role, *, v13_adapter=None, stable=False):
+        require(not stable or (self.v13 and not self.fixture), "stable identity requires installed v13 runtime")
         if self.fixture:
             result = self._fixture_stage(role)
             value = strict_json_loads(result, max_bytes=MAX_CONTROL)
@@ -133,29 +215,37 @@ class Server:
                 require(code == 200, "fixture HTTP probe failed")
         else:
             from scripts.prod_agent.relay_pipeline import live_route
-            value = live_route(self, role)
+            if stable:
+                value, stable_identity = live_route(self, role, v13_adapter=v13_adapter, stable=True)
+                require(hex_id(stable_identity, 64), "stable runtime identity is unproven")
+            else:
+                value = live_route(self, role, v13_adapter=v13_adapter) if v13_adapter else live_route(self, role)
         require(isinstance(value, dict) and set(value) == {"sha", "route", "identity"}
-                and value["sha"] == self.expected["head" if role in {"green", "candidate-standby"} else "base"]
+                and value["sha"] == (self.expected["head"] if role in {"green", "candidate-standby"}
+                                      else self.runtime_base)
                 and value["route"] in ({"blue", "green"} if role == "previous" else
                                     {"blue"} if role == "standby" else
                                     {"green"} if role == "candidate-standby" else {role})
                 and hex_id(value["identity"], 64), "runtime route/version unproven")
-        return value
+        return (value, stable_identity) if stable else value
 
-    def observe_green(self, role="green"):
+    def observe_green(self, role="green", *, stable=False):
         # This boundary runs after the positively waited switch. Read-only probe
         # failure is evidence of unhealthy observation, unlike an interrupted write.
         try:
-            return self.runtime(role)
+            return self.runtime(role, stable=True) if stable else self.runtime(role)
         except (OSError, ValueError, http.client.HTTPException, subprocess.SubprocessError) as exc:
             raise StageFailure("observation read failed") from exc
 
     def _fixture_stage(self, operation):
         path = checked_file(self.profile["fixture_executor"], anchor=self.fixture,
                             private=False, pin=self.profile["fixture_executor_sha256"])
+        data = self.expected if self.release_data is None else {
+            **self.expected, "runtime_base": self.runtime_base}
         child = subprocess.run([str(path), operation], env=SYSTEM_ENV,
-                               input=canonical(self.expected), stdout=subprocess.PIPE,
-                               stderr=subprocess.DEVNULL, cwd=self.work,
+                               input=canonical(data),
+                               stdout=subprocess.PIPE,
+                               stderr=subprocess.DEVNULL, cwd=self.work if self.work.is_dir() else self.directory,
                                timeout=25, check=False)
         if child.returncode > 0:
             raise StageFailure(operation)
@@ -170,38 +260,74 @@ class Server:
             RelayPipeline(self).stage(name)
 
     def admit(self, envelope, raw):
-        require(set(envelope) == {"op", "target", "ci", "bundle_size", "bundle_sha256"}
+        require(self.release_data is None and set(envelope) ==
+                {"op", "target", "ci", "bundle_size", "bundle_sha256"}
+                and envelope["op"] == "start" and target(envelope["target"]) == self.expected
                 and hex_id(envelope["ci"], 64), "admission shape")
         require(len(raw) == envelope["bundle_size"] and 0 < len(raw) <= MAX_BUNDLE
                 and hex_id(envelope["bundle_sha256"], 64)
                 and hashlib.sha256(raw).hexdigest() == envelope["bundle_sha256"], "bundle framing")
         objects.bundle_header(raw, self.expected)
-        with lock_file(self.directory, ds.ATTEMPT_LOCK_FILENAME) as owner:
+        return self._admit(envelope["ci"], raw=raw, bundle_digest=envelope["bundle_sha256"])
+
+    def admit_local(self, repo, *, authorize):
+        require(self.release_data is not None and callable(authorize), "fixed release start authority required")
+        repo = protected_path(repo, os.geteuid(), anchor=self.directory, private=True)
+        require(repo.name == "direct.git" and repo.parent.parent == self.directory,
+                "private fixed fetch location required")
+        objects.check_objects(repo, self.expected)
+        if self.v13:
+            from scripts.prod_agent.relay_v13 import retain_source
+            retain_source(repo, self.expected)
+        return self._admit(self.release_data["ci"], repo=repo, authorize=authorize)
+
+    def _admit(self, ci, *, raw=None, bundle_digest=None, repo=None, authorize=None):
+        with ExitStack() as scope:
+            owner = scope.enter_context(lock_file(self.directory, ds.ATTEMPT_LOCK_FILENAME))
             fd = owner.fileno()
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            release_fd = self._release_data_fd() if self.release_data is not None else None
+            if release_fd is not None:
+                scope.callback(os.close, release_fd)
             with ds.state_transaction(self.directory):
                 state = self.state()
                 previous = state.get("deployed") or {}
                 require(not ds.native_blocked(self.directory, state) and state.get("native_queue") is None
                         and state["lock"] is None
                         and self.expected["generation"] == state["generation"] + 1
-                        and previous.get("sha") == self.expected["base"]
+                        and previous.get("sha") == self.runtime_base
                         and positive(previous.get("generation"))
                         and previous["generation"] <= state["generation"]
                         and (state.get("last_evicted") is None
                              or (0 < state["last_evicted"]["generation"] < previous["generation"]))
-                        and self._admissible_head(state, envelope["ci"]), "baseline/fence not ready")
+                        and self._admissible_head(state, ci), "baseline/fence not ready")
                 self.source()
                 prior = state.get("worker_relay")
                 if prior is not None:
                     require(prior["phase"] in TERMINAL, "previous relay unresolved")
                     state.setdefault("worker_relay_history", {})[prior["target"]["attempt"]] = prior
+                require(not self.work.exists() and self.expected["attempt"] not in
+                        state.get("worker_relay_history", {}), "release attempt already used")
+                v13_data = None
+                if authorize is not None:
+                    if self.v13:
+                        from scripts.prod_agent.relay_v13 import V13
+                        adapter = V13(self)
+                        v13_data, baseline = adapter.admit(state, fd)
+                    else:
+                        require(self.runtime("previous")["sha"] == self.runtime_base,
+                                "on-service release baseline differs")
+                    authorize()
                 self.work.mkdir(mode=0o700)
-                archive = self.work / "incoming.bundle"
-                with archive.open("xb") as stream:
-                    stream.write(raw)
-                    stream.flush()
-                    os.fsync(stream.fileno())
+                if repo is not None:
+                    os.rename(repo, self.work / "direct.git")
+                    sync_dir(repo.parent)
+                    save_file(self.work / "release-data.json", self.release_data)
+                else:
+                    with (self.work / "incoming.bundle").open("xb") as stream:
+                        stream.write(raw)
+                        stream.flush()
+                        os.fsync(stream.fileno())
                 sync_dir(self.work)
                 ds.native_guard(self.directory, self.marker)
                 state["generation"] = self.expected["generation"]
@@ -214,24 +340,86 @@ class Server:
                     "deployment": self.deployment(),
                 }
                 state["worker_relay"] = {
-                    "target": self.expected, "ci": envelope["ci"],
-                    "bundle": envelope["bundle_sha256"], "previous_deployed": previous,
+                    "target": self.expected, "ci": ci,
+                    "bundle": bundle_digest, "previous_deployed": previous,
                     "previous_last_attempt": state["last_attempt"],
                     "phase": "staging", "journal": [], "admitted_at": now,
                 }
+                if self.release_data is not None:
+                    state["worker_relay"].update(release_data=digest(self.release_data),
+                                                 fixture=self.fixture is not None)
+                if v13_data is not None:
+                    state["worker_relay"].update(v13=v13_data, previous_runtime=baseline, rollback_runtime=baseline)
                 ds.save_state(self.directory, state)
-            args = [sys.executable, "-I", "-B", "-c", ENTRY, str(self.authority),
-                    "scripts.prod_agent.relay_vps", "stage", "--fd", str(fd)]
-            if self.fixture:
-                args += ["--fixture-root", str(self.fixture), "--fixture-profile", str(self.profile_path)]
-            subprocess.Popen(args, cwd="/", env=SYSTEM_ENV, start_new_session=True,
-                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                             stderr=subprocess.DEVNULL, pass_fds=(fd,))
+            self._spawn_stage(fd, release_fd)
         return {"phase": "accepted", "target": self.expected}
+
+    def _spawn_stage(self, fd, release_fd):
+        args = [sys.executable, "-I", "-B", "-c", ENTRY, str(self.authority),
+                "scripts.prod_agent.relay_vps", "stage", "--fd", str(fd)]
+        if self.fixture:
+            args += ["--fixture-root", str(self.fixture), "--fixture-profile", str(self.profile_path)]
+        inherited = (fd,)
+        if release_fd is not None:
+            args += ["--release-data-fd", str(release_fd)]
+            inherited = (fd, release_fd)
+        subprocess.Popen(args, cwd="/", env=SYSTEM_ENV, start_new_session=True,
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, pass_fds=inherited)
+
+    def recover_v13(self, recheck):
+        """Continue admitted work or finish its durable rollback. Never recreate an admission."""
+        require(self.v13, "v13 recovery requires a protected v13 admission")
+        with lock_file(self.directory, ds.ATTEMPT_LOCK_FILENAME) as lock:
+            fd = lock.fileno()
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            row, _ = self.owned(self.state())
+            require(row["phase"] in {"staging", "rollback_started"} and row.get("v13")
+                    and ("intent" not in row or (row["phase"] == "rollback_started"
+                         and (row.get("rejection") or {}).get("reason") in {"local_no_post", "http_401"}
+                         and unchanged_remote(self.expected, row["rejection"]["remote"]))),
+                    "v13 cannot recover a possible remote write as rollback")
+            if row["phase"] == "staging" and not row["journal"] and recheck():
+                sealed = self._release_data_fd()
+                try:
+                    self._spawn_stage(fd, sealed)
+                finally:
+                    os.close(sealed)
+                return
+            try:
+                self._bind_owner(fd)
+                if row["phase"] == "staging" and not row["journal"]:
+                    from scripts.prod_agent.relay_v13 import V13
+                    V13(self).initial(fd, adopt=False)
+                    self.finish("rejected", "candidate", fd)
+                elif row["phase"] == "staging":
+                    self.rollback(row["journal"][-1]["stage"], fd)
+                else:
+                    self._complete_rollback(row, fd)
+            finally:
+                os.environ.pop(ds.ATTEMPT_ENV, None)
+                os.environ.pop(ds.ATTEMPT_FD_ENV, None)
 
     def _admissible_head(self, state, ci):
         expected = self.expected
         failed = ds.failed_head_status(state, expected["pr"], expected["head"], self.deployment())
+        if self.release_data is not None:
+            retry = self.release_data.get("retry")
+            if retry is None:
+                return failed is None
+            prior = state.get("worker_relay") or {}
+            old = prior.get("target") or {}
+            old_attempt = retry["attempt"]
+            phase = prior.get("phase")
+            receipt = prior.get("receipt")
+            last = state.get("last_attempt") or {}
+            return (failed == "failed-head" and old == {
+                        **expected, "attempt": old_attempt, "generation": state["generation"]}
+                    and phase in {"rejected", "rolled_back"} and last.get("outcome_id") == old_attempt
+                    and (state["outcomes"].get(old_attempt) or {}).get("public_receipt") == receipt
+                    and retry["evidence"].startswith(f"{phase} {self.runtime_base} {receipt} ")
+                    and (phase == "rejected" and prior.get("failed_stage") == "candidate"
+                         or (state["publications"].get(old_attempt) or {}).get("state") == "linked"))
         retry = self.profile.get("verified_retry")
         if retry is None:
             return failed is None
@@ -266,11 +454,21 @@ class Server:
             and publication.get("state") == "linked" and positive(publication.get("comment_id"))
         )
 
+    def is_retry(self):
+        if self.release_data is not None:
+            return "retry" in self.release_data
+        return self.profile.get("verified_retry") is not None
+
     def deployment(self):
         return {"provider": "github", "host": "github.com", "repository": REPO,
                 "pr": self.expected["pr"]}
 
     def _select_objects(self, bundle_digest):
+        if self.release_data is not None:
+            repo = self.work / "direct.git"
+            objects.check_objects(repo, self.expected)
+            self._set(source_method="anonymous_https", source_verified_at=ds.now_epoch())
+            return repo
         repo = objects.make_store(self.work / "direct.git", self.seed)
         settings = ({"fixture_root": self.fixture, "url": self.profile["fixture_fetch_url"],
                      "ca": checked_file(self.profile["fixture_ca"], anchor=self.fixture, private=False)}
@@ -298,15 +496,24 @@ class Server:
         self._set(stage_pid=os.getpid(), stage_started_at=ds.now_epoch())
         try:
             repo = self._select_objects(row["bundle"])
-            previous = self.runtime("previous")
-            rollback_route = self.runtime("standby")
+            if self.v13:
+                from scripts.prod_agent.relay_v13 import V13
+                previous = row["previous_runtime"]
+                rollback_route = V13(self).initial(fd)
+            else:
+                previous = self.runtime("previous")
+                rollback_route = self.runtime("standby")
             self.stage_preflight(repo)
         except RoutingSwitchBlocked as exc:
+            if self.v13 and self.state()["worker_relay"].get("v13_handover") == "started":
+                raise
             (self.work / "incoming.bundle").unlink(missing_ok=True)
             self._set(routing_block={"stage": "candidate", "reason": str(exc), "at": ds.now_epoch()})
             self.finish("rejected", "candidate", fd)
             return
         except (ValueError, HostingError, OSError, subprocess.SubprocessError, StageFailure):
+            if self.v13 and self.state()["worker_relay"].get("v13_handover") == "started":
+                raise
             (self.work / "incoming.bundle").unlink(missing_ok=True)
             self.finish("rejected", "candidate", fd)
             return
@@ -317,7 +524,7 @@ class Server:
             for stage in STAGES:
                 journal.append({"stage": stage, "started_at": ds.now_epoch()})
                 self._set(journal=journal)
-                if stage == "switch" and not self.fixture:
+                if stage == "switch" and not self.fixture and not self.v13:
                     self.observe_green("candidate-standby")
                 self.stage(stage)
                 journal[-1]["completed_at"] = ds.now_epoch()
@@ -327,22 +534,27 @@ class Server:
             since = ds.now_epoch()
             journal.append({"stage": stage, "started_at": since})
             self._set(journal=journal)
-            route = self.observe_green()
+            stable = self.v13 and not self.fixture
+            read_green = (lambda: self.observe_green(stable=True)) if stable else self.observe_green
+            route = read_green()
             samples = 1
             while True:
                 remaining = self.minimum - (time.monotonic() - started)
                 if remaining > 0:
                     time.sleep(min(30 if not self.fixture else 0.2, remaining))
-                if self.observe_green() != route:
+                if read_green() != route:
                     raise StageFailure("runtime continuity changed")
                 self._set()
                 samples += 1
                 if time.monotonic() - started >= self.minimum:
                     break
             journal[-1]["completed_at"] = ds.now_epoch()
+            evidence = {}
+            if stable:
+                route, evidence["v13_stable_observed"] = route
             self._set(phase="verified", journal=journal, observed=route,
                       observation_seconds=int(time.monotonic() - started), samples=samples,
-                      fixture=self.fixture is not None)
+                      fixture=self.fixture is not None, **evidence)
         except RoutingSwitchBlocked as exc:
             self._set(failed_stage=stage,
                       routing_block={"stage": stage, "reason": str(exc), "at": ds.now_epoch()})
@@ -361,6 +573,9 @@ class Server:
                     or row["phase"] == "armed" and rejection is not None,
                     "rollback after write intent denied")
         self._set(phase="rollback_started", failed_stage=stage, rejection=rejection)
+        if self.v13:
+            self._complete_rollback({**row, "failed_stage": stage}, fd)
+            return
         try:
             self.stage("rollback")
         except RoutingSwitchBlocked as exc:
@@ -372,6 +587,18 @@ class Server:
             raise
         require(self.runtime("blue") == row["rollback_runtime"], "blue rollback not confirmed")
         self.finish("rolled_back", stage, fd)
+
+    def _complete_rollback(self, row, fd):
+        self.stage("rollback")
+        evidence = {}
+        if self.fixture:
+            restored = self.runtime("blue")
+        else:
+            restored, evidence["v13_stable_rollback"] = self.runtime("blue", stable=True)
+        require(restored["sha"] == self.runtime_base and restored["route"] == "blue",
+                "restored v13 Web and MCP do not prove B on blue")
+        self._set(rollback_runtime=restored, routing_block=None, **evidence)
+        self.finish("rolled_back", row["failed_stage"], fd)
 
     def finish(self, phase, stage, fd, remote=None):
         require(ds.process_lock_fd() == fd, "settlement fence")
@@ -407,6 +634,8 @@ class Server:
             row = state.get("worker_relay")
             if not row or row["target"] != self.expected:
                 return {"phase": "absent", "target": self.expected}
+            require(row.get("release_data") == (digest(self.release_data) if self.release_data else None),
+                    "release admission changed")
             if row["phase"] not in TERMINAL:
                 self.owned(state)
                 self.source()
@@ -420,6 +649,7 @@ class Server:
             public = dict(row)
             public.pop("previous_deployed")
             public.pop("previous_last_attempt")
+            public.pop("release_data", None)
         phase = row["phase"]
         if phase in {"settled", "rolled_back"}:
             report = relay_publication.projection(state, self.expected, row)
@@ -440,8 +670,10 @@ class Server:
                 public["process_fence"] = "unheld_reconcile"
         return public
 
-    def publication(self, envelope):
+    def publication(self, envelope, *, frozen=False):
         operation = envelope["op"]
+        require(not frozen or (operation == "report_status" and self.release_data is not None),
+                "frozen publication evidence requires the fixed release read path")
         with lock_file(self.directory, ds.ATTEMPT_LOCK_FILENAME) as owner:
             fcntl.flock(owner.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
             status = self.status()
@@ -449,9 +681,15 @@ class Server:
                     and status.get("live") is True, "terminal route evidence required")
             with ds.state_transaction(self.directory):
                 state = self.state()
-                self.source()
                 row = state["worker_relay"]
+                require(row["target"] == self.expected
+                        and row.get("release_data") == (digest(self.release_data) if self.release_data else None),
+                        "terminal publication changed during readback")
                 report = relay_publication.projection(state, self.expected, row)
+                if frozen:
+                    require(report["state"] == "linked", "protected terminal comment must be linked")
+                else:
+                    self.source()
                 marker = self.directory / MARKER
                 if operation == "report_status":
                     return {"phase": row["phase"], "target": self.expected, "publication": report}
@@ -570,12 +808,16 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("operation", choices=("ssh", "stage"))
     parser.add_argument("--fd", type=int)
+    parser.add_argument("--release-data-fd", type=int)
     parser.add_argument("--fixture-root")
     parser.add_argument("--fixture-profile", type=Path)
     args = parser.parse_args()
     require(bool(args.fixture_root) == bool(args.fixture_profile), "fixture profile boundary")
+    require(args.release_data_fd is None or args.operation == "stage",
+            "release data is accepted only by the private stage child")
     if args.operation == "ssh":
-        require(os.environ.get("SSH_ORIGINAL_COMMAND") == COMMAND and args.fd is None,
+        require(os.environ.get("SSH_ORIGINAL_COMMAND") == COMMAND and args.fd is None
+                and args.release_data_fd is None,
                 "fixed SSH command required")
         signal.alarm(65)
         line = sys.stdin.buffer.readline(MAX_CONTROL + 1)
@@ -586,7 +828,14 @@ def main():
         raw = sys.stdin.buffer.read(size + 1)
         require(len(raw) == size, "content framing")
         signal.alarm(0)
-    server = Server(args.fixture_profile or STATE_PATH, args.fixture_root)
+    release_data = None
+    if args.release_data_fd is not None:
+        require(args.fd is not None and args.fd != args.release_data_fd,
+                "distinct private stage descriptors required")
+        with os.fdopen(args.release_data_fd, "rb") as data_stream:
+            release_data = Server._read_release_data_fd(data_stream.fileno())
+    profile = args.fixture_profile or (LIGHTWEIGHT_STATE_PATH if release_data is not None else STATE_PATH)
+    server = Server(profile, args.fixture_root, release_data=release_data)
     if args.operation == "stage":
         require(args.fd is not None and args.fd >= 3, "private staging process required")
         with os.fdopen(args.fd, "rb") as lock:
@@ -595,6 +844,11 @@ def main():
             held = os.fstat(lock.fileno())
             require((held.st_dev, held.st_ino) == (expected.st_dev, expected.st_ino), "attempt inode")
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if release_data is not None:
+                row, _ = server.owned(server.state())
+                require(row["ci"] == release_data["ci"]
+                        and row["target"] == release_data["target"],
+                        "stage release data does not match admitted state")
             server.run_stages(lock.fileno())
     else:
         sys.stdout.buffer.write(canonical(server.dispatch(envelope, raw)) + b"\n")

@@ -350,9 +350,10 @@ def probe_health(policy, role: str, url: str) -> None:
 
 
 class SystemdObserver:
-    def __init__(self, *, exact_unit=False, expected_gids=None):
+    def __init__(self, *, exact_unit=False, expected_gids=None, expected_groups=None):
         self.exact_unit = exact_unit
         self.expected_gids = expected_gids or {}
+        self.expected_groups = expected_groups or {}
 
     def observe(self, policy):
         if sys.platform != "linux":
@@ -374,11 +375,13 @@ class SystemdObserver:
             cwd, exe = (os.readlink(proc / name) for name in ("cwd", "exe"))
             cgroup = (proc / "cgroup").read_text().splitlines()
             start = (proc / "stat").read_text().rsplit(")", 1)[1].split()[19]
+            groups = re.search(r"^Groups:[ \t]*(.*)$", status, re.M)
             if (set(uids) != {policy.value["app_uid"]} or fields["WorkingDirectory"] != cwd
                     or fields.get("NoNewPrivileges") != "yes"
                     or not re.search(r"^NoNewPrivs:\s+1$", status, re.M)
                     or not re.search(r"^CapEff:\s+0+$", status, re.M)
-                    or not re.search(r"^Groups:[ \t]*$", status, re.M)
+                    or groups is None or frozenset(map(int, groups[1].split()))
+                    != self.expected_groups.get(unit, frozenset())
                     or not any(row.endswith(":" + fields["ControlGroup"]) for row in cgroup)):
                 raise ValueError("runtime UID/cgroup/checkout mismatch")
             if self.exact_unit:

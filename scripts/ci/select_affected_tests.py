@@ -84,6 +84,87 @@ MODULE_TEST_RULES = {
 }
 
 
+LIGHTWEIGHT_RELEASE_TESTS = (
+    "tests/test_lightweight_release_request.py",
+    "tests/test_lightweight_release_engine.py",
+    "tests/test_lightweight_release_cutover.py",
+    "tests/test_lightweight_release_handover.py",
+    "tests/test_lightweight_release_forge.py",
+    "tests/test_lightweight_release_lucy.py",
+    "tests/test_lightweight_release_bridge.py",
+    "tests/test_lightweight_release_issuer.py",
+    "tests/test_lightweight_release_issuer_instruction.py",
+    "tests/test_lightweight_release_issuer_ports.py",
+    "tests/test_lightweight_release_source.py",
+    "tests/test_lightweight_release_source_run.py",
+    "tests/test_lightweight_release_replay.py",
+)
+RELAY_TESTS = (
+    "tests/test_blue_green_deploy_lock.py",
+    "tests/test_relay_integration.py",
+    "tests/test_relay_live_route.py",
+    "tests/test_relay_protected.py",
+    "tests/test_relay_release_data.py",
+    "tests/test_relay_v13.py",
+    "tests/test_relay_v13_linux_chain.py",
+)
+MODULE_TEST_RULES["lightweight_release"] = {
+    "sources": frozenset({
+        ".github/workflows/dailycheck-release-request.yml",
+        "scripts/prod_agent/lightweight_release_bridge.py",
+        "scripts/prod_agent/lightweight_release_cutover.py",
+        "scripts/prod_agent/lightweight_release_cutover_ingress.py",
+        "scripts/prod_agent/lightweight_release_engine.py",
+        "scripts/prod_agent/lightweight_release_forge.py",
+        "scripts/prod_agent/lightweight_release_forge_source.py",
+        "scripts/prod_agent/lightweight_release_handover.py",
+        "scripts/prod_agent/lightweight_release_handover_baseline.py",
+        "scripts/prod_agent/lightweight_release_handover_dependencies.py",
+        "scripts/prod_agent/lightweight_release_issuer.py",
+        "scripts/prod_agent/lightweight_release_issuer_ports.py",
+        "scripts/prod_agent/lightweight_release_lucy.py",
+        "scripts/prod_agent/lightweight_release_request.py",
+        "scripts/prod_agent/lightweight_release_source.py",
+        "scripts/prod_agent/lightweight_release_source_admin.py",
+        "scripts/prod_agent/lightweight_release_source_operator.py",
+        "scripts/prod_agent/lightweight_release_source_prepare.py",
+        "scripts/prod_agent/lightweight_release_source_run.py",
+        "deploy/scripts/dailycheck-release-fixed",
+        "deploy/scripts/lightweight-release-forge-auth",
+        "deploy/scripts/lightweight-release-forge-source",
+        "deploy/scripts/lightweight-release-worker-ingress",
+        "deploy/scripts/lightweight-release-issuer-owner",
+        "deploy/scripts/lightweight-release-issuer-vps",
+        "deploy/scripts/lightweight_release_bridge-owner",
+        "deploy/scripts/lightweight_release_bridge-vps-port",
+        "deploy/scripts/lightweight_release_source-admin",
+        "deploy/scripts/lightweight_release_source-manager",
+        "deploy/scripts/lightweight_release_source-operator",
+        "deploy/scripts/lightweight_release_source-owner",
+        "deploy/scripts/lightweight_release_source-receipt",
+        "deploy/scripts/lightweight_release_source-reviewed-vps",
+        "deploy/scripts/lightweight_release_source-run",
+        "deploy/scripts/lightweight_release_source-vps",
+    }),
+    "tests": LIGHTWEIGHT_RELEASE_TESTS,
+}
+MODULE_TEST_RULES["protected_relay"] = {
+    "sources": frozenset({
+        "deploy/scripts/dailycheck-relay-ssh",
+        "deploy/scripts/dailycheck-relay-worker",
+        "scripts/prod_agent/relay_pipeline.py",
+        "scripts/prod_agent/relay_vps.py",
+        "scripts/prod_agent/relay_worker.py",
+        "scripts/prod_agent/relay_protocol.py",
+        "scripts/prod_agent/relay_v13.py",
+        "scripts/prod_agent/relay_v13_linux.py",
+        "scripts/blue_green/switch.sh",
+        "scripts/blue_green/verify.sh",
+    }),
+    "tests": RELAY_TESTS + LIGHTWEIGHT_RELEASE_TESTS,
+}
+
+
 def digest(value: object) -> str:
     return hashlib.sha256(
         json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
@@ -356,6 +437,9 @@ def map_path(repo: Path, path: str) -> tuple[list[str] | None, str | None]:
                 "tests/test_mcp_list_pagination.py"], f"mcp_ledger:{path}"
     if is_docs_path(path):
         return [], f"docs:{path}"
+    if path.startswith("tests/lightweight_release_replay/"):
+        test = "tests/test_lightweight_release_replay.py"
+        return ([test], f"replay_fixture:{path}") if (repo / test).is_file() else (None, None)
     if path.startswith("tests/"):
         return [path], f"test:{path}"
     if path.startswith("blueprints/"):

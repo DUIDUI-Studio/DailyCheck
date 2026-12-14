@@ -1,0 +1,25 @@
+#!/bin/sh
+# Install at the existing zero-argument Worker ForceCommand path.
+set -eu
+[ "$#" -eq 0 ] || exit 64
+case "${SSH_ORIGINAL_COMMAND-}" in
+    dailycheck-issuer-admission-stage-v1|dailycheck-issuer-admission-verify-v1|\
+    dailycheck-release-owner-session-v1|dailycheck-reviewed-source-worker-v1) ;;
+    *) exit 77 ;;
+esac
+cd /
+umask 077
+exec /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin SSH_ORIGINAL_COMMAND="$SSH_ORIGINAL_COMMAND" \
+    /usr/bin/python3 -I -B -c \
+    '
+import importlib.util
+import runpy
+import sys
+root = "/opt/dailycheck-relay/fixed-authority"
+name = "scripts.prod_agent.lightweight_release_cutover_ingress"
+sys.path.insert(0, root)
+spec = importlib.util.find_spec(name)
+if spec is None or spec.origin != root + "/" + name.replace(".", "/") + ".py":
+    raise SystemExit(77)
+runpy.run_module(name, run_name="__main__")
+'

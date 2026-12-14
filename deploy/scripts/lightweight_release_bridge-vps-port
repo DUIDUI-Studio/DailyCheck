@@ -1,0 +1,17 @@
+#!/bin/sh
+# Install as separate root-owned regular executables, with these exact basenames.
+set -eu
+[ "$#" -eq 0 ] || exit 64
+case "${0##*/}" in
+    lightweight_release_bridge-session)
+        [ "${SSH_ORIGINAL_COMMAND-}" = 'dailycheck-release-owner-session-v1' ] || exit 64
+        mode=vps-session ;;
+    lightweight_release_bridge-approval) mode=vps-approval ;;
+    lightweight_release_bridge-result) mode=vps-result ;;
+    *) exit 64 ;;
+esac
+cd /
+umask 077
+exec /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin \
+    /usr/bin/python3 -I -B -c \
+    'import runpy,sys;sys.path.insert(0,"/opt/dailycheck-relay/fixed-authority");runpy.run_module("scripts.prod_agent.lightweight_release_bridge",run_name="__main__")' "$mode"

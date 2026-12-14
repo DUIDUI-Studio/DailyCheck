@@ -208,6 +208,9 @@ class Worker:
         return {"pr_id": pr["id"], "pr_node": pr["node_id"], "head": pr["head"]["sha"],
                 "main": main["object"]["sha"], "merged": False}
 
+    def before_finalize_write(self):
+        """Optional authorization check for the fixed release lane."""
+
     def finalize(self, guard, attempt):
         record = self.record()
         require("pre_arm_at" not in record and "post_at" not in record,
@@ -229,6 +232,7 @@ class Worker:
         try:
             self.remote(writer, merged=False)
             self.source()
+            self.before_finalize_write()
             require(time.time() + 2 < expires, "finalize credential expired before POST")
         except (HostingError, ValueError):
             record["definitive_rejection"] = "local_no_post"

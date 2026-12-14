@@ -1,0 +1,18 @@
+#!/bin/sh
+# The SSH ForceCommand names this installed launcher with a single fixed mode.
+set -eu
+[ "$#" -eq 1 ] || exit 64
+case "$1" in
+    vps-project|vps-verify) module=lightweight_release_issuer ;;
+    ingress|owner-session-ingress) module=lightweight_release_issuer_ports ;;
+    *) exit 64 ;;
+esac
+cd /
+umask 077
+exec /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin SSH_ORIGINAL_COMMAND="${SSH_ORIGINAL_COMMAND-}" \
+    /usr/bin/python3 -I -B -c '
+import runpy, sys
+sys.path.insert(0, "/opt/dailycheck-relay/fixed-authority")
+module = sys.argv.pop(1)
+runpy.run_module("scripts.prod_agent." + module, run_name="__main__")
+' "$module" "$1"
