@@ -1729,7 +1729,9 @@ SystemExit0、os._exit0、异常、缺失返回均失败。该机制不是任意
 literal manifest Git blob 导出 `producer_manifest.json` 的整个执行闭包。manifest 不包含自身
 或 YAML，避免循环 commit pin；helper/runtime 更新必须产生新的、独立审批的两个 pin，PR
 body/HEAD manifest/自报 hash 无审批权。C4 的 v1 字段条件和存量 MCP authority 声明也由同一可信生产者验证，
-依赖基线注册、静态授权映射及同版 nodeid 证据，并沿用原有独审。
+依赖基线注册、静态授权映射及同版 nodeid 证据。权限判定后重读实时 HEAD 与完整正文；
+并组同时重新验证测试作业固定的队列和候选组提交。普通 PR 和并组成员均走同一自动检查，
+原有工程独审、分支保护和发布要求照常执行。
 见[业务权限覆盖门禁](agent-framework/ci-affected-tests-adoption.md#业务权限覆盖门禁)。Git blob identity 在已批准的 public history rewrite
 后保持稳定，不能混同 source/public commit SHA。缺失 producer policy pin 一律拒绝 native proof。
 
@@ -1748,6 +1750,7 @@ report/MCP/preview helpers、`select_affected_tests.py` 及未修改的 hosting 
 **Issue #65 受影响测试选择（GitHub CI）**：`pull_request`、`merge_group`、流程维护的
 `workflow_dispatch` 和专用维护分支的 `push` 均按可信比较范围选测。维护运行以当前
 `main` 为基线，GitHub 事件提交为候选，两个检查分别核对身份。诊断制品仍仅在原生作业失败时上传。
+PR 模板改动定向运行 PR 正文及 MCP 影响声明的契约测试。
 选择器对可信
 `base...head` 三点 diff 做显式映射：`docs_only`（含空可信 diff）不跑 pytest并写
 `suite_mode=docs_only` 零选中证据；`affected` 仅跑映射到的路径。`.gitignore` 等

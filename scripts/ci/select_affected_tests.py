@@ -63,9 +63,13 @@ CI_SELF_TESTS = (
 )
 
 
-# Business-module associations are explicit when source/test names differ.
+# Source/test associations are explicit when names differ.
 # Keep this in the approved producer closure, never in candidate configuration.
 MODULE_TEST_RULES = {
+    "pr_template": {
+        "sources": frozenset({".github/PULL_REQUEST_TEMPLATE.md"}),
+        "tests": ("tests/test_pr_template_gate.py", "tests/test_mcp_impact_gate.py"),
+    },
     "access_packages": {
         "sources": frozenset({"access_packages.py", "permission_catalog.py", "blueprints/access_admin.py"}),
         "tests": (
