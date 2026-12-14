@@ -1740,6 +1740,14 @@ venv/helper。approved bootstrap 生成空 package init，防止 candidate `scri
 初始化代码进入 verifier。closure 包括 capture/session/checker/baseline/binding/summary/member/
 report/MCP/preview helpers、`select_affected_tests.py` 及未修改的 hosting 依赖。
 
+发布请求工作流按精确路径 `.github/workflows/dailycheck-release-request.yml` 进入受保护选测。
+该路径发生变更时，候选必须包含 `tests/test_dailycheck_release_request_workflow.py`；
+测试文件缺失或出现未映射的其他工作流时，选测拒绝继续。映射可以先随 CI 维护采用，
+随后由包含请求工作流和离线契约测试的候选使用。`test` 与 `agent-framework-reports`
+从同一字面 manifest Git blob 载入更新后的选择器。启用原生发布读者的环境按
+[生产 pin 采用流程](agent-framework/ci-affected-tests-adoption.md)核对并同步
+`workflow_blob_sha` 和 `producer_manifest_blob_sha`。
+
 **路由模块选测关联（W2-261212-DA5607F4）**：受保护选择器以模块关系明确关联
 `routing_mode.py`、`scripts/check_routing_web_rollback.py` 到已有的
 `tests/test_routing_stockout_http.py`，不依赖源文件与测试同名。关联目标缺失时继续拒绝。
@@ -1751,6 +1759,12 @@ report/MCP/preview helpers、`select_affected_tests.py` 及未修改的 hosting 
 `workflow_dispatch` 和专用维护分支的 `push` 均按可信比较范围选测。维护运行以当前
 `main` 为基线，GitHub 事件提交为候选，两个检查分别核对身份。诊断制品仍仅在原生作业失败时上传。
 PR 模板改动定向运行 PR 正文及 MCP 影响声明的契约测试。
+
+`dailycheck-release-request.yml` 是手动发布请求入口，仅在指定仓库的 `main` 上运行校验作业。
+它以空权限运行，只校验 32 位小写十六进制请求 ID。请求提交本身不执行发布，发布准入
+与现有 CI 门禁照常适用。此工作流的改动定向运行离线契约测试
+`tests/test_dailycheck_release_request_workflow.py`，验证触发范围、权限及原 Bash 校验逻辑。
+
 选择器对可信
 `base...head` 三点 diff 做显式映射：`docs_only`（含空可信 diff）不跑 pytest并写
 `suite_mode=docs_only` 零选中证据；`affected` 仅跑映射到的路径。`.gitignore` 等
