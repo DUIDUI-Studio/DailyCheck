@@ -201,14 +201,15 @@ def prove_retired_state(directory, state, legacy_target, baseline):
     return {"state_sha256": digest(state), "generation": state["generation"], "baseline": baseline}
 
 
-def prove_quiescent(directory, callback):
+def prove_quiescent(directory, callback, profile_pin):
     from scripts.prod_agent.lightweight_release_engine import LightweightReleaseEngine
 
     require(not any(path.name.endswith(".sock") for path in callback.iterdir()),
             "Worker callback session exists")
+    engine = LightweightReleaseEngine()
+    require(engine.state_dir == directory and engine.profile_sha256 == profile_pin,
+            "fixed release engine profile or claim directory differs")
     if os.path.lexists(directory / CLAIMS):
-        engine = LightweightReleaseEngine()
-        require(engine.state_dir == directory, "fixed release claim directory differs")
         with closing(engine._claims(read_only=True)) as connection:
             if engine._claim_table(connection):
                 require(connection.execute(
@@ -375,7 +376,7 @@ def main():
                 "protected site changed during cutover")
         state = ds.load_state(directory, strict=True)
         settled = prove_retired_state(directory, state, old["target"], baseline)
-        prove_quiescent(directory, callback)
+        prove_quiescent(directory, callback, plan["profiles"]["fixed"])
         require(verify_locks() == locks, "Worker lock identities changed")
         return cutover.inspection({**settled, "locks": locks})
 

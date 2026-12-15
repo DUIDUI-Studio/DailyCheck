@@ -697,8 +697,10 @@ class Server:
         operation = envelope["op"]
         require(not frozen or (operation == "report_status" and self.release_data is not None and not rollback),
                 "frozen publication evidence requires the fixed release read path")
-        require(not rollback or (self.release_data is not None and self.local and not self.fixture
-                                 and operation in {"report_status", "report_intent", "report_link"}),
+        fixed = self.release_data is not None and self.local
+        require(operation in {"report_status", "report_intent", "report_send", "report_link"}
+                and (operation != "report_send" or fixed), "unsupported publication operation")
+        require(not rollback or (fixed and not self.fixture),
                 "rollback publication requires the fixed local path")
         with lock_file(self.directory, ds.ATTEMPT_LOCK_FILENAME) as owner:
             fcntl.flock(owner.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -724,26 +726,32 @@ class Server:
                 marker = self.directory / MARKER
                 if operation == "report_status":
                     return {"phase": row["phase"], "target": self.expected, "publication": report}
-                require(envelope["outcome"] == report["outcome"] and state["lock"] is None,
-                        "stale report outcome")
+                require(envelope["outcome"] == report["outcome"] and state["lock"] is None
+                        and read_file(marker) == self.marker, "stale or unfenced report outcome")
+                publications, attempt = state["publications"], self.expected["attempt"]
                 if operation == "report_intent":
-                    require(report["state"] == "ready" and read_file(marker) == self.marker,
-                            "report already sent or fenced")
-                    state["publications"][self.expected["attempt"]] = {
+                    require(report["state"] == "ready", "report already prepared or sent")
+                    time_field = "prepared_at" if fixed else "intent_at"
+                    publications[attempt] = {
                         "generation": self.expected["generation"],
-                        "payload_sha256": state["outcomes"][self.expected["attempt"]]["payload_sha256"],
+                        "payload_sha256": state["outcomes"][attempt]["payload_sha256"],
                         "binding_sha256": self.expected["source"],
                         "relay_outcome": report["outcome"], "relay_intent": secrets.token_hex(16),
-                        "state": "uncertain", "comment_id": 0, "intent_at": ds.now_epoch(),
+                        "state": "prepared" if fixed else "uncertain", "comment_id": 0,
+                        time_field: ds.now_epoch(),
                     }
+                elif operation == "report_send":
+                    require(report["state"] == "prepared" and envelope["intent"] == report["intent"],
+                            "report send permission is absent or consumed")
+                    publications[attempt].update(state="uncertain", intent_at=ds.now_epoch())
                 else:
-                    require(report["state"] == "uncertain" and read_file(marker) == self.marker
+                    require((report["state"] == "uncertain" or fixed and report["state"] == "prepared")
                             and envelope["intent"] == report["intent"]
                             and positive(envelope["comment_id"])
                             and positive(envelope["author"])
                             and envelope["author"] == self.profile["report_actor_id"],
                             "report readback mismatch")
-                    state["publications"][self.expected["attempt"]].update(
+                    publications[attempt].update(
                         state="linked", comment_id=envelope["comment_id"], linked_at=ds.now_epoch())
                 ds.save_state(self.directory, state)
                 if operation == "report_link":

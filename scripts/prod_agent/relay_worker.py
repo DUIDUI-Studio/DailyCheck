@@ -54,6 +54,8 @@ from scripts.prod_agent.relay_vps import MINIMUM, STAGES, exact_remote, observat
 
 
 class Worker:
+    prepared_reports = False
+
     def __init__(self, path, fixture_root):
         self.profile, self.fixture = secure_profile(path, fixture_root)
         self.expected = target(self.profile["target"])
@@ -386,20 +388,30 @@ class Worker:
             return row["id"]
 
         comment = prior()
-        if plan["state"] == "ready":
+        new_intent = plan["state"] == "ready"
+        if new_intent:
             armed = self.ssh("report_intent", outcome=plan["outcome"])["publication"]
             readback = self.ssh("report_status")["publication"]
-            require(armed == readback and armed["state"] == "uncertain"
+            expected_state = "prepared" if self.prepared_reports else "uncertain"
+            require(armed == readback and armed["state"] == expected_state
                     and armed["outcome"] == plan["outcome"] and hex_id(armed["intent"], 32),
                     "report intent receipt unconfirmed")
             plan = armed
+        prepared = plan["state"] == "prepared"
+        require(not prepared or self.prepared_reports, "prepared report requires the fixed local Worker")
+        if new_intent or prepared:
             require(self.remote(client, merged=phase == "settled") == remote,
                     "report source facts changed before publication")
-            # A prior exact marker is sufficient to link. Without it, this
-            # invocation alone may POST after the durable VPS intent readback.
             comment = prior()
             if comment is None:
-                self.before_report_write()
+                if prepared:
+                    # The local port rechecks the current wait before consuming
+                    # the only send permission. A lost response is uncertain.
+                    sent = self.ssh("report_send", outcome=plan["outcome"], intent=plan["intent"])["publication"]
+                    require(sent == {**plan, "state": "uncertain"}, "report send permission is unconfirmed")
+                    plan = sent
+                else:
+                    self.before_report_write()
                 try:
                     client.request("POST", route, {"body": body}, guard_fd=guard)
                 except HostingError:

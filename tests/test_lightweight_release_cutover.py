@@ -187,18 +187,51 @@ def test_pending_claim_or_control_socket_blocks_retirement(tmp_path, monkeypatch
     marker = callback / "fixture.admin.sock"
     marker.touch()
     with pytest.raises(ValueError, match="session exists"):
-        cutover.prove_quiescent(tmp_path, callback)
+        cutover.prove_quiescent(tmp_path, callback, "f" * 64)
     marker.unlink()
     db = tmp_path / cutover.CLAIMS
     with sqlite3.connect(db) as connection:
         connection.execute("CREATE TABLE lightweight_release_claim(start_intent_at, confirmed_failure)")
         connection.execute("INSERT INTO lightweight_release_claim VALUES(NULL, NULL)")
     monkeypatch.setattr(engine, "LightweightReleaseEngine", lambda: SimpleNamespace(
-        state_dir=tmp_path, _claims=lambda **kwargs: sqlite3.connect(db.as_uri() + "?mode=ro", uri=True),
+        state_dir=tmp_path, profile_sha256="f" * 64,
+        _claims=lambda **kwargs: sqlite3.connect(db.as_uri() + "?mode=ro", uri=True),
         _claim_table=lambda connection: True, _pending_delivery=lambda connection: None,
     ))
     with pytest.raises(ValueError, match="claim or delivery"):
-        cutover.prove_quiescent(tmp_path, callback)
+        cutover.prove_quiescent(tmp_path, callback, "f" * 64)
+
+
+@pytest.mark.parametrize("actor", [None, False, 17])
+def test_cutover_validates_the_pinned_engine_before_the_first_claim(tmp_path, monkeypatch, actor):
+    from scripts.prod_agent import lightweight_release_engine as engine
+
+    root = tmp_path.resolve()
+    state, seed, permits, callbacks = (root / name for name in ("state", "seed", "permits", "callbacks"))
+    for directory in (state, seed, permits, callbacks):
+        directory.mkdir(mode=0o700)
+    installed_profile = root / "lightweight-v13.json"
+    profile = {"state": str(state), "seed": str(seed), "release_permit_directory": str(permits),
+               "release_workflow_id": 12, "release_workflow_blob": "a" * 40}
+    if actor is not None:
+        profile["release_actor_id"] = actor
+    installed_profile.write_bytes(canonical(profile))
+    installed_profile.chmod(0o600)
+    approved_pin = sha256(installed_profile.read_bytes())
+    factory = engine.LightweightReleaseEngine
+
+    def installed():
+        return factory(installed_profile, fixture_root=root)
+
+    monkeypatch.setattr(engine, "LightweightReleaseEngine", installed)
+    if actor is None or actor is False:
+        with pytest.raises(ValueError, match="configured release workflow identity"):
+            cutover.prove_quiescent(state, callbacks, approved_pin)
+    else:
+        cutover.prove_quiescent(state, callbacks, approved_pin)
+        with pytest.raises(ValueError, match="engine profile or claim directory differs"):
+            cutover.prove_quiescent(state, callbacks, "0" * 64)
+    assert not list(state.iterdir())
 
 
 @pytest.mark.skipif(os.geteuid() != 0, reason="original lock implementation verifies Linux root-owned descriptors")

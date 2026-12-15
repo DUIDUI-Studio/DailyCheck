@@ -786,6 +786,11 @@ def reconcile_revoked_release(root, monkeypatch, permit, server):
 
         def request(self, method, path, payload, *, guard_fd):
             assert method == "POST" and path == issue + "/comments" and not comments
+            report = server.publication({"op": "report_status"}, rollback=True)["publication"]
+            assert report["state"] == "uncertain"
+            with pytest.raises(ValueError, match="absent or consumed"):
+                server.publication({"op": "report_send", "outcome": report["outcome"],
+                                    "intent": report["intent"]}, rollback=True)
             assert os.fstat(guard_fd).st_ino == (Path(server.profile["worker_state"]) / ".guard.lock").stat().st_ino
             comments.append({"id": 50, "user": {"id": server.profile["report_actor_id"]},
                              "issue_url": self.config.api_url + issue, "body": payload["body"]})
@@ -854,11 +859,46 @@ def reconcile_revoked_release(root, monkeypatch, permit, server):
             installed.owner.run(installed.attempt, rollback_only=True)
         assert not attempted and not comments and not scopes and fixture.record_calls == 0
         fixture.paused = False
+        check = fixed.LocalWorker.before_report_write
+        failures = iter(("timeout", "pause"))
+        preparations = []
+
+        def interrupted_before_send(worker):
+            if server.status()["publication"]["state"] == "prepared":
+                report = server.publication({"op": "report_status"}, rollback=True)["publication"]
+                preparations.append(report)
+                failure = next(failures)
+                if failure == "timeout":
+                    raise TimeoutError("synthetic final approval check timeout")
+                fixture.paused = True
+            return check(worker)
+
+        with ports.context() as interrupted:
+            interrupted.setattr(fixed.LocalWorker, "before_report_write", interrupted_before_send)
+            for _ in range(2):
+                assert installed.owner.run(installed.attempt, rollback_only=True) == {"status": "unknown"}
+                assert server.status()["publication"] == {"state": "prepared", "comment_id": 0}
+                assert not comments and fixture.record_calls == 0
+        assert len(preparations) == 2 and preparations[0] == preparations[1]
+        with pytest.raises(ValueError, match="inactive"):
+            installed.owner.run(installed.attempt, rollback_only=True)
+        fixture.paused = False
 
         assert installed.owner.run(installed.attempt, rollback_only=True) == {"status": "unknown"}
-        assert server.status()["publication"]["state"] == "uncertain"
+        report = server.publication({"op": "report_status"}, rollback=True)["publication"]
+        assert report["state"] == "uncertain" and report["intent"] == preparations[0]["intent"]
         assert len(comments) == 1 and fixture.record_calls == 0
         assert not engine.current_approval(permit)
+
+        assert installed.owner.run(installed.attempt, rollback_only=True) == {"status": "unknown"}
+        assert len(comments) == 1 and fixture.record_calls == 0
+        # Records from the historical one-step protocol carry no preparation timestamp.
+        with ds.state_transaction(server.directory):
+            state = ds.load_state(server.directory, strict=True)
+            state["publications"][expected["attempt"]].pop("prepared_at")
+            ds.save_state(server.directory, state)
+        assert installed.owner.run(installed.attempt, rollback_only=True) == {"status": "unknown"}
+        assert len(comments) == 1 and fixture.record_calls == 0
 
         visible = True
         link_session(installed, ports, engine, evidence=evidence, drop_reply=True)
@@ -909,6 +949,7 @@ def link_result(server, *, success, comment_id):
         server.action({"op": "confirm", **common})
     report = server.publication({"op": "report_status"})["publication"]
     result = server.publication({"op": "report_intent", "outcome": report["outcome"]})["publication"]
+    server.publication({"op": "report_send", "outcome": result["outcome"], "intent": result["intent"]})
     server.publication({"op": "report_link", "outcome": report["outcome"], "intent": result["intent"],
                         "author": server.profile["report_actor_id"], "comment_id": comment_id})
     for key in (ds.ATTEMPT_ENV, ds.ATTEMPT_FD_ENV, "DAILYCHECK_DEPLOY_STATE_DIR"):

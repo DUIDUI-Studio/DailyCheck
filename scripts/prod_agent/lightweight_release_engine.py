@@ -53,6 +53,8 @@ MAX_REQUEST = 1024
 class LocalWorker(Worker):
     """Reuse the installed Worker GitHub/settlement/report code without SSH."""
 
+    prepared_reports = True
+
     def __init__(self, engine, permit, run_id, server):
         self.engine, self.permit, self.run_id = engine, permit, run_id
         profile, fixture = engine.profile, engine.fixture
@@ -104,6 +106,8 @@ class LocalWorker(Worker):
     def before_report_write(self):
         if self.rollback_report:
             require(self.engine.rollback_closeout(self.permit), "original rollback result wait inactive or paused")
+        elif not self.fixture:
+            require(self.engine.current_approval(self.permit), "release approval or pause changed")
 
     def ssh(self, operation, raw=b"", **fields):
         require(not raw, "VPS-local control does not accept relay wire bytes")
@@ -111,11 +115,9 @@ class LocalWorker(Worker):
         if operation == "status":
             return self.server.status()
         if operation.startswith("report_"):
-            if self.rollback_report:
-                if operation != "report_status":
-                    self.before_report_write()
-                return self.server.publication(envelope, rollback=True)
-            return self.server.publication(envelope)
+            if operation != "report_status":
+                self.before_report_write()
+            return self.server.publication(envelope, rollback=self.rollback_report)
         try:
             return self.server.action(envelope)
         finally:

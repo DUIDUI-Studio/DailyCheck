@@ -3,7 +3,7 @@ from dataclasses import asdict
 
 from scripts.blue_green.deploy_report import PublicDeployFacts, _payload_digest, render_public
 from scripts.blue_green.publication_authority import _validate_outcome, require_public_deployment
-from scripts.prod_agent.relay_protocol import digest, require
+from scripts.prod_agent.relay_protocol import digest, hex_id, positive, require
 
 
 def freeze(outcome):
@@ -40,6 +40,10 @@ def projection(state, expected, row):
         return {"state": "ready", "outcome": bound, "facts": outcome["facts"], "comment_id": 0}
     require(saved["generation"] == expected["generation"] and saved["binding_sha256"] == expected["source"]
             and saved["payload_sha256"] == checksum and saved["relay_outcome"] == bound
-            and saved["state"] in {"uncertain", "linked"}, "publication ledger changed")
+            and saved["state"] in {"prepared", "uncertain", "linked"}, "publication ledger changed")
+    if saved["state"] == "prepared":
+        require(hex_id(row.get("release_data"), 64) and hex_id(saved.get("relay_intent"), 32)
+                and saved["comment_id"] == 0 and positive(saved.get("prepared_at")) and "intent_at" not in saved,
+                "report preparation is not bound to a fixed release before transport")
     return {"state": saved["state"], "outcome": bound, "facts": outcome["facts"],
             "comment_id": saved["comment_id"], "intent": saved["relay_intent"]}
