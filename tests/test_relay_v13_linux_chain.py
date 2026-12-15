@@ -11,7 +11,7 @@ import subprocess
 import sys
 import time
 import traceback
-from contextlib import closing
+from contextlib import ExitStack, closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -93,10 +93,10 @@ class Application(http.server.BaseHTTPRequestHandler):
             if self.headers.get("Authorization") != "Bearer " + os.environ["DAILYCHECK_MCP_TOKEN"]:
                 return self.reply(401)
             return self.reply(200)
-        if color == "green" and self.path.startswith("/health"):
+        if (color == "green" and self.path.startswith("/health")
+                and ((root / "fail-observation").exists() or (root / "wait-observation").exists())):
             row = json.loads((root / "state/state.json").read_text())["worker_relay"]
-            if (row["phase"] == "staging" and row.get("journal") and row["journal"][-1]["stage"] == "observe"
-                    and ((root / "fail-observation").exists() or (root / "wait-observation").exists())):
+            if row["phase"] == "staging" and row.get("journal") and row["journal"][-1]["stage"] == "observe":
                 for _ in range(300):
                     if (root / "green-wrote").exists():
                         if (root / "fail-observation").exists():
@@ -454,7 +454,7 @@ exit 64
                            "start_ticks": (proc / "stat").read_text().rsplit(")", 1)[1].split()[19]})
         return result
 
-    def start(self, unit, sha_value, *, preview=False):
+    def start(self, unit, sha_value, *, preview=False, inputs=None, identity=None, mount=None):
         if self.pid(unit):
             return
         color = "green" if "green" in unit else "blue"
@@ -468,14 +468,24 @@ exit 64
             env["DAILYCHECK_ADMIN_AUDIT_LOG"] = self.profile["admin_audit_log"]
         else:
             env["DAILYCHECK_ROUTING_WEB_PORT"] = str(8091 if color == "green" else 8090)
+        env.update(inputs or {})
         access = Path(self.paths[color + "_access_log"]) if role == "web" else self.logs / f"{color}.mcp"
         argv = [self.python, "-I", "-B", "-c", APP, str(self.root), color, role, str(port), str(access)]
+        if identity:
+            gid, groups = identity
+            os.chown(access, UID, gid)
+            argv = ["/usr/bin/setpriv", f"--reuid={UID}", f"--regid={gid}", groups, "--no-new-privs", *argv]
         if not preview:
             entry = ("from pathlib import Path; import sys; sys.path.insert(0,sys.argv[1]); "
                      "from scripts.prod_agent.relay_v13_linux import launch_v13_writer; "
                      "launch_v13_writer(Path(sys.argv[2]), Path(sys.argv[3]),sys.argv[4],sys.argv[5:])")
             argv = [self.python, "-I", "-B", "-c", entry, str(ROOT), str(self.root / FENCE_DIR),
                     str(Path(db) / "master.db"), color, *argv]
+        if mount:
+            source, mounted, mode = mount
+            helper = 'mount --bind "$1" "$2"; mount -o "remount,bind,$3" "$2"; shift 3; exec "$@"'
+            argv = ["/usr/bin/unshare", "--mount", "/bin/sh", "-ec", helper, "mount-role",
+                    str(source), str(mounted), mode, *argv]
         with (self.logs / "process.log").open("ab") as output:
             proc = subprocess.Popen(argv, env=env, cwd=Path(self.profile["release_root"]) / sha_value,
                                     stdout=output, stderr=output)
@@ -1297,3 +1307,138 @@ def test_linux_consecutive_fixed_releases_use_the_settled_predecessor(
                 os.environ.pop(key, None)
             manager.close()
             LIGHTWEIGHT_STATE_PATH.unlink()
+
+
+def test_gen67_shipment_profiles_on_first_fixed_handover(monkeypatch, installed_authority):
+    import re
+
+    from scripts.prod_agent import lightweight_release_handover as handover
+    from scripts.prod_agent import relay_publication
+    from tests.test_lightweight_release_handover import fixture_site, settlement
+
+    with TemporaryDirectory(dir="/var/lib", prefix="v13-gen67-handover-") as name, ExitStack() as cleanup:
+        root = Path(name)
+        profile, data, _ = serve_fixture(root, monkeypatch, "green", installed_authority)
+        cleanup.callback(LIGHTWEIGHT_STATE_PATH.unlink, missing_ok=True)
+        pipeline = profile["pipeline"]
+        gid, web_gid, mcp_gid = pipeline["app_gid"], 1985, 1984
+        assert len({gid, web_gid, mcp_gid}) == 3
+
+        source_dir = root / "shipment"
+        source_dir.mkdir()
+        os.chown(source_dir, 0, gid)
+        source_dir.chmod(0o710)
+        profile_paths = {}
+        for role, role_gid, key in (("web", web_gid, "SHIPMENT_EXPORT_PROFILE_SOURCE"),
+                                    ("mcp", mcp_gid, "SHIPMENT_EXPORT_MCP_SOURCE")):
+            source = source_dir / (role + ".json")
+            mounted = root / (role + "-profile.json")
+            source.write_bytes(b'{"synthetic":true}\n')
+            os.chown(source, 0, role_gid)
+            source.chmod(0o440)
+            mounted.touch()
+            monkeypatch.setattr(native_pipeline, key, source)
+            monkeypatch.setattr(relay_pipeline, key, source)
+            mount_key = "SHIPMENT_EXPORT_" + role.upper() + "_PROFILE"
+            monkeypatch.setattr(native_pipeline, mount_key, mounted)
+            monkeypatch.setattr(relay_pipeline, mount_key, mounted)
+            profile_paths[role] = (source, mounted)
+        shipment = native_pipeline.SHIPMENT_EXPORT_PROFILE_KEY
+        monkeypatch.setitem(native_pipeline._OPTIONAL_VALUE_FORMATS, shipment,
+                            re.compile(re.escape(str(profile_paths["web"][1]))))
+        with Path(pipeline["app_environment_file"]).open("a") as env:
+            env.write(f"{shipment}='{profile_paths['web'][1]}'\n"
+                      f"{native_pipeline.SHIPMENT_EXPORT_MCP_KEY}='true'\n"
+                      f"{native_pipeline.SHIPMENT_EXPORT_MCP_GID_KEY}='{mcp_gid}'\n")
+        # Gen67 enabled MCP order changes by the linked release, independently of the Web env.
+        state, original = settlement.__wrapped__()
+        base = data["runtime_base"]
+        previous = {**data["target"], "attempt": PREVIOUS, "generation": 1, "head": base,
+                    "base": original["base"], "tree": literal_tree(Path(profile["seed"]), base)[0]}
+        outcome = state["outcomes"][original["attempt"]]
+        outcome.update(attempt_id=PREVIOUS, generation=1, sha=base, pr=previous["pr"],
+                       deployment={**outcome["deployment"], "pr": previous["pr"]})
+        relay_publication.freeze(outcome)
+        saved = state["publications"][original["attempt"]]
+        row = state["worker_relay"]
+        row.update(target=previous, observed={**row["observed"], "sha": base},
+                   remote={**row["remote"], **{key: previous[key] for key in ("head", "pr_id", "pr_node")}, "main": base})
+        state.update(generation=1, deployed={"generation": 1, "sha": base, "pr": previous["pr"], "outcome_id": PREVIOUS},
+                     outcomes={PREVIOUS: outcome}, publications={})
+        projected = relay_publication.projection(state, previous, row)
+        state["publications"][PREVIOUS] = {**saved, "generation": 1, "binding_sha256": previous["source"],
+                                          "payload_sha256": outcome["payload_sha256"], "relay_outcome": projected["outcome"]}
+
+        unit_dir = Path(pipeline["unit_directory"])
+        greens = {}
+        for role, unit in zip(("web", "mcp"), UNITS["green"], strict=True):
+            source, mounted = profile_paths[role]
+            content = (unit_dir / unit).read_text().replace("ExecStart=", f"BindReadOnlyPaths={source}:{mounted}\nExecStart=")
+            if role == "mcp":
+                content = content.replace("DAILYCHECK_ROUTING_WEB_PORT=8091 ", f"{shipment}={mounted} "
+                                          f"DAILYCHECK_ORDER_CHANGES=true --regid={gid} --groups={mcp_gid} "
+                                          "DAILYCHECK_ROUTING_WEB_PORT=8091 ")
+            (unit_dir / unit).write_text(content)
+            greens[unit] = content.encode()
+        row["pr105_green_recipes"] = {unit: hashlib.sha256(raw).hexdigest() for unit, raw in greens.items()}
+        ds.save_state(Path(profile["state"]), state)
+        original_authority = root / "legacy-authority"
+        original_authority.mkdir()
+        original_transition = profile["v13_transition"]
+        retired_blue = {unit: sha(unit_dir / unit) for unit in UNITS["blue"]}
+        os.chown(pipeline["blue_access_log"], UID, web_gid)
+        legacy = {**profile, "target": previous, "runtime_base": previous["base"], "authority": str(original_authority),
+                  "mcp_order_changes_releases": [previous["head"]],
+                  "pr105_transition": {"control_lock_dir": original_transition["control_lock_dir"],
+                                       "blue_recipes": retired_blue, "green_recipes": row["pr105_green_recipes"]}}
+        site = {**fixture_site(Path(profile["seed"])),
+                **{key: profile[key] for key in handover.SITE_FIELDS if key in profile}}
+        fixed = handover.draft_profile(
+            legacy, previous, site, {"manifest": {"release_request_ci": {"request_workflow_blob_sha": "b" * 40}}},
+            directory=Path(profile["state"]), locks=original_transition["locks"],
+            layout=original_transition["nginx_layout"], green_recipes=greens, settled_green=row["pr105_green_recipes"],
+        )
+        save_file(LIGHTWEIGHT_STATE_PATH, fixed)
+        os.chown(fixed["admin_audit_log"], UID, web_gid)
+        manager = ProcessManager(root, fixed, monkeypatch)
+        cleanup.callback(manager.close)
+        manager.logs.chmod(0o711)
+        Path(pipeline["green_access_log"]).parent.chmod(0o711)
+        web, mcp = UNITS["green"]
+        manager.start(web, base, inputs={shipment: str(profile_paths["web"][1])},
+                      identity=(web_gid, "--clear-groups"), mount=(*profile_paths["web"], "ro"))
+        mcp_inputs = {shipment: str(profile_paths["mcp"][1]), "DAILYCHECK_ORDER_CHANGES": "true"}
+        mcp_identity = (gid, f"--groups={mcp_gid}")
+        manager.start(mcp, base, inputs=mcp_inputs, identity=mcp_identity, mount=(*profile_paths["mcp"], "ro"))
+
+        def observer(*, exact_unit, expected_gids, expected_groups):
+            assert exact_unit and expected_gids == {web: web_gid} and expected_groups == {mcp: frozenset({mcp_gid})}
+            for unit, group, supplementary in ((web, web_gid, []), (mcp, gid, [mcp_gid])):
+                fields = dict(line.split(":", 1) for line in
+                              (Path("/proc") / str(manager.pid(unit)) / "status").read_text().splitlines())
+                assert set(map(int, fields["Uid"].split())) == {UID}
+                assert set(map(int, fields["Gid"].split())) == {group}
+                assert list(map(int, fields["Groups"].split())) == supplementary
+                assert fields["NoNewPrivs"].strip() == "1"
+            return manager
+
+        monkeypatch.setattr(relay_pipeline, "SystemdObserver", observer)
+        preflight = handover.Preflight(fixed, legacy, legacy["pr105_transition"]["blue_recipes"])
+        with preflight.locked() as fds:
+            evidence = preflight.prove(fds)
+        assert evidence["baseline"] == base and evidence["settlement"]["comment_id"] == 17
+        assert evidence["writer"]["master"] == inode(Path(pipeline["source_db"]) / "master.db")
+        assert fixed["v13_transition"]["baseline_mcp_order_changes"] is True
+
+        manager.stop(mcp)
+        manager.start(mcp, base, inputs={shipment: str(profile_paths["mcp"][1])},
+                      identity=mcp_identity, mount=(*profile_paths["mcp"], "ro"))
+        with preflight.locked() as fds:
+            with pytest.raises(ValueError, match="MCP order-change input mismatch"):
+                preflight.prove(fds)
+
+        manager.stop(mcp)
+        manager.start(mcp, base, inputs=mcp_inputs, identity=mcp_identity, mount=(*profile_paths["mcp"], "rw"))
+        with preflight.locked() as fds:
+            with pytest.raises(ValueError, match="shipment profile mount differs"):
+                preflight.prove(fds)

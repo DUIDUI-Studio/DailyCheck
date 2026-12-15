@@ -47,7 +47,7 @@ ENTRY_MODULES = (
 )
 # The explicit floor also covers dynamic stage dispatch and modules imported inside handlers.
 MINIMUM_FILES = frozenset({
-    *VPS_LAUNCHERS, *OWNER_LAUNCHERS, "routing_writer_fence.py", *HELPERS,
+    *VPS_LAUNCHERS, *OWNER_LAUNCHERS, "scripts/__init__.py", "routing_writer_fence.py", *HELPERS,
     "scripts/agent_framework/check_mcp_impact.py",
     "scripts/blue_green/deploy_merge.py", "scripts/blue_green/deploy_report.py",
     "scripts/blue_green/deploy_state.py", "scripts/blue_green/deploy_triage_pure.py",
@@ -71,12 +71,15 @@ FIXED_EXECUTABLES = (
 IMPORT_PROBE = """
 import importlib,importlib.util,json,os,stat,sys
 from pathlib import Path
-root=Path(sys.argv[1])
+root=Path(sys.argv[1]).resolve()
 sys.path.insert(0,str(root))
 for name in sys.argv[3:]:
     module=importlib.import_module('scripts.prod_agent.'+name)
     if not Path(module.__file__).resolve().is_relative_to(root):
         raise ValueError('fixed module came from outside the reviewed authority')
+import scripts
+if Path(scripts.__file__).resolve() != root / 'scripts/__init__.py':
+    raise ValueError('scripts package came from outside the reviewed authority')
 from scripts.prod_agent.native_pipeline import HELPERS, TOOL_NAMES
 identity=None
 if sys.argv[2]=='control':
@@ -116,8 +119,9 @@ def _local_dependencies(index, path, raw):
             if module:
                 require_local(module)
                 names.add(module)
-                namespace = (module.startswith("scripts") and module.replace(".", "/") + ".py" not in index
-                             and module.replace(".", "/") + "/__init__.py" not in index)
+                namespace = (module == "scripts" or (
+                    module.startswith("scripts.") and module.replace(".", "/") + ".py" not in index
+                    and module.replace(".", "/") + "/__init__.py" not in index))
                 for alias in node.names:
                     name = f"{module}.{alias.name}"
                     if namespace and alias.name != "*":

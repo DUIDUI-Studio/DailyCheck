@@ -368,6 +368,7 @@ def test_mapping_audit_reports_unknown_without_running_code(tmp_path):
     ("deploy/scripts/lightweight_release_bridge-vps-port", "tests/test_lightweight_release_bridge.py"),
     ("scripts/prod_agent/lightweight_release_lucy.py", "tests/test_lightweight_release_bridge.py"),
     ("scripts/prod_agent/relay_vps.py", "tests/test_relay_release_data.py"),
+    ("scripts/__init__.py", "tests/test_relay_live_route.py"),
     ("scripts/prod_agent/relay_pipeline.py", "tests/test_relay_live_route.py"),
     ("scripts/prod_agent/relay_worker.py", "tests/test_relay_integration.py"),
     ("scripts/prod_agent/relay_v13.py", "tests/test_relay_v13.py"),

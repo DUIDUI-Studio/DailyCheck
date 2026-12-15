@@ -440,3 +440,26 @@ def exercise_live_route(monkeypatch, root):
             server_thread.join(timeout=5)
             for unit in list(processes):
                 stop(unit)
+
+
+@pytest.mark.parametrize(("variant", "expected"), [
+    ("legacy-web-only", None), ("gen67", 984), ("missing-lock-group", ValueError),
+    ("wrong-group", ValueError), ("unapproved-projection", ValueError),
+])
+def test_baseline_mcp_requires_the_pinned_gen67_recipe_shape(variant, expected):
+    if variant == "legacy-web-only":
+        raw = b"ExecStart=/usr/bin/setpriv --regid=988 --clear-groups mcp\n"
+    else:
+        raw = (f"BindReadOnlyPaths={port.SHIPMENT_EXPORT_MCP_SOURCE}:{port.SHIPMENT_EXPORT_MCP_PROFILE}\n"
+               f"ExecStart=/usr/bin/env -i {port.SHIPMENT_EXPORT_PROFILE_KEY}={port.SHIPMENT_EXPORT_MCP_PROFILE} "
+               "/usr/bin/setpriv --regid=988 --groups=984 mcp\n").encode()
+    if variant == "missing-lock-group":
+        raw = raw.replace(b"--groups=984", b"--clear-groups")
+    if variant == "wrong-group":
+        raw = raw.replace(b"--regid=988 --groups=984", b"--regid=984 --groups=988")
+    gid = None if variant == "unapproved-projection" else 984
+    if expected is ValueError:
+        with pytest.raises(ValueError, match="baseline MCP projection"):
+            port._baseline_mcp_group(raw, gid, 988)
+    else:
+        assert port._baseline_mcp_group(raw, gid, 988) == expected

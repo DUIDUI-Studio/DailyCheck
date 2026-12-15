@@ -174,10 +174,12 @@ def shipment_export_web_gid(environment: dict[str, str], app_gid: int, *,
     if SHIPMENT_EXPORT_PROFILE_KEY not in environment:
         return app_gid
     profile = protected_path(SHIPMENT_EXPORT_PROFILE_SOURCE, owner, anchor=anchor)
-    info = profile.stat()
-    if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
-            or info.st_gid in {0, app_gid} or stat.S_IMODE(info.st_mode) != 0o440
-            or stat.S_IMODE(profile.parent.stat().st_mode) != 0o700):
+    info, parent = profile.lstat(), profile.parent.lstat()
+    mode = stat.S_IMODE(parent.st_mode)
+    protected_parent = (stat.S_ISDIR(parent.st_mode) and parent.st_uid == owner
+                        and (mode == 0o700 or mode == 0o710 and parent.st_gid == app_gid))
+    if (not protected_parent or not stat.S_ISREG(info.st_mode) or info.st_uid != owner or info.st_nlink != 1
+            or info.st_gid in {0, app_gid} or stat.S_IMODE(info.st_mode) != 0o440):
         raise ValueError("protected shipment export profile and separate Web group required")
     return info.st_gid
 

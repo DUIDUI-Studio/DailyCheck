@@ -14,6 +14,13 @@ Web/MCP 取证。新 B 取自已结算且实际承流的提交。旧 profile 的
 必须匹配 linked 尝试的 `pr105_green_recipes`，退役蓝 unit 必须匹配旧 profile 的
 `blue_recipes` 且确已停机。蓝 B 配方由当前绿配方按 v13 规则推导。
 
+首装预检按已结算绿配方和实际进程读回发货导出设置。启用时，源目录须由 root 持有，
+权限为 `0700`，或为 `0710` 且属组为应用主组。Web 与 MCP 各用一份 root 所有、单硬链接、
+`0440` 的配置及不同的专用组。启用 MCP 投影时两份配置的内容须一致。预检核对两端
+独立的只读挂载及源文件 inode、Web 组、MCP 的应用主组及唯一投影附加组。旧 MCP
+订单开关由已结算版本的发布白名单确定，并与当前 MCP 环境及 unit 对照。审计、物理库、
+路由和原写锁同时读回。
+
 审核方提供 authority 的完整 commit/tree、受保护 Git 库，以及独立批准的首维护
 `baseline_manifest` 和规范 JSON SHA-256。还需提供一份小型 root 私有 site-inputs
 文件及其原始字节 SHA-256，包含：
@@ -32,7 +39,8 @@ python -I -B -c 'import runpy,sys; sys.path.insert(0,sys.argv.pop(1)); runpy.run
 ```
 
 草案从审定的 Git 对象展开固定入口、Python 传递导入、动态阶段和完整 helper 闭包，并为每个
-blob 记录 SHA-256。它在短期私有目录导入经过审核的代码，核对固定启动器的 Python、
+blob 记录 SHA-256。候选 Git 树和安装闭包均带有 `scripts/__init__.py`，
+固定入口用 `-I -B` 从已审核根目录导入该包。它在短期私有目录导入经过审核的代码，核对固定启动器的 Python、
 实际 `control_python` 与 JWT/cryptography、应用 Python、原有工具 pin 以及绝对路径的
 系统命令。配置、服务、路由、数据库和旧 seed 保持现场原状。输出是一份
 `kind=review_draft` JSON，包含候选 profile、version 2 安装清单及服务证据。草案摘要供核对，

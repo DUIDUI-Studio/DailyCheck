@@ -277,7 +277,7 @@ def test_authority_uses_reviewed_tree_not_worktree(repo):
 
 
 @pytest.mark.parametrize("missing", [
-    "scripts/prod_agent/native_ports.py", "scripts/prod_agent/native_queue.py",
+    "scripts/__init__.py", "scripts/prod_agent/native_ports.py", "scripts/prod_agent/native_queue.py",
     "scripts/prod_agent/native_pipeline.py", "scripts/prod_agent/relay_worker.py",
     "scripts/prod_agent/relay_github.py", "scripts/prod_agent/relay_publication.py",
     "scripts/ci/merge_group.py", "scripts/blue_green/deploy_report.py",
@@ -630,3 +630,33 @@ def test_only_an_independent_complete_seed_with_both_approved_trees_is_accepted(
     (seed / "objects/info/alternates").write_text(str(legacy_seed / "objects"))
     with pytest.raises(ValueError, match="independent private seed"):
         handover.verify_seed(profile, legacy)
+
+
+def test_exact_authority_and_candidate_win_over_site_scripts(repo, tmp_path):
+    import subprocess
+    import sys
+
+    files = dependency_files()
+    files["scripts/__init__.py"] = b""
+    files["scripts/prod_agent/relay_worker.py"] = b"origin = 'reviewed'\n"
+    head = commit(repo, files)
+    authority = tmp_path / "authority"
+    for name, (_, raw) in dependencies.authority_closure(repo, head, commit_tree(repo, head)).items():
+        destination = authority / name
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_bytes(raw)
+    foreign = tmp_path / "dist-packages" / "scripts"
+    foreign.mkdir(parents=True)
+    (foreign / "__init__.py").write_text("raise RuntimeError('third-party scripts package selected')\n")
+    code = """
+import importlib, pathlib, sys
+root, site = map(pathlib.Path, sys.argv[1:])
+sys.path.insert(0, str(site))
+sys.path.insert(0, str(root))
+pkg = importlib.import_module("scripts")
+worker = importlib.import_module("scripts.prod_agent.relay_worker")
+assert pathlib.Path(pkg.__file__).resolve() == (root / "scripts/__init__.py").resolve()
+assert worker.origin == "reviewed"
+"""
+    for root in (repo, authority):
+        subprocess.run([sys.executable, "-I", "-B", "-c", code, str(root), str(foreign.parent)], check=True)

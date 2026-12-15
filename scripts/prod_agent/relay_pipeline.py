@@ -898,6 +898,49 @@ def v13_mcp_recipe(content, environment, group):
     return content
 
 
+def _baseline_mcp_group(raw, group, app_gid):
+    """An already-pinned baseline may predate the isolated MCP projection."""
+    recipe = raw.decode("ascii")
+    path = f"{SHIPMENT_EXPORT_PROFILE_KEY}={SHIPMENT_EXPORT_MCP_PROFILE}"
+    mount = f"BindReadOnlyPaths={SHIPMENT_EXPORT_MCP_SOURCE}:{SHIPMENT_EXPORT_MCP_PROFILE}"
+    mounts = [line for line in recipe.splitlines()
+              if line.startswith("BindReadOnlyPaths=") and str(SHIPMENT_EXPORT_MCP_PROFILE) in line]
+    if not mounts and SHIPMENT_EXPORT_PROFILE_KEY not in recipe and "--groups=" not in recipe:
+        return None
+    require(group is not None and mounts == [mount] and recipe.count(path + " ") == 1
+            and recipe.count(f"--regid={app_gid} --groups={group} ") == 1
+            and recipe.count("--groups=") == 1, "protected baseline MCP projection fingerprint is incomplete")
+    return group
+
+
+def _shipment_profile_mount(proc, environment, path, backing):
+    """Bind each application role to its one read-only mount and exact source."""
+    allowed = {str(SHIPMENT_EXPORT_WEB_PROFILE), str(SHIPMENT_EXPORT_MCP_PROFILE)}
+    rows = [line.split() for line in (proc / "mountinfo").read_text().splitlines()]
+    mounts = [row for row in rows if len(row) > 5 and row[4] in allowed]
+    prefix = os.fsencode(SHIPMENT_EXPORT_PROFILE_KEY + "=")
+    inputs = [field for field in environment if field.startswith(prefix)]
+    require(not any(field.startswith((os.fsencode(SHIPMENT_EXPORT_MCP_KEY + "="),
+                                      os.fsencode(SHIPMENT_EXPORT_MCP_GID_KEY + "=")))
+                    for field in environment), "shipment control inputs reached an application process")
+    if path is None:
+        require(not inputs and not mounts, "unapproved shipment profile reached an application process")
+        return
+    require(inputs == [prefix + os.fsencode(path)] and len(mounts) == 1
+            and mounts[0][4] == str(path) and "ro" in mounts[0][5].split(","),
+            "runtime shipment profile mount differs")
+    mounted = proc / "root" / path.relative_to("/")
+    entry, source = mounted.lstat(), backing.lstat()
+    require(stat.S_ISREG(entry.st_mode) and os.path.samestat(entry, source),
+            "runtime shipment profile differs from its protected backing file")
+    fd = os.open(mounted, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        require(os.path.samestat(os.fstat(fd), source) and os.fstatvfs(fd).f_flag & os.ST_RDONLY,
+                "runtime shipment profile is not the approved read-only projection")
+    finally:
+        os.close(fd)
+
+
 def live_route(server, role, *, v13_adapter=None, stable=False):
     policy = Policy(server)
     pipeline = policy.value["pipeline"]
@@ -944,6 +987,10 @@ def live_route(server, role, *, v13_adapter=None, stable=False):
         current = server.state().get("worker_relay") or {}
         pins = current["v13_green_recipes"] if candidate else adapter.baseline_pins(color)
         adapter._units(color, pins, running=True)
+        if not candidate and not adapter.dynamic:
+            recipe = read_protected(Path(pipeline["unit_directory"]) / mcp_unit, 0, private=False)
+            require(hashlib.sha256(recipe).hexdigest() == pins[mcp_unit], "live MCP recipe changed")
+            mcp_group = _baseline_mcp_group(recipe, mcp_group, pipeline["app_gid"])
         from scripts.prod_agent.relay_v13_linux import inode, writer_record
         writer = writer_record(adapter.root, anchor=server.fixture)
         require(writer["phase"] in {"boot", "serving"} and writer["color"] == color
@@ -964,11 +1011,18 @@ def live_route(server, role, *, v13_adapter=None, stable=False):
     external = policy.value.get("external_warehouse_dbs")
     audit = admin_audit_path(server, web_gid) if candidate or v13 else None
     audit_id = _audit_inode(audit, policy.value["app_uid"], web_gid) if audit else None
-    web_inputs = {key: app_env[key] for key in ("DAILYCHECK_ORDER_CHANGES", SHIPMENT_EXPORT_PROFILE_KEY)
-                  if key in app_env}
+    web_inputs = {key: app_env[key] for key in ("DAILYCHECK_ORDER_CHANGES",) if key in app_env}
+    if v13 and not candidate and not adapter.dynamic:
+        # Gen67 rendered its approved MCP switch literally in the protected unit.
+        mcp_order = "true" if adapter.config["baseline_mcp_order_changes"] else None
+    else:
+        mcp_order = app_env.get("DAILYCHECK_ORDER_CHANGES") if v13 else None
 
     def verify_data():
         schema = None
+        require(shipment_export_web_gid(app_env, pipeline["app_gid"]) == web_gid
+                and (mcp_group is None or v13_mcp_group(app_env, pipeline["app_gid"]) == mcp_group),
+                "protected shipment export inputs changed during observation")
         require(database_identity(source_db, external) == db_identity, "approved DB identity changed")
         if v13:
             schema = adapter.database()
@@ -981,29 +1035,14 @@ def live_route(server, role, *, v13_adapter=None, stable=False):
                        "DAILYCHECK_DB_DIR": str(source_db)}
             if row["unit"] == web_unit:
                 options.update(web_inputs)
-                if SHIPMENT_EXPORT_PROFILE_KEY in web_inputs:
-                    mounted = proc / "root" / SHIPMENT_EXPORT_WEB_PROFILE.relative_to("/")
-                    require(stat.S_ISREG(mounted.lstat().st_mode)
-                            and os.path.samefile(mounted, SHIPMENT_EXPORT_PROFILE_SOURCE)
-                            and os.statvfs(mounted).f_flag & os.ST_RDONLY,
-                            "runtime Web shipment profile mount differs")
+                path = SHIPMENT_EXPORT_WEB_PROFILE if SHIPMENT_EXPORT_PROFILE_KEY in app_env else None
+                _shipment_profile_mount(proc, environment, path, SHIPMENT_EXPORT_PROFILE_SOURCE)
             else:
-                if v13 and mcp_group is not None:
-                    options[SHIPMENT_EXPORT_PROFILE_KEY] = str(SHIPMENT_EXPORT_MCP_PROFILE)
-                    mounted = proc / "root" / SHIPMENT_EXPORT_MCP_PROFILE.relative_to("/")
-                    require(stat.S_ISREG(mounted.lstat().st_mode)
-                            and os.path.samefile(mounted, SHIPMENT_EXPORT_MCP_SOURCE)
-                            and os.statvfs(mounted).f_flag & os.ST_RDONLY,
-                            "runtime MCP shipment profile mount differs")
-                else:
-                    require(not any(field.startswith(os.fsencode(SHIPMENT_EXPORT_PROFILE_KEY + "="))
-                                    for field in environment), "Web shipment input reached MCP")
-                mcp_orders = v13 and (candidate or adapter.dynamic or adapter.config["baseline_mcp_order_changes"])
-                if mcp_orders and "DAILYCHECK_ORDER_CHANGES" in app_env:
-                    options["DAILYCHECK_ORDER_CHANGES"] = app_env["DAILYCHECK_ORDER_CHANGES"]
-                else:
-                    require(not any(field.startswith(b"DAILYCHECK_ORDER_CHANGES=")
-                                    for field in environment), "unapproved order-change input reached MCP")
+                path = SHIPMENT_EXPORT_MCP_PROFILE if mcp_group is not None else None
+                _shipment_profile_mount(proc, environment, path, SHIPMENT_EXPORT_MCP_SOURCE)
+                orders = [field for field in environment if field.startswith(b"DAILYCHECK_ORDER_CHANGES=")]
+                require(orders == ([] if mcp_order is None else [os.fsencode("DAILYCHECK_ORDER_CHANGES=" + mcp_order)]),
+                        "runtime MCP order-change input mismatch")
             if audit is not None and row["unit"] == web_unit:
                 options["DAILYCHECK_ADMIN_AUDIT_LOG"] = str(audit)
                 uid = policy.value["app_uid"]
@@ -1021,9 +1060,11 @@ def live_route(server, role, *, v13_adapter=None, stable=False):
                                             port=8090 if v13 and color == "blue" else GREEN_WEB_PORT)
             require(database_identity(source_db, external, view=proc / "root") == db_identity,
                     "process mount DB identity changed")
-        return schema
+        profile_digest = (hashlib.sha256(read_protected(SHIPMENT_EXPORT_PROFILE_SOURCE, 0, private=False)).hexdigest()
+                          if SHIPMENT_EXPORT_PROFILE_KEY in app_env else None)
+        return schema, profile_digest
 
-    verify_data()
+    baseline_data = verify_data()
     app_port, mcp_port = (8090, 5100) if color == "blue" else (GREEN_WEB_PORT, 5101)
     token = app_env["DAILYCHECK_MCP_TOKEN"]
     for port, credential in ((app_port, None), (mcp_port, token)):
@@ -1064,15 +1105,19 @@ def live_route(server, role, *, v13_adapter=None, stable=False):
                 "live writes blocked")
     require(observer.observe(policy) == processes and _route(config.read_text()) == active,
             "runtime changed during observation")
-    schema = verify_data()
+    schema, profile_digest = verify_data()
+    require((schema, profile_digest) == baseline_data, "protected runtime inputs changed during observation")
+    if v13:
+        adapter._units(color, pins, running=True)
+        require(adapter.route() == active and writer_record(adapter.root, anchor=server.fixture) == writer,
+                "v13 route or writer changed during readback")
     identity = {"tree": tree, "processes": processes, "database": db_identity, "admin_audit": audit_id}
     if routing_key is not None:
         identity["routing_proof"] = True
     live = {"sha": sha, "route": color, "identity": digest(identity)}
     if not stable:
         return live
-    require(v13 and adapter.route() == active and writer_record(adapter.root, anchor=server.fixture) == writer,
-            "stable v13 route or writer changed during readback")
+    require(v13, "stable identity requires v13 runtime")
     # An independently authorized successor can reuse the serving deployment
     # after a process restart. The writer's attempt is checked against the
     # frozen release chain; the route proof itself survives owner adoption.

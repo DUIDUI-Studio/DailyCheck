@@ -138,6 +138,7 @@ MODULE_TEST_RULES["lightweight_release"] = {
 }
 MODULE_TEST_RULES["protected_relay"] = {
     "sources": frozenset({
+        "scripts/__init__.py",
         "deploy/scripts/dailycheck-relay-ssh",
         "deploy/scripts/dailycheck-relay-worker",
         "scripts/prod_agent/relay_pipeline.py",

@@ -229,19 +229,23 @@ def test_shipment_profile_mount_is_explicitly_web_only():
         _render(role="mcp", optional=("DAILYCHECK_SHIPMENT_EXPORT_PROFILE_PATH",))
 
 
-@pytest.mark.parametrize(("group", "parent_mode", "expected"), [
-    (989, 0o700, 989),
-    (988, 0o700, None),
-    (0, 0o700, None),
-    (989, 0o710, None),
+@pytest.mark.parametrize(("group", "parent_mode", "parent_gid", "expected"), [
+    (989, 0o700, 0, 989),
+    (988, 0o700, 0, None),
+    (0, 0o700, 0, None),
+    (989, 0o710, 988, 989),
+    (989, 0o710, 990, None),
+    (989, 0o750, 988, None),
+    (989, 0o711, 988, None),
 ])
 def test_shipment_profile_requires_a_private_separate_web_group(
-        monkeypatch, group, parent_mode, expected):
+        monkeypatch, group, parent_mode, parent_gid, expected):
     from scripts.prod_agent import native_pipeline
 
     profile = SimpleNamespace(
-        stat=lambda: SimpleNamespace(st_mode=0o100440, st_gid=group, st_nlink=1),
-        parent=SimpleNamespace(stat=lambda: SimpleNamespace(st_mode=parent_mode)),
+        lstat=lambda: SimpleNamespace(st_mode=0o100440, st_uid=0, st_gid=group, st_nlink=1),
+        parent=SimpleNamespace(lstat=lambda: SimpleNamespace(
+            st_mode=0o040000 | parent_mode, st_uid=0, st_gid=parent_gid)),
     )
     monkeypatch.setattr(native_pipeline, "protected_path", lambda *_args, **_kwargs: profile)
     assert shipment_export_web_gid({}, 988) == 988
