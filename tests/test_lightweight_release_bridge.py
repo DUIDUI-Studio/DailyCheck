@@ -33,7 +33,10 @@ def installed(tmp_path, monkeypatch):
 
     monkeypatch.setattr(bridge.socket, "socket", prohibit)
     monkeypatch.setattr(bridge.http.client, "HTTPSConnection", prohibit)
-    fixture = Fixture(tmp_path, monkeypatch)
+    return installation(Fixture(tmp_path, monkeypatch), monkeypatch)
+
+
+def installation(fixture, monkeypatch, *, report_actor=ACTOR):
     root = fixture.root
     for name in ("permits", "bindings", "admission", "vps"):
         (root / name).mkdir(mode=0o700)
@@ -41,7 +44,7 @@ def installed(tmp_path, monkeypatch):
                 "identity": str(store(root / "identity", {})), "known_hosts": str(store(root / "hosts", {}))}
     profile = {"version": 1, "owner": OWNER, "workspace": str(root), "permit_dir": str(root / "permits"),
                "binding_dir": str(root / "bindings"), "result_dir": str(root / "results"),
-               "operator_ssh": endpoint, "report_actor_id": ACTOR}
+               "operator_ssh": endpoint, "report_actor_id": report_actor}
     attempt = fixture.target["attempt"]
     permit_path = store(root / "permits" / f"{attempt}.json", fixture.permit)
     binding_path = store(root / "bindings" / f"{attempt}.json", {"attempt": attempt, **asdict(fixture.binding)})
@@ -102,6 +105,10 @@ class Engine:
             yield
         finally:
             self.held = False
+
+    def check_dispatch_actor(self, permit):
+        if permit["actor_id"] != self.f.permit["actor_id"]:
+            raise ValueError("incorrect dispatch actor")
 
     def _drive(self, permit):
         assert self.held
@@ -481,6 +488,8 @@ def test_with_original_engine_drive_approval_and_delivery(installed, monkeypatch
     engine._drive = implementation._drive.__get__(engine)
     engine._delivery = implementation._delivery.__get__(engine)
     engine.current_approval = implementation.current_approval.__get__(engine)
+    engine._read_permit_if_present = implementation._read_permit_if_present.__get__(engine)
+    engine._authority_verdict = implementation._authority_verdict.__get__(engine)
     monkeypatch.setattr(fixed, "LocalWorker", lambda *args: SimpleNamespace())
     engine._read_permit = lambda attempt: strict_json_loads((engine.permit_dir / f"{attempt}.json").read_bytes())
     engine.authority_program = lambda name: "/synthetic/" + name
@@ -518,3 +527,16 @@ def test_with_original_engine_drive_approval_and_delivery(installed, monkeypatch
     assert installed.owner.run(installed.attempt) == {"status": "delivered"}
     assert fixture.record_calls == 1
     assert engine._driver_record(installed.attempt, "ack").is_file()
+
+
+def test_vps_checks_dispatch_pin_before_admission(installed, monkeypatch):
+    engine = Engine(installed)
+    trace = []
+    link_session(installed, monkeypatch, engine, record=trace)
+    wrong = {**installed.fixture.permit, "actor_id": ACTOR}
+    assert wrong["actor_id"] != engine.f.permit["actor_id"]
+    with bridge.FixedSSH(installed.endpoint, anchor=installed.fixture.root).session() as channel:
+        reply = bridge.owner_session(installed.owner, channel, wrong, installed.fixture.binding)
+    assert reply == {"status": "unknown"}
+    assert [frame["kind"] for frame in trace] == ["open", "finish"]
+    assert not list(engine.permit_dir.iterdir()) and engine.drive_calls == engine.acks == 0

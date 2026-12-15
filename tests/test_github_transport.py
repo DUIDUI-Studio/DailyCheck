@@ -248,8 +248,8 @@ def test_latest_trusted_attempt_replaces_old_success_and_failure(api, state, rea
         ("source", "untrusted_workflow_run"),
         ("event", "untrusted_workflow_run"),
         ("attempt", "untrusted_job"),
-        ("missing", "checks_missing_or_ambiguous"),
-        ("ambiguous", "checks_missing_or_ambiguous"),
+        ("missing", "required_jobs_missing"),
+        ("ambiguous", "checks_ambiguous"),
         ("synthetic", "untrusted_workflow_run"),
         ("base", "stale_run_candidate"),
         ("bad_shape", "invalid_page_items"),
@@ -346,6 +346,7 @@ def test_latest_new_run_pending_cannot_be_hidden_by_old_success(api):
     table[ROOT + "/actions/runs/41/jobs?page=1"] = response({"total_count": 0, "jobs": []})
     result = decide(api, table)
     assert not result["ready"] and result["run_id"] == 41
+    assert result["reason"] == "checks_waiting_jobs"
 
 
 @pytest.mark.parametrize("code", [401, 403, 429, 500])
@@ -1402,3 +1403,61 @@ def test_ordinary_poll_does_not_offer_failed_open_green_head(api, tmp_path, monk
     assert "deployment=failed-head actionable=false" in text, text
     assert "checks=ready" not in text and "run the exact-H" not in text
     assert (directory / "state.json").read_bytes() == before
+
+
+@pytest.mark.parametrize(("mode", "reason"), [
+    ("waiting", "checks_waiting_jobs"),
+    ("duplicate-job", "checks_ambiguous"),
+    ("duplicate-check", "invalid_or_repeated_page_item"),
+    ("job-failed", "checks_failed"),
+    ("run-failed", "checks_failed"),
+])
+def test_exact_active_ci_with_missing_reports_never_bypasses_present_evidence(api, mode, reason):
+    table = evidence()
+    run_row = table[ROOT + "/actions/workflows/12/runs?page=1"]["data"]["workflow_runs"][0]
+    run_row.update(status="in_progress", conclusion=None)
+    job_list = table[ROOT + "/actions/runs/40/jobs?page=1"]["data"]
+    check_list = table[ROOT + f"/commits/{SHA}/check-runs?page=1"]["data"]
+    job_list["jobs"].pop()
+    if mode == "duplicate-job":
+        job_list["jobs"].append({**job_list["jobs"][0], "id": 999})
+    if mode == "duplicate-check":
+        check_list["check_runs"].append(dict(check_list["check_runs"][0]))
+    if mode == "job-failed":
+        job_list["jobs"][0]["conclusion"] = check_list["check_runs"][0]["conclusion"] = "failure"
+    if mode == "run-failed":
+        run_row.update(status="completed", conclusion="failure")
+    job_list["total_count"] = len(job_list["jobs"])
+    check_list["total_count"] = len(check_list["check_runs"])
+    result = decide(api, table)
+    assert not result["ready"] and result["reason"] == reason, result
+    if mode == "waiting":
+        assert result["contexts"] == {"test": "success"}
+        assert decide(api)["ready"] is True
+
+
+@pytest.mark.parametrize(("mutation", "reason"), [
+    ("progress", "checks_waiting_jobs"),
+    ("completed", "checks_waiting_jobs"),
+    ("run-fail", "checks_failed"),
+    ("new-attempt", "run_changed"),
+    ("wrong-base", "base_changed"),
+])
+def test_missing_jobs_rechecks_exact_run_and_base_before_waiting(api, mutation, reason):
+    table = evidence()
+    runs_path = ROOT + "/actions/workflows/12/runs?page=1"
+    first = run()
+    first.update(status="queued", conclusion=None)
+    final = {**first, "status": "in_progress", "updated_at": "2026-11-07T00:01:00Z"}
+    if mutation in {"completed", "run-fail"}:
+        final.update(status="completed", conclusion="success" if mutation == "completed" else "failure")
+    elif mutation == "new-attempt":
+        final["run_attempt"] += 1
+    elif mutation == "wrong-base":
+        table[ROOT + "/branches/main"] = [
+            response({"commit": {"sha": BASE}}), response({"commit": {"sha": "c" * 40}}),
+        ]
+    table[runs_path] = [response({"total_count": 1, "workflow_runs": [row]}) for row in (first, final)]
+    table[ROOT + "/actions/runs/40/jobs?page=1"] = response({"total_count": 0, "jobs": []})
+    result = decide(api, table)
+    assert not result["ready"] and result["reason"] == reason, result

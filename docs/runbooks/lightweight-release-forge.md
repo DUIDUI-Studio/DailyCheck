@@ -22,8 +22,9 @@ PR 正文完全不参与来源判定。安装时一次指定现有正式注册�
 
 1. `Server._admit()` 在调用 `authorize` 时已持有独占 `.state.lock`，固定签发进程必须取得同一文件的共享锁。执行器在进入 `admit_local` 前取得新的只读 preflight grant。锁内沿用此客户端，复验 GitHub 证据和实时批准，并核对 grant 的时效。嵌套启动 auth 将拒绝。
 2. 固定 Worker 的 `facts` 与两个 `source()` 调用点共用 `installed_source()` 和同一份受保护的正式 PR 注册。保留 VPS 私有 `worker_state` 用于原启动、结算及凭据摘要防重记录。若构造器仍要求 `worker_binding` 路径，可以保留现有私有目录，固定入口无需在该目录安装每次绑定。
-3. 新签发每次均需有效且未暂停的批准。固定 `dailycheck-release-fixed evidence` 仅凭原启动声明、终态记录、已关联回执和实时路由提供证据，许可目录中的当前文件被撤回也可读取。仍为 `armed`、`settlement_pending` 或报告未关联时，终态端口返回未确认。已发写入或响应不明时保留持久意图和围栏，也不得重发。已明确未发写请求的回退，以及原合并意图对账，可使用固定公共读口核对仓库、精确 PR 和 main，无需新签发。评论写意图不明或仍缺关联报告的尝试继续等待安全对账。
-4. 两个 VPS launcher 从 `/opt/dailycheck-relay/fixed-authority` 导入。安装方按经审核的 authority 闭包取得并固定这些 launcher 的字节。
+3. 发布阶段签发要求当前批准有效且未暂停。固定 `dailycheck-release-fixed evidence` 依据原启动、终态、已关联回执和实时路由只读取证。当前许可撤下后仍可读取。已明确未发写请求的回退和原合并意图对账使用固定公共读口。合并仍在途或结果未知时继续保留意图和围栏。
+4. 已实际回退并独立验证原 B 健康承流时，同一 Worker 可依据原持久启动和未暂停的原结果等待，使用原 `report` 权限关联该次回退的正式评论。VPS 从受保护 PR 注册复验冻结目标的来源；发证、评论意图、POST 和关联仍经原锁和即时等待检查。只有首次持久评论意图可发 POST。响应不明时只查原评论；查不到就保留围栏。已关联的报告只读核验，原单回执确认前仍阻止下一次准入。
+5. 两个 VPS launcher 从 `/opt/dailycheck-relay/fixed-authority` 导入。安装方按经审核的 authority 闭包取得并固定这些 launcher 的字节。
 
 ## VPS 私有安装配置
 

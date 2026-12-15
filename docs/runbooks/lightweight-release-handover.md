@@ -19,8 +19,7 @@ Web/MCP 取证。新 B 取自已结算且实际承流的提交。旧 profile 的
 文件及其原始字节 SHA-256，包含：
 
 - 独立 `seed`、`worker_state`、`worker_binding` 和 `release_permit_directory` 路径。
-- `installation_id`、`report_actor_id` 和 `release_workflow_id`。请求 workflow blob 从
-  已批准维护 main 的 Git 树取证。
+- `installation_id`、`release_workflow_id`、`release_actor_id` 和 `report_actor_id`。从既有触发身份的受信配置独立核实数字 actor ID，并与 Mac 的 `issuer.json.actor_id` 对照。报告 Bot 的数字 ID 单独核实。请求 workflow blob 从已批准维护 main 的 Git 树取证。
 - `auth`、`release_approval_checker`、`release_result_receiver` 的受保护可执行路径和各自
   `*_sha256`。生成草案只核对可执行文件的 pin 和权限，端口的功能验收由现场另行执行。
 - 如旧 profile 没有 `verification_uid` 或 `admin_audit_log`，提供对应预览 UID 或

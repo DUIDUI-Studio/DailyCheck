@@ -38,7 +38,8 @@ from scripts.prod_agent.relay_protocol import (
 PROXY_PROFILE = Path("/etc/dailycheck-relay/lucy-bridge-transport.json")
 FIXED_RELEASE = PROXY_PROFILE.with_name("dailycheck-release-fixed")
 SESSION_COMMAND = "dailycheck-release-owner-session-v1"
-CALLBACKS = ("approval", "result")
+DECISIONS = ("approval", "rollback-closeout")
+CALLBACKS = (*DECISIONS, "result")
 FRAME_TIMEOUT = 4500
 MAX_WIRE = 8192
 MAX_EVIDENCE = 32768
@@ -68,7 +69,7 @@ def private_object(path, *, anchor=None):
 
 
 def owner_message(mode, value):
-    if mode == "approval":
+    if mode in DECISIONS:
         require(set(value) == lucy.APPROVAL_QUERY and type(value["version"]) is int
                 and value["version"] == 1 and hex_id(value["nonce"], 32)
                 and hex_id(value["attempt"], 32) and hex_id(value["permit_sha256"], 64)
@@ -509,8 +510,12 @@ class Owner:
                 "original Lucy release approval differs")
         return {**query, "active": True, "paused": False, "checked_at": now}
 
-    def run(self, attempt, *, receipt_only=False, started_only=False):
-        require(hex_id(attempt, 32), "invalid owner request ID")
+    def rollback_verdict(self, query):
+        return self.bridge().approval_verdict(query, rollback=True)
+
+    def run(self, attempt, *, receipt_only=False, started_only=False, rollback_only=False):
+        require(hex_id(attempt, 32) and sum((receipt_only, started_only, rollback_only)) <= 1,
+                "invalid owner release mode or request ID")
         local = self.bridge()
         entry = local._read_journal(local._journal_path(attempt))
         binding = self.binding(attempt)
@@ -523,13 +528,15 @@ class Owner:
             permit = entry["permit"]
         else:
             permit = self.permit(attempt)
-            verdict = self.approval_verdict(approval_query(permit))
+            check = self.rollback_verdict if rollback_only else self.approval_verdict
+            verdict = check(approval_query(permit))
             require(verdict["active"] and not verdict["paused"], "Lucy approval or wait is inactive")
         require(binding.ticket_id == permit["ticket"] and binding.owner == self.profile["owner"],
                 "owner release binding differs from the permit")
         ssh = FixedSSH(self.profile["operator_ssh"], anchor=self.anchor)
         with ssh.session() as channel:
-            return owner_session(self, channel, permit, binding, ack_only=ack_only, started_only=started_only)
+            return owner_session(self, channel, permit, binding, ack_only=ack_only,
+                                 started_only=started_only, rollback_only=rollback_only and not ack_only)
 
 
 def approval_query(permit):
@@ -547,7 +554,7 @@ def admission_identity(permit, binding):
 
 def bound_message(mode, value, permit):
     owner_message(mode, value)
-    if mode == "approval":
+    if mode in DECISIONS:
         require(value["attempt"] == permit["target"]["attempt"] and value["ticket"] == permit["ticket"]
                 and value["approval"] == permit["approval"] and value["permit_sha256"] == digest(permit),
                 "approval request differs from the session permit")
@@ -555,11 +562,13 @@ def bound_message(mode, value, permit):
         require(value["target"] == permit["target"], "result request differs from the session permit")
 
 
-def owner_session(owner, channel, permit, binding, *, ack_only=False, started_only=False):
+def owner_session(owner, channel, permit, binding, *, ack_only=False, started_only=False, rollback_only=False):
     session = secrets.token_hex(16)
     identity = admission_identity(permit, binding)
     permit_sha = identity["permit_sha256"]
-    opening = {"mode": "ack-only" if ack_only else "started-only" if started_only else "run", "permit": permit,
+    mode = ("ack-only" if ack_only else "rollback-only" if rollback_only
+            else "started-only" if started_only else "run")
+    opening = {"mode": mode, "permit": permit,
                **{key: val for key, val in identity.items() if key != "version"}}
     channel.send(frame(session, 0, "open", opening))
     attempt = permit["target"]["attempt"]
@@ -568,7 +577,7 @@ def owner_session(owner, channel, permit, binding, *, ack_only=False, started_on
     seq = 1
     while True:
         kind, payload = unpack(channel.recv(max(0, deadline - time.monotonic())), session, seq,
-                               ("approval", "result", "finish"))
+                               (*CALLBACKS, "finish"))
         if kind == "finish":
             require(set(payload) == {"status"} and payload["status"] in ("delivered", "waiting", "unknown")
                     and (payload["status"] != "delivered" or confirmed), "unconfirmed session result")
@@ -580,15 +589,19 @@ def owner_session(owner, channel, permit, binding, *, ack_only=False, started_on
             channel.send(frame(session, seq, "evidence", {"attempt": attempt, "permit_sha256": permit_sha}))
             return unpack(channel.recv(43), session, seq, ("evidence_reply",))[1]
 
-        if kind == "approval":
-            require(not ack_only, "readback session cannot grant release approval")
+        if kind in DECISIONS:
+            require(not ack_only and (not rollback_only or kind == "rollback-closeout"),
+                    "session cannot answer this release decision")
             try:
                 require(owner.binding(attempt) == binding, "protected wait binding changed")
-                verdict = owner.approval_verdict(payload)
+                check = owner.rollback_verdict if kind == "rollback-closeout" else owner.approval_verdict
+                verdict = check(payload)
             except (OSError, ValueError, subprocess.SubprocessError):
                 verdict = {**payload, "active": False, "paused": False, "checked_at": int(time.time())}
-            channel.send(frame(session, seq, "approval_reply", verdict))
+            channel.send(frame(session, seq, kind + "_reply", verdict))
         else:
+            require(not rollback_only or payload["phase"] == "rolled_back",
+                    "rollback session cannot record another outcome")
             require(owner.binding(attempt) == binding, "protected wait binding changed")
             try:
                 receipt = owner.bridge(evidence_reader).receive_result(payload, readback_only=ack_only)
@@ -601,7 +614,7 @@ def owner_session(owner, channel, permit, binding, *, ack_only=False, started_on
 
 
 class VpsExchange:
-    """Translate the engine's original two callback contracts into one session."""
+    """Carry bound release decisions and results over the original session."""
 
     def __init__(self, channel, session, permit, checkpoint_id, evidence_reader):
         self.channel, self.session = channel, session
@@ -616,8 +629,8 @@ class VpsExchange:
         seq = self.seq
         self.seq += 1
         self.channel.send(frame(self.session, seq, kind, payload))
-        if kind == "approval":
-            answer = unpack(self.channel.recv(8), self.session, seq, ("approval_reply",))[1]
+        if kind in DECISIONS:
+            answer = unpack(self.channel.recv(8), self.session, seq, (kind + "_reply",))[1]
             now = int(time.time())
             require(set(answer) == set(payload) | {"active", "paused", "checked_at"}
                     and all(answer[key] == val for key, val in payload.items())
@@ -657,13 +670,13 @@ def callback_path(profile, attempt):
 
 def local_callback(profile, kind, value):
     owner_message(kind, value)
-    attempt = value["attempt"] if kind == "approval" else value["target"]["attempt"]
+    attempt = value["attempt"] if kind in DECISIONS else value["target"]["attempt"]
     path = callback_path(profile, attempt)
     info = path.lstat()
     require(stat.S_ISSOCK(info.st_mode) and info.st_uid == os.geteuid()
             and not info.st_mode & 0o077, "private VPS callback is unavailable")
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as channel:
-        channel.settimeout(9 if kind == "approval" else 116)
+        channel.settimeout(9 if kind in DECISIONS else 116)
         channel.connect(str(path))
         with channel.makefile("wb") as stream:
             write(stream, {"kind": kind, "payload": value})
@@ -799,7 +812,8 @@ def vps_session(channel, profile, engine, *, publisher=publish_permit, admission
         return
     fields = {"mode", "permit", "permit_sha256", "binding_sha256", "checkpoint_id"}
     require(set(value) == fields
-            and value["mode"] in ("run", "ack-only", "started-only", "terminal-read") and hex_id(value["binding_sha256"], 64)
+            and value["mode"] in ("run", "ack-only", "started-only", "rollback-only", "terminal-read")
+            and hex_id(value["binding_sha256"], 64)
             and isinstance(value["checkpoint_id"], str) and re.fullmatch(r"P-[0-9a-f]{32}", value["checkpoint_id"]),
             "invalid fixed release open frame")
     permit = request.validate_permit(value["permit"])
@@ -807,6 +821,7 @@ def vps_session(channel, profile, engine, *, publisher=publish_permit, admission
     attempt = permit["target"]["attempt"]
     ack_only = value["mode"] == "ack-only"
     started_only = value["mode"] == "started-only"
+    rollback_only = value["mode"] == "rollback-only"
     def read_evidence(key):
         if evidence_reader is not None:
             return evidence_reader(key)
@@ -835,10 +850,12 @@ def vps_session(channel, profile, engine, *, publisher=publish_permit, admission
     exchange = VpsExchange(channel, session, permit, value["checkpoint_id"], read_evidence)
     try:
         with engine._engine_lock():
+            if value["mode"] == "run":
+                engine.check_dispatch_actor(permit)
             expected = {key: value[key] for key in ("permit_sha256", "binding_sha256", "checkpoint_id")}
-            if started_only:
+            if started_only or rollback_only:
                 admission(profile, attempt, expected)
-            if ack_only or started_only:
+            if ack_only or started_only or rollback_only:
                 with closing(engine._claims(read_only=True)) as con:
                     prior = engine._prior_claim(con, attempt)
                 require(prior is not None and prior[0] == permit and prior[2] is not None,
@@ -854,16 +871,18 @@ def vps_session(channel, profile, engine, *, publisher=publish_permit, admission
             else:
                 engine.authority_program("release_approval_checker")
                 engine.authority_program("release_result_receiver")
-                verdict = exchange.callback("approval", approval_query(permit))
+                decision = "rollback-closeout" if rollback_only else "approval"
+                verdict = exchange.callback(decision, approval_query(permit))
                 now = int(time.time())
                 require(verdict["active"] and not verdict["paused"]
-                        and permit["issued_at"] <= now < permit["expires_at"], "owner approval inactive")
-                if not started_only:
+                        and (rollback_only or permit["issued_at"] <= now < permit["expires_at"]),
+                        "owner release decision inactive")
+                if not started_only and not rollback_only:
                     admission(profile, attempt, expected, publish=True)
                     publisher(engine.permit_dir, permit)
                 exchange.approval_guard = lambda: admission(profile, attempt, expected)
                 with broker(profile, exchange, ack_only=False):
-                    result = engine._drive(permit)
+                    result = engine._drive(permit, rollback_only=True) if rollback_only else engine._drive(permit)
                 status = result["outcome"] if result["outcome"] in ("delivered", "waiting") else "unknown"
     except CallbackNotSettled:
         raise
@@ -888,7 +907,13 @@ def serve(argv, stdin, stdout):
         require(sys.platform == "linux" and os.geteuid() == 0, "installed relay identity required")
         profile = relay_profile()
         if mode != "vps-session":
-            write(stdout, local_callback(profile, mode[4:], document(stdin)))
+            query = document(stdin)
+            kind = mode[4:]
+            if kind == "approval" and query.get("purpose") == "rollback-closeout":
+                kind = query.pop("purpose")
+                write(stdout, {**local_callback(profile, kind, query), "purpose": kind})
+            else:
+                write(stdout, local_callback(profile, kind, query))
         else:
             from scripts.prod_agent.lightweight_release_engine import LightweightReleaseEngine
 

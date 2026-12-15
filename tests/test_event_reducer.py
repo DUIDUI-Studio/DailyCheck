@@ -515,6 +515,7 @@ def test_stale_ci_for_old_head_is_suppressed(tmp_path):
     ("gate_reason", "check_status"),
     [
         ("checks_running", "pending"),
+        ("checks_waiting_jobs", "pending"),
         ("checks_failed", "failure"),
         ("checks_missing", "partial"),
         ("invalid_response", "unknown"),

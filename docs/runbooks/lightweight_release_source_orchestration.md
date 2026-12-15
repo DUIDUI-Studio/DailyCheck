@@ -45,7 +45,7 @@
 | 原岗位 `owner.json` | `version=1, owner, workspace, permit_dir, binding_dir, result_dir, operator_ssh, report_actor_id`。`operator_ssh` 是历史配置字段名，引用现有 **Worker** 入口的 `host, user, port, identity, known_hosts`。使用已有身份材料的绝对路径和现有主机钥。 |
 | 原岗位 `issuer.json` | `version=1, owner, workspace, permit_dir, binding_dir, journal_dir, workflow_id, workflow_blob, actor_id`。与 `owner.json` 共用原岗位和同一许可与等待目录。`issuer-github.json` 的 `gh` 指向原有固定 GitHub 身份配置。 |
 | 原岗位 `source-run.json` | `version=1, plans, poll_seconds`。计划、请求意图和结果日志使用既有权限下各自私有目录。 |
-| VPS | 保护的 `lucy-bridge-transport.json` 含 `version=1, admission_dir, callback_dir, evidence_program_sha256`。以[Worker 接管手册](lightweight-release-worker-ingress.md)钉住固定入口；以[本地 GitHub App 手册](lightweight-release-forge.md)配置固定来源登记和短期角色 token。 |
+| VPS | 从原触发身份独立核对 v13 profile 的 `release_actor_id`，与 `issuer.json.actor_id` 对照。分别核实 `report_actor_id` 和既有报告权限。保护的 `lucy-bridge-transport.json` 含 `version=1, admission_dir, callback_dir, evidence_program_sha256`。以[Worker 接管手册](lightweight-release-worker-ingress.md)钉住固定入口；以[本地 GitHub App 手册](lightweight-release-forge.md)配置固定来源登记和短期角色 token。 |
 
 上述 Mac 配置位于登记账户的 `Library/Application Support/LucyV2/dailycheck-release-bridge`，由该账户所有，配置文件权限为 0600。安装包固定 Python 入口及其依赖；脚本不接收自定义 SSH 命令、远程路径或凭据。VPS 暴露一个既有 ForceCommand 令牌 `dailycheck-release-owner-session-v1`，其中只读 `facts` 帧按精确 PR 返回保护目录登记的来源摘要、在服基线和下一代数。执行会话在持原引擎锁时校验新鲜 Lucy 批准，并冻结许可及等待摘要；阶段开始和写入前的新 nonce 仍经同一条会话重新读取原授权。来源、实服和原尝试锁在 VPS 上独立复核。
 
@@ -57,7 +57,9 @@
 printf '{"approval_ref":"%s","head":"%s"}\n' "$LUCY_APPROVAL_REF" "$HEAD_SHA" | "$SOURCE_RUN"
 ```
 
-工具按 H/B/tree 检查同一运行和有效尝试上的 `test`、`agent-framework-reports` 及实时 PR 保护。GitHub 的请求工作流只接收随机请求 ID，持久意图最多发送一次。VPS 随后按同一精确 run 独立复查，沿原锁、数据兼容、健康、观察、回退和回件门禁执行。GitHub 和 Lucy 响应不明时沿持久意图对账。成功和已核定的失败经同一连接回传，原单结果由 `work-v2 result record` 的原等待事务落账。
+工具按 H/B/tree 检查同一运行和有效尝试上的 `test`、`agent-framework-reports` 及实时 PR 保护。精确 CI run 仍活跃而必需 job 尚未齐时，在原截止内轮询并重查授权。歧义、失败、已完成运行缺 job、撤销和错版均阻止触发。VPS 核对许可、run 的 `actor.id` 和 `triggering_actor.id` 都与独立固定的 `release_actor_id` 一致。GitHub 的请求工作流只接收随机请求 ID，持久意图最多发送一次。VPS 随后按同一精确 run 独立复查，沿原锁、数据兼容、健康、观察、回退和回件门禁执行。GitHub 和 Lucy 响应不明时沿持久意图对账。成功和已核定的失败经同一连接回传，原单结果由 `work-v2 result record` 的原等待事务落账。
+
+撤销或过期后，用同一原始输入重入已启动的计划。固定会话只在 VPS 证实原尝试已经回退、Web/MCP 健康承流于原 B、GitHub main 和未合并 PR 对应原候选时办理回退结果。保留 Mac 的原许可快照与 checkpoint 绑定供对账；撤销由原单正式记录生效。原结果等待须仍可按当前负责人、原版本和原 checkpoint 写入，且未暂停。报告及原单回执完成后释放下一次固定发布；评论、落账结果或启动状态未知时保留原尝试与围栏。已经落账的回件只读确认。
 
 ```sh
 printf '{"approval_ref":"%s","head":"%s"}\n' "$LUCY_APPROVAL_REF" "$HEAD_SHA" | "$SOURCE_RUN" readback

@@ -190,7 +190,7 @@ VPS 候选读口、LocalWorker 和固定 Server 共用受保护的 PR 来源注�
 处理后退出。固定工作流保持纯触发提示。显式 `run` 和只读 `evidence` 从 stdin 接收
 `{"request_id":"<32 位小写十六进制>"}`，请求 ID 绑定受保护目录中同名许可的 attempt。许可固定原单、批准、
 H/B/tree/source、实际在服 `runtime_base` 和 CI run/attempt。profile 固定
-`release_workflow_id`、Git blob SHA-1（`release_workflow_blob`）、`report_actor_id` 和角色签发端。固定入口从固定仓库匿名获取精确 Git 对象到 VPS 私有仓，沿用受保护的在服 Git seed。
+`release_workflow_id`、Git blob SHA-1（`release_workflow_blob`）、触发身份 `release_actor_id`、报告身份 `report_actor_id` 和角色签发端。许可的触发身份及 GitHub run 的 `actor.id`、`triggering_actor.id` 必须与 VPS 固定配置一致。固定入口从固定仓库匿名获取精确 Git 对象到 VPS 私有仓，沿用受保护的在服 Git seed。
 发布者无需准备、上传或传入每次专属包。仓库基线与在服基线不同时，实际树差异限于 `README.md`、`CHANGELOG.md` 和 `docs/DEV_ENV.md`。
 
 SQLite 对同一 PR/H 持久化唯一首次领取，保留原请求 run 和许可快照。固定入口通过
@@ -216,8 +216,7 @@ token 只经同机私有管道供原 Worker 使用。原 GitHub 写入沿用现�
 
 正式来源由同一个固定读口从原受保护 PR 注册复算。预许可只查询仓库与 PR，事后再比对
 permit 的完整目标和来源摘要。Worker 与 VPS Server 共用该验证。既有绑定留在原处；
-发现目标来源不一致则关闭本次授权。许可到期或撤销后本地签发关闭，需要既有获准只读路径
-才能继续读取 GitHub 证据。端口、配置和接线条件见
+发现目标来源不一致则关闭本次授权。许可到期或撤销后关闭发布签发。已实际恢复原 B 的回退可在同一 Worker 会话依据原持久启动、正式 PR 来源和未暂停的原结果等待，使用既有报告权限关联真实评论并结算失败。未知写意图继续只对账，原结果事务确认后才允许下一次准入。端口、配置和接线条件见
 [VPS 本地签发手册](runbooks/lightweight-release-forge.md)。
 
 **固定 v13 入口接管**

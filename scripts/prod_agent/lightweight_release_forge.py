@@ -277,15 +277,10 @@ class Site:
 
     def check(self, phase, candidate):
         self.verify_config()
-        permit = self.engine._read_permit(candidate["attempt"])
-        require(canonical(permit["target"]) == canonical(candidate)
-                and permit["issued_at"] <= self.clock() < permit["expires_at"], "release permit is inactive or changed")
         held(self.state_dir, ENGINE_LOCK, self.engine.fixture)
         if phase in {"merge-read", "finalize", "abort-read", "reject-read", "report"}:
             for lock in (".guard.lock", ".worker.lock"):
                 held(self.worker_dir, lock, self.engine.fixture)
-        binding = self.formal_source.verify(candidate)
-        require(self.engine.current_approval(permit), "current release approval is inactive")
         with protected_lock(self.state_dir, ds.FLOCK_FILENAME, self.engine.fixture) as lock:
             fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
             state = ds.load_state(self.state_dir, strict=True)
@@ -298,9 +293,26 @@ class Site:
             else:
                 with closing(connection):
                     claim = self.engine._prior_claim(connection, candidate["attempt"])
+            rollback_report = phase == "report" and (state.get("worker_relay") or {}).get("phase") == "rolled_back"
+            if rollback_report:
+                require(claim is not None, "original rollback claim is missing")
+                permit = claim[0]
+            else:
+                permit = self.engine._read_permit(candidate["attempt"])
+                require(permit["issued_at"] <= self.clock() < permit["expires_at"], "release permit is inactive or changed")
+            require(canonical(permit["target"]) == canonical(candidate), "release permit target changed")
             phase_state(self, phase, permit, state, claim)
+            if rollback_report:
+                require(relay_publication.projection(state, candidate, state["worker_relay"])["state"] != "linked",
+                        "linked rollback report requires readback only")
             marker = self.read_marker() if self.marker_present() else None
-        require(self.engine._read_permit(candidate["attempt"]) == permit, "release permit changed during phase check")
+        if rollback_report:
+            binding = self.formal_source.verify_candidate(candidate)
+            require(self.engine.rollback_closeout(permit), "original rollback result wait inactive or paused")
+        else:
+            binding = self.formal_source.verify(candidate)
+            require(self.engine.current_approval(permit), "current release approval is inactive")
+            require(self.engine._read_permit(candidate["attempt"]) == permit, "release permit changed during phase check")
         self.verify_config()
         claim_fact = None
         if claim is not None:
@@ -372,10 +384,10 @@ def installed_source():
     return source_from(config, strict_json_loads(verify_config())), verify_config
 
 
-def verify_release_source(expected, *, profile_sha256=None):
+def verify_release_source(expected, *, profile_sha256=None, rollback=False):
     """Shared drop-in source hook for the fixed LocalWorker and VPS Server."""
     source, verify_config = installed_source()
-    answer = source.verify(expected)
+    answer = source.verify_candidate(expected) if rollback else source.verify(expected)
     current_profile = verify_config()
     require(profile_sha256 is None or hashlib.sha256(current_profile).hexdigest() == profile_sha256,
             "formal source and fixed worker profiles differ")

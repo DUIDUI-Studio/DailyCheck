@@ -181,8 +181,13 @@ class Driver:
             return {"status": "terminal_read_only", "phase": "settled", "outcome": "success"}
         return None
 
-    def run(self, attempt, *, receipt_only=False, started_only=False):
+    def run(self, attempt, *, receipt_only=False, started_only=False, rollback_only=False):
         assert attempt == self.f.target["attempt"]
+        if rollback_only:
+            if not getattr(self, "rollback_available", False) or not self.started:
+                return {"status": "unknown"}
+            self.bridge().receive_result(self.f.notice)
+            return {"status": "delivered"}
         self.calls.append((receipt_only, started_only))
         if started_only and not self.started:
             return {"status": "unknown"}
@@ -422,13 +427,14 @@ def test_exact_run_failed_never_enters_owner_session(flow):
 
 
 @pytest.mark.parametrize("withdraw", [False, True])
-def test_ci_wait_automatically_rechecks_the_original_authorization(flow, withdraw):
+@pytest.mark.parametrize("reason", ["checks_running", "checks_waiting_jobs"])
+def test_ci_wait_automatically_rechecks_the_original_authorization(flow, withdraw, reason):
     original = flow.owner.github
     calls = []
     def checks(head):
         calls.append(head)
         if len(calls) == 1:
-            raise HostingError("github_not_ready:checks_running")
+            raise HostingError("github_not_ready:" + reason)
         return original(head)
     def wait(seconds):
         flow.clock.sleep(seconds)
@@ -533,3 +539,19 @@ def test_binding_refuses_wrong_evidence_or_unreviewed_changes(flow, fault):
         flow.pipeline.run(flow.key)
     assert flow.forge.posts == f.record_calls == 0
     assert not flow.driver.calls
+
+
+@pytest.mark.parametrize("stop", ["expired", "revoked"])
+def test_pipeline_reconnects_to_close_only_the_original_rollback(flow, stop):
+    flow.driver.statuses = ["unknown"]
+    assert flow.pipeline.run(flow.key) == {"status": "run_unconfirmed"}
+    flow.f.terminal("rolled_back")
+    flow.driver.rollback_available = True
+    if stop == "expired":
+        flow.clock.value = flow.f.permit["expires_at"] + 1
+    else:
+        revoke(flow)
+    assert flow.pipeline.run(flow.key) == {"status": "delivered"}
+    assert flow.pipeline.run(flow.key) == {"status": "delivered"}
+    assert flow.driver.calls == [(False, False)]
+    assert flow.f.record_calls == flow.forge.posts == 1

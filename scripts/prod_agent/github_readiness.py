@@ -227,10 +227,12 @@ class GitHubReadinessClient:
                 _positive(_object(check.get("app")).get("id"))
                 _positive(_object(check.get("check_suite")).get("id"))
                 by_id[_positive(check.get("id"))] = check
+            missing_required = False
             for name in self.required:
                 matches = [job for job in jobs if job.get("name") == name]
                 if not matches:
-                    raise HostingError("checks_missing_or_ambiguous")
+                    missing_required = True
+                    continue
                 for job in matches:
                     if (
                         job.get("run_id") != run["id"]
@@ -241,7 +243,7 @@ class GitHubReadinessClient:
                 latest_attempt = max(job["run_attempt"] for job in matches)
                 latest = [job for job in matches if job["run_attempt"] == latest_attempt]
                 if len(latest) != 1:
-                    raise HostingError("checks_missing_or_ambiguous")
+                    raise HostingError("checks_ambiguous")
                 job = latest[0]
                 check_url = job.get("check_run_url")
                 prefix = f"{self.config.api_url}{self.root}/check-runs/"
@@ -287,10 +289,11 @@ class GitHubReadinessClient:
                 )
             # Detect a rerun or newer workflow beginning during collection, then re-read H/B.
             final_run = self._latest_run(candidate, workflow_id)
-            if any(
-                final_run.get(k) != run.get(k)
-                for k in ("id", "run_attempt", "status", "conclusion", "updated_at")
-            ):
+            if any(final_run.get(k) != run.get(k) for k in ("id", "run_attempt", "check_suite_id")):
+                raise HostingError("run_changed")
+            advanced = any(final_run.get(k) != run.get(k) for k in ("status", "conclusion", "updated_at"))
+            active = {"queued", "in_progress", "waiting", "pending", "requested"}
+            if advanced and not (missing_required and run.get("status") in active):
                 raise HostingError("run_changed")
             if self._candidate(pr_number, expected_head_sha, for_intake=for_intake) != candidate:
                 raise HostingError("base_changed")
@@ -299,12 +302,18 @@ class GitHubReadinessClient:
             values = result["contexts"].values()
             if "failure" in values:
                 raise HostingError("checks_failed")
-            if (
-                "pending" in values
-                or run.get("status") != "completed"
-                or run.get("conclusion") != "success"
-            ):
-                raise HostingError("checks_running")
+            if final_run.get("status") in active:
+                raise HostingError("checks_waiting_jobs" if missing_required else "checks_running")
+            if final_run.get("status") != "completed":
+                raise HostingError("invalid_workflow_status")
+            if final_run.get("conclusion") != "success":
+                raise HostingError("checks_failed")
+            if missing_required:
+                # When this run finishes during collection, inspect its final
+                # job inventory on the next poll before diagnosing missing jobs.
+                raise HostingError("checks_waiting_jobs" if advanced else "required_jobs_missing")
+            if "pending" in values:
+                raise HostingError("inconsistent_check_evidence")
             result.update(ready=True, reason="ready")
         except HostingError as exc:
             result["reason"] = str(exc)

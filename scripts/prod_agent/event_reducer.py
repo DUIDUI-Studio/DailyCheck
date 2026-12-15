@@ -1143,7 +1143,7 @@ class EventReducer:
             return "success" if is_ready else "unknown"
         if reason == "checks_failed":
             return "failure"
-        if reason == "checks_running":
+        if reason in {"checks_running", "checks_waiting_jobs"}:
             return "pending"
         if reason == "checks_missing":
             return "partial"

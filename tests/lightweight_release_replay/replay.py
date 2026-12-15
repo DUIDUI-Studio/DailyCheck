@@ -144,7 +144,7 @@ def prepare_case(run, sample, facts, parent, lane):
         "state": str(state), "authority": str(run / "engine"), "seed": str(run / "seed.git"),
         "worker_state": str(worker), "worker_binding": str(binding), "report_actor_id": REPORTER,
         "fixture_observation_seconds": 1, "fixture_fetch_url": ports.LOCAL_GIT,
-        "release_workflow_id": WORKFLOW_ID, "release_workflow_blob": blob,
+        "release_workflow_id": WORKFLOW_ID, "release_actor_id": ACTOR, "release_workflow_blob": blob,
         "release_permit_directory": str(permits),
     }
     sentinel = run / "git-fixture-marker"

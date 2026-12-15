@@ -95,11 +95,16 @@ class FormalSource:
         permit = release.read_permit(self.permits, attempt, fixture_root=self.anchor)
         candidate = permit["target"]
         require(expected is None or canonical(candidate) == canonical(expected), "formal source target differs")
-        result = self.candidate({"repository_id": release.REPOSITORY_ID, "pr": candidate["pr"]})
-        require(result["source_sha256"] == candidate["source"], "formal source digest differs from the permit")
+        result = self.verify_candidate(candidate)
         require(release.read_permit(self.permits, attempt, fixture_root=self.anchor) == permit,
                 "formal source permit changed during lookup")
         return {**result, "permit_sha256": digest(permit)}
+
+    def verify_candidate(self, expected):
+        target(expected)
+        result = self.candidate({"repository_id": release.REPOSITORY_ID, "pr": expected["pr"]})
+        require(result["source_sha256"] == expected["source"], "formal source digest differs from the protected target")
+        return result
 
     def verify(self, expected):
         target(expected)

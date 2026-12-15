@@ -135,7 +135,7 @@ def test_engine_fetch_requires_exact_protected_first_maintenance_pair(repo, tmp_
     ca.touch(mode=0o600)
     profile_path = tmp_path / "profile.json"
     profile = {"state": str(state), "seed": str(seed), "release_permit_directory": str(permits),
-               "release_workflow_id": 5, "release_workflow_blob": "a" * 40,
+               "release_workflow_id": 5, "release_actor_id": 7, "release_workflow_blob": "a" * 40,
                "fixture_fetch_url": "https://127.0.0.1:1234/objects", "fixture_ca": str(ca),
                "v13_transition": {"baseline": runtime, "baseline_color": "green"}}
 
@@ -485,7 +485,7 @@ def test_preflight_rejects_predecessor_drift(settlement, tmp_path, fault):
 
 def fixture_site(seed):
     fields = {key: "/fixture/" + key for key in handover.SITE_FIELDS}
-    fields.update(seed=str(seed), report_actor_id=12, installation_id=13, release_workflow_id=14)
+    fields.update(seed=str(seed), report_actor_id=12, installation_id=13, release_workflow_id=14, release_actor_id=15)
     return fields
 
 

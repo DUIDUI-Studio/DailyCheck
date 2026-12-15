@@ -149,7 +149,10 @@ class NativeProducer:
         try:
             pr, base, tree, github = self.github(key["head"])
         except HostingError as error:
-            if str(error) in {"github_not_ready:checks_running", "github_not_ready:checks_missing"}:
+            if str(error) in {
+                "github_not_ready:checks_running", "github_not_ready:checks_missing",
+                "github_not_ready:checks_waiting_jobs",
+            }:
                 raise AwaitingCI(expires) from error
             raise
         require(github["head"] == key["head"] and github["base"] == base, "GitHub facts drifted")

@@ -61,6 +61,7 @@ class LocalWorker(Worker):
         self.fixture = fixture
         self.expected = target(expected)
         self.server = server
+        self.rollback_report = False
         self.directory = protected_path(Path(profile["worker_state"]), os.geteuid(),
                                         anchor=fixture, private=True)
         self.binding_dir = protected_path(Path(profile["worker_binding"]), os.geteuid(),
@@ -81,7 +82,10 @@ class LocalWorker(Worker):
             return super().source()
         from scripts.prod_agent.lightweight_release_forge import verify_release_source
 
-        verify_release_source(self.expected, profile_sha256=self.engine.profile_sha256)
+        if self.rollback_report:
+            verify_release_source(self.expected, profile_sha256=self.engine.profile_sha256, rollback=True)
+        else:
+            verify_release_source(self.expected, profile_sha256=self.engine.profile_sha256)
 
     def client(self, phase, role=AccessRole.READ):
         if not self.fixture and role == AccessRole.READ and phase in {"abort-read", "reject-read", "reconcile"}:
@@ -97,12 +101,20 @@ class LocalWorker(Worker):
     def before_finalize_write(self):
         require(self.engine.current_approval(self.permit), "release approval or pause changed")
 
+    def before_report_write(self):
+        if self.rollback_report:
+            require(self.engine.rollback_closeout(self.permit), "original rollback result wait inactive or paused")
+
     def ssh(self, operation, raw=b"", **fields):
         require(not raw, "VPS-local control does not accept relay wire bytes")
         envelope = {"op": operation, **fields}
         if operation == "status":
             return self.server.status()
         if operation.startswith("report_"):
+            if self.rollback_report:
+                if operation != "report_status":
+                    self.before_report_write()
+                return self.server.publication(envelope, rollback=True)
             return self.server.publication(envelope)
         try:
             return self.server.action(envelope)
@@ -134,7 +146,8 @@ class LightweightReleaseEngine:
                 "fixed production release requires a protected v13 profile")
         self.workflow_id = self.profile["release_workflow_id"]
         self.workflow_blob = self.profile["release_workflow_blob"]
-        require(positive(self.workflow_id) and hex_id(self.workflow_blob, 40),
+        self.release_actor_id = self.profile.get("release_actor_id")
+        require(positive(self.workflow_id) and positive(self.release_actor_id) and hex_id(self.workflow_blob, 40),
                 "configured release workflow identity")
         require(type(poll_interval) in {int, float} and 0 < poll_interval <= 30,
                 "invalid stage polling interval")
@@ -152,27 +165,42 @@ class LightweightReleaseEngine:
                     "release authority executable must be in the protected relay directory")
         return checked_file(path, anchor=self.fixture, pin=self.profile[key + "_sha256"])
 
+    def check_dispatch_actor(self, permit):
+        require(permit["actor_id"] == self.release_actor_id, "release dispatch actor differs from protected VPS identity")
+
     def _read_permit(self, request_id):
-        return release_request.read_permit(self.permit_dir, request_id,
-                                           fixture_root=self.fixture)
+        permit = release_request.read_permit(self.permit_dir, request_id, fixture_root=self.fixture)
+        self.check_dispatch_actor(permit)
+        return permit
 
     def verify_request(self, client, permit, run_id):
         return release_request.verify_request(
             client, permit, run_id=run_id, workflow_id=self.workflow_id,
-            workflow_blob=self.workflow_blob, now=int(time.time()))
+            workflow_blob=self.workflow_blob, actor_id=self.release_actor_id, now=int(time.time()))
 
     def current_approval(self, permit):
         """Ask the pinned, external authority for a fresh decision for this permit."""
-        attempt = permit["target"]["attempt"]
+        return (self._read_permit_if_present(permit) and self._authority_verdict(permit)
+                and permit["issued_at"] <= int(time.time()) < permit["expires_at"]
+                and self._read_permit_if_present(permit))
+
+    def _read_permit_if_present(self, permit):
         try:
-            if self._read_permit(attempt) != permit:
-                return False
+            return self._read_permit(permit["target"]["attempt"]) == permit
         except FileNotFoundError:
             return False
+
+    def rollback_closeout(self, permit):
+        """Check the unchanged original result wait. This cannot authorize a stage."""
+        return self._authority_verdict(permit, rollback=True)
+
+    def _authority_verdict(self, permit, *, rollback=False):
         bridge = self.authority_program("release_approval_checker")
-        query = {"version": 1, "nonce": secrets.token_hex(16), "attempt": attempt,
+        query = {"version": 1, "nonce": secrets.token_hex(16), "attempt": permit["target"]["attempt"],
                  "ticket": permit["ticket"], "approval": permit["approval"],
                  "permit_sha256": digest(permit)}
+        if rollback:
+            query["purpose"] = "rollback-closeout"
         sent_at = int(time.time())
         child = subprocess.run([str(bridge)], input=canonical(query), env=SYSTEM_ENV, cwd="/",
                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=10,
@@ -187,12 +215,7 @@ class LightweightReleaseEngine:
                 and type(verdict["checked_at"]) is int
                 and sent_at <= verdict["checked_at"] <= now <= sent_at + 10,
                 "current approval readback is unconfirmed")
-        if not verdict["active"] or verdict["paused"] or not permit["issued_at"] <= now < permit["expires_at"]:
-            return False
-        try:
-            return self._read_permit(attempt) == permit
-        except FileNotFoundError:
-            return False
+        return verdict["active"] and not verdict["paused"]
 
     def _claims(self, *, read_only=False):
         path = self.state_dir / "lightweight-release-claims.sqlite3"
@@ -352,7 +375,7 @@ class LightweightReleaseEngine:
             comment = {}
             report_status = {"phase": phase, "target": worker.expected}
         else:
-            report_status = worker.ssh("report_status")
+            report_status = server.publication({"op": "report_status"}, frozen=True)
             comment_id = row["publication"]["comment_id"]
             comment = client.get(worker.root + "/issues/comments/" + str(comment_id))
         readbacks = {"actual_main": actual_main, "live_runtime": live_runtime,
@@ -382,7 +405,11 @@ class LightweightReleaseEngine:
                     row = worker.finalize(guard, attempt)
             phase = row["phase"]
         if phase in TERMINAL:
-            if phase in REPORTABLE:
+            rollback_report = phase == "rolled_back" and not self.fixture
+            if rollback_report:
+                require(row.get("live") is True, "protected blue rollback is unconfirmed")
+                worker.rollback_report = True
+            if phase in REPORTABLE and not (rollback_report and row["publication"]["state"] == "linked"):
                 with self._worker_locks(worker) as (guard, _):
                     row = worker.report(guard)
             if self.fixture:
@@ -456,22 +483,38 @@ class LightweightReleaseEngine:
         save_file(ack_file, ack)
         return ack
 
-    def _drive(self, permit):
+    def _drive(self, permit, *, rollback_only=False):
         attempt = permit["target"]["attempt"]
         path = self._driver_record(attempt, "notice")
         if path.exists():
             notice = self._read_delivery_file(path)
         else:
-            notice = self._execute_locked(attempt, discover=True)
+            notice = (self._completed_rollback(permit) if rollback_only
+                      else self._execute_locked(attempt, discover=True))
             if notice["outcome"] not in {"success", "failure"}:
                 return notice
             save_file(path, notice)
-        require(notice["target"] == permit["target"]
+        require((not rollback_only or notice["phase"] == "rolled_back")
+                and notice["target"] == permit["target"]
                 and notice["result"]["run_id"] == "dailycheck-release:" + attempt
                 and notice["result"]["candidate"] == permit["target"]["head"]
                 and notice["result"]["outcome"] == notice["outcome"],
                 "terminal delivery does not match the claimed release")
         return {"outcome": "delivered", "notice": notice, "lucy": self._delivery(permit, notice)}
+
+    def _completed_rollback(self, permit):
+        attempt = permit["target"]["attempt"]
+        with closing(self._claims(read_only=True)) as connection:
+            prior = self._prior_claim(connection, attempt)
+        require(prior is not None and prior[0] == permit and positive(prior[1]) and positive(prior[2])
+                and permit["issued_at"] <= prior[2] < permit["expires_at"],
+                "original protected start is unconfirmed")
+        worker = LocalWorker(self, permit, prior[1], None)
+        server = self._server(worker, self._load_local_record(worker, permit))
+        row = server.status()
+        if row["phase"] != "rolled_back" or row.get("live") is not True or row.get("fixture") is not False:
+            return {"outcome": "unknown", "phase": row["phase"], "target": worker.expected}
+        return self._resume_lifecycle(worker, permit, server)
 
     def drain(self):
         """Process one eligible request or resume one started attempt, then exit."""
@@ -569,7 +612,7 @@ class LightweightReleaseEngine:
                     run_id = ids[0]
                 decision, evidence = release_request.admit(
                     client, connection, permit, run_id=run_id, workflow_id=self.workflow_id,
-                    workflow_blob=self.workflow_blob, now=int(time.time()))
+                    workflow_blob=self.workflow_blob, actor_id=self.release_actor_id, now=int(time.time()))
                 if decision == "resume":
                     run_id = evidence["request_run"]
                     require(evidence["start_intent_at"] is None, "release start requires reconciliation")
@@ -595,7 +638,7 @@ class LightweightReleaseEngine:
                         save_file(worker.file, record)
                         release_request.authorize_start(
                             verify_client, connection, permit, workflow_id=self.workflow_id,
-                            workflow_blob=self.workflow_blob, recheck_approval=still_authorized,
+                            workflow_blob=self.workflow_blob, actor_id=self.release_actor_id, recheck_approval=still_authorized,
                             expected_evidence=evidence)
 
                     try:

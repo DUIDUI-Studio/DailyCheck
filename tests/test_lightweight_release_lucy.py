@@ -541,7 +541,7 @@ def test_isolated_engine_methods_interoperate(fixture, monkeypatch, phase):
     path = os.environ.get("DC_LUCY_ENGINE_CONTRACT", str(
         Path(__file__).resolve().parents[1] / "scripts/prod_agent/lightweight_release_engine.py"))
     tree = ast.parse(Path(path).read_text())
-    names = {"current_approval", "_publish_terminal"}
+    names = {"current_approval", "_publish_terminal", "_authority_verdict", "_read_permit_if_present"}
     methods = [method for node in tree.body if isinstance(node, ast.ClassDef)
                for method in node.body if isinstance(method, ast.FunctionDef) and method.name in names]
     assert {method.name for method in methods} == names
@@ -570,8 +570,12 @@ def test_isolated_engine_methods_interoperate(fixture, monkeypatch, phase):
                              authority_program=lambda name: "/synthetic/checker",
                              _locked=lambda worker: (SimpleNamespace(fileno=lambda: 4, close=lambda: None),
                                                      SimpleNamespace(close=lambda: None)))
+    for name in ("_authority_verdict", "_read_permit_if_present"):
+        setattr(engine, name, scope[name].__get__(engine))
     assert scope["current_approval"](engine, fixture.permit)
     fixture.paused = True
+    for name in ("_authority_verdict", "_read_permit_if_present"):
+        setattr(engine, name, scope[name].__get__(engine))
     assert scope["current_approval"](engine, fixture.permit) is False
     fixture.paused = None
     worker = SimpleNamespace(expected=fixture.target, report=lambda guard: fixture.status,
@@ -580,9 +584,51 @@ def test_isolated_engine_methods_interoperate(fixture, monkeypatch, phase):
                              remote=lambda client, *, merged: {"main": fixture.main},
                              ssh=lambda op: fixture.report)
     server = SimpleNamespace(status=lambda: fixture.status,
+                             publication=lambda envelope, *, frozen: fixture.report,
                              runtime=lambda role: {"sha": fixture.runtime["web_sha"],
                                                    "identity": fixture.runtime["identity"]})
     notice = scope["_publish_terminal"](engine, worker, fixture.permit, server, fixture.status)
     assert notice == fixture.notice
     assert bool(record_failure) is (phase != "settled")
     assert fixture.bridge.receive_result(notice)["outcome"] == fixture.notice["outcome"]
+
+
+@pytest.mark.parametrize("closed_by", ["expired", "revoked"])
+@pytest.mark.parametrize("phase", ["rolled_back", "settled"])
+def test_closed_authority_can_only_record_confirmed_rollback(human_instruction, closed_by, phase):
+    f = human_instruction
+    f.terminal(phase)
+    if closed_by == "expired":
+        f.bridge.clock = lambda: f.permit["expires_at"] + 1
+    else:
+        f.proof = replace(f.proof, status="revoked")
+    assert f.bridge.approval_verdict(f.query())["active"] is False
+    assert f.bridge.approval_verdict(f.query(), rollback=True)["active"] is True
+    if phase == "rolled_back":
+        assert f.bridge.receive_result(f.notice)["outcome"] == "failure"
+        assert f.record_calls == 1
+    elif closed_by == "revoked":
+        with pytest.raises(ValueError, match="approval or result"):
+            f.bridge.receive_result(f.notice)
+        assert f.record_calls == 0
+    else:
+        # Existing success completion after expiry still requires its valid historical approval.
+        assert f.bridge.receive_result(f.notice)["outcome"] == "success"
+        assert f.record_calls == 1
+
+
+@pytest.mark.parametrize("fault", ["paused", "stale-wait", "unknown-terminal"])
+def test_revoked_rollback_preserves_result_wait_and_evidence_gates(human_instruction, fault):
+    f = human_instruction
+    f.terminal("rolled_back")
+    f.proof = replace(f.proof, status="revoked")
+    if fault == "paused":
+        f.paused = True
+        assert f.bridge.approval_verdict(f.query(), rollback=True)["active"] is False
+    elif fault == "stale-wait":
+        f.ticket["revision"] += 1
+    else:
+        f.status["phase"] = "rollback_started"
+    with pytest.raises(ValueError):
+        f.bridge.receive_result(f.notice)
+    assert f.record_calls == 0

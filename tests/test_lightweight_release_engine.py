@@ -248,7 +248,7 @@ print(json.dumps(dict(out, duplicate=duplicate, made_due=not duplicate)))
     # Only the old SSH process has its own synthetic signing/transport material.
     vps = {key: value for key, value in relay.vps.items() if key not in {"target", "worker_signers"}}
     write(profile, {**vps, **worker_ports, "fixture_fetch_url": relay.config["fixture_git_url"],
-                    "release_permit_directory": str(permits), "release_workflow_id": WORKFLOW_ID,
+                    "release_permit_directory": str(permits), "release_workflow_id": WORKFLOW_ID, "release_actor_id": 18,
                     "release_workflow_blob": WORKFLOW_BLOB, "release_approval_checker": str(bridge),
                     "release_approval_checker_sha256": bridge_pin,
                     "release_result_receiver": str(receiver),

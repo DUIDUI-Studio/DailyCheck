@@ -93,6 +93,7 @@ class Server:
             from scripts.prod_agent.relay_pipeline import verification_uid
 
             verification_uid(self.profile)
+        self.local = local
         if not local:
             os.environ.clear()
             os.environ.update(SYSTEM_ENV, DAILYCHECK_DEPLOY_STATE_DIR=str(self.directory))
@@ -692,10 +693,13 @@ class Server:
                 public["process_fence"] = "unheld_reconcile"
         return public
 
-    def publication(self, envelope, *, frozen=False):
+    def publication(self, envelope, *, frozen=False, rollback=False):
         operation = envelope["op"]
-        require(not frozen or (operation == "report_status" and self.release_data is not None),
+        require(not frozen or (operation == "report_status" and self.release_data is not None and not rollback),
                 "frozen publication evidence requires the fixed release read path")
+        require(not rollback or (self.release_data is not None and self.local and not self.fixture
+                                 and operation in {"report_status", "report_intent", "report_link"}),
+                "rollback publication requires the fixed local path")
         with lock_file(self.directory, ds.ATTEMPT_LOCK_FILENAME) as owner:
             fcntl.flock(owner.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
             status = self.status()
@@ -710,6 +714,11 @@ class Server:
                 report = relay_publication.projection(state, self.expected, row)
                 if frozen:
                     require(report["state"] == "linked", "protected terminal comment must be linked")
+                elif rollback:
+                    from scripts.prod_agent.lightweight_release_forge import verify_release_source
+
+                    require(row["phase"] == "rolled_back", "blue rollback required")
+                    verify_release_source(self.expected, profile_sha256=self.profile_sha256, rollback=True)
                 else:
                     self.source()
                 marker = self.directory / MARKER

@@ -341,6 +341,9 @@ class Worker:
         require(row["phase"] == "rolled_back" and row["live"] is True, "blue rollback unconfirmed")
         return row
 
+    def before_report_write(self):
+        """Optional fixed-lane check immediately before posting the original report."""
+
     def report(self, guard):
         self.source()
         client, _ = self.client("report", AccessRole.REPORT)
@@ -396,6 +399,7 @@ class Worker:
             # invocation alone may POST after the durable VPS intent readback.
             comment = prior()
             if comment is None:
+                self.before_report_write()
                 try:
                     client.request("POST", route, {"body": body}, guard_fd=guard)
                 except HostingError:

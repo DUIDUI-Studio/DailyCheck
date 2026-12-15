@@ -55,7 +55,7 @@ FIXED_PROGRAMS = {
 }
 SITE_FIELDS = frozenset({
     "seed", "worker_state", "worker_binding", "release_permit_directory", "report_actor_id",
-    "installation_id", "release_workflow_id",
+    "installation_id", "release_workflow_id", "release_actor_id",
     *FIXED_PROGRAMS, *(key + "_sha256" for key in FIXED_PROGRAMS),
 })
 LEGACY_FIELDS = frozenset({
@@ -148,7 +148,9 @@ def _locked_paths(paths, pins=None):
 
 def _site_profile_fields(site):
     require(type(site) is dict and SITE_FIELDS <= site.keys() <= SITE_FIELDS | SITE_FALLBACKS
-            and all(positive(site[key]) for key in ("report_actor_id", "installation_id", "release_workflow_id")), "first installation site inputs differ")
+            and all(positive(site[key]) for key in
+                    ("report_actor_id", "installation_id", "release_workflow_id", "release_actor_id")),
+            "first installation site inputs differ")
     return {key: site[key] for key in SITE_FIELDS}
 
 

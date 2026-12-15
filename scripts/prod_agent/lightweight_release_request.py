@@ -78,17 +78,22 @@ def request_run_ids(client, permit, *, workflow_id):
                   if positive(row.get("id")) and row.get("display_title") == title)
 
 
-def verify_request(client, permit, *, run_id, workflow_id, workflow_blob, now):
+def verify_request(client, permit, *, run_id, workflow_id, workflow_blob, actor_id, now):
     """Re-read the workflow run and all independent release facts before admission."""
     permit = validate_permit(permit)
     require(all(positive(value) for value in (run_id, workflow_id, now))
             and hex_id(workflow_blob, 40), "release request identity")
+    require(positive(actor_id) and permit["actor_id"] == actor_id, "release dispatch actor differs from configured identity")
     require(permit["issued_at"] <= now < permit["expires_at"], "release permit expired")
     candidate = permit["target"]
     repo = client.verify_repository()
     require(repo.get("id") == REPOSITORY_ID and repo.get("full_name") == REPO
             and repo.get("default_branch") == "main", "release repository changed")
     run = client.get(f"{API}/actions/runs/{run_id}")
+    actors = (run.get(field) for field in ("actor", "triggering_actor"))
+    require(all(isinstance(actor, dict) and positive(actor.get("id")) and actor["id"] == actor_id
+                for actor in actors),
+            "release workflow actor differs from configured identity")
     require(run.get("id") == run_id and run.get("workflow_id") == workflow_id
             and run.get("path") in (WORKFLOW, WORKFLOW + "@main", WORKFLOW + "@refs/heads/main")
             and run.get("head_branch") == "main" and run.get("head_sha") == candidate["base"]
@@ -96,8 +101,6 @@ def verify_request(client, permit, *, run_id, workflow_id, workflow_blob, now):
             and run.get("conclusion") == "success" and run.get("run_attempt") == 1
             and run.get("repository", {}).get("id") == REPOSITORY_ID
             and run.get("head_repository", {}).get("id") == REPOSITORY_ID
-            and run.get("actor", {}).get("id") == permit["actor_id"]
-            and run.get("triggering_actor", {}).get("id") == permit["actor_id"]
             and run.get("display_title") == TITLE + candidate["attempt"],
             "release workflow run does not match permit")
     require(permit["issued_at"] <= _epoch(run["created_at"]) <= now, "release workflow run is stale")
@@ -179,9 +182,10 @@ def claim(connection, permit, *, run_id):
     return "start" if admitted else "resume"
 
 
-def admit(client, connection, permit, *, run_id, workflow_id, workflow_blob, now):
+def admit(client, connection, permit, *, run_id, workflow_id, workflow_blob, actor_id, now):
     permit = validate_permit(permit)
     require(positive(run_id), "release run identity")
+    require(positive(actor_id) and permit["actor_id"] == actor_id, "release dispatch actor differs from configured identity")
     table = connection.execute(
         "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'lightweight_release_claim'"
     ).fetchone()
@@ -198,13 +202,13 @@ def admit(client, connection, permit, *, run_id, workflow_id, workflow_blob, now
         if previous:
             return previous
     evidence = verify_request(client, permit, run_id=run_id, workflow_id=workflow_id,
-                              workflow_blob=workflow_blob, now=now)
+                              workflow_blob=workflow_blob, actor_id=actor_id, now=now)
     if claim(connection, permit, run_id=run_id) == "resume":
         return existing()
     return "start", evidence
 
 
-def authorize_start(client, connection, permit, *, workflow_id, workflow_blob,
+def authorize_start(client, connection, permit, *, workflow_id, workflow_blob, actor_id,
                     recheck_approval, expected_evidence=None, clock=time.time):
     """Record one start intent using the original run. Caller must hold the VPS fence
     and have confirmed that the exact attempt is absent.
@@ -219,7 +223,7 @@ def authorize_start(client, connection, permit, *, workflow_id, workflow_blob,
     require(row is not None and row[0] == canonical(permit), "release start was not claimed")
     require(row[2] is None and row[3] is None, "release start intent requires reconciliation")
     evidence = verify_request(client, permit, run_id=row[1], workflow_id=workflow_id,
-                              workflow_blob=workflow_blob, now=int(clock()))
+                              workflow_blob=workflow_blob, actor_id=actor_id, now=int(clock()))
     require(expected_evidence is None or expected_evidence == evidence,
             "verified release facts changed before start")
     with connection:

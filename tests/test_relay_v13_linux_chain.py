@@ -277,9 +277,12 @@ http {{
     runtime.symlink_to(control_python)
     permits = root / "permits"
     permits.mkdir(mode=0o700)
+    worker = root / "worker"
+    worker.mkdir(mode=0o700)
     profile = {
-        "release_permit_directory": str(permits), "release_workflow_id": 5,
-        "release_workflow_blob": "b" * 40, "report_actor_id": 9,
+        "release_permit_directory": str(permits), "release_workflow_id": 5, "release_actor_id": 9,
+        "release_workflow_blob": "b" * 40, "report_actor_id": 25,
+        "worker_state": str(worker), "worker_binding": str(state), "installation_id": 42,
         "state": str(state), "seed": str(seed), "authority": str(authority),
         "release_root": str(releases), "baseline_blue": str(releases / base),
         "control_python": str(control_python), "app_uid": UID, "verification_uid": preview.pw_uid,
@@ -418,6 +421,7 @@ exit 64
         }
         data["permit_sha256"] = digest(permit)
         save_file(self.permits / f"{candidate['attempt']}.json", permit)
+        return permit
 
     def pid(self, unit):
         path = self.logs / (unit + ".pid")
@@ -593,7 +597,15 @@ def test_linux_admission_switch_failure_and_rollback_restart(monkeypatch, baseli
         first, data, repo = serve_fixture(root, monkeypatch, baseline_color, installed_authority)
         (root / ("fail-observation" if failure == "http" else "wait-observation")).touch()
         manager = ProcessManager(root, first, monkeypatch)
-        manager.permit(data)
+        if failure == "revoked":
+            facts = {"offline": "verified CI facts"}
+            data.update(ci=digest(facts), verified_receipt_sha256=digest(facts))
+            previous = ds.load_state(manager.state)
+            previous["deployed"]["pr"] = data["target"]["pr"]
+            previous["outcomes"][PREVIOUS] = {**previous["deployed"], "attempt_id": PREVIOUS, "result": "success"}
+            previous["publications"][PREVIOUS] = {"state": "linked", "generation": 1, "comment_id": 1}
+            ds.save_state(manager.state, previous)
+        permit = manager.permit(data)
         preflight = Server.stage_preflight
 
         def checked_preflight(server, source_repo):
@@ -654,7 +666,12 @@ def test_linux_admission_switch_failure_and_rollback_restart(monkeypatch, baseli
                     previous.stdin.close()
             assert previous.returncode == 0
 
-            assert server.admit_local(repo, authorize=competing_legacy_acquire)["phase"] == "accepted"
+            def authorize():
+                competing_legacy_acquire()
+                if failure == "revoked":
+                    record_started_release(permit, data, facts, monkeypatch)
+
+            assert server.admit_local(repo, authorize=authorize)["phase"] == "accepted"
             def observing():
                 row = ds.load_state(manager.state).get("worker_relay") or {}
                 journal = row.get("journal", [])
@@ -695,6 +712,8 @@ def test_linux_admission_switch_failure_and_rollback_restart(monkeypatch, baseli
             assert all("落点核验 OK" in log.read_text() for log in server.work.glob("v13-route-*.log"))
             assert Server(LIGHTWEIGHT_STATE_PATH, local=True, release_data=data).status()["receipt"] == terminal["receipt"]
             assert ds.load_state(manager.state)["generation"] == 2
+            if failure == "revoked":
+                reconcile_revoked_release(root, monkeypatch, permit, recovered)
         finally:
             if stage_pid:
                 try:
@@ -706,6 +725,176 @@ def test_linux_admission_switch_failure_and_rollback_restart(monkeypatch, baseli
                 os.environ.pop(key, None)
             manager.close()
             LIGHTWEIGHT_STATE_PATH.unlink()
+
+def record_started_release(permit, data, facts, monkeypatch):
+    from scripts.prod_agent import lightweight_release_request as request
+    from scripts.prod_agent.lightweight_release_engine import LocalWorker
+
+    engine = LightweightReleaseEngine(LIGHTWEIGHT_STATE_PATH)
+    worker = LocalWorker(engine, permit, 41, None)
+    with monkeypatch.context() as offline, closing(engine._claims()) as connection:
+        offline.setattr(request, "verify_request", lambda *_, **__: facts)
+        request.claim(connection, permit, run_id=41)
+        save_file(worker.file, {"target": permit["target"], "ci": data["ci"], "ci_evidence": facts,
+                                "verified_facts": facts, "release_data": data})
+        request.authorize_start(None, connection, permit, workflow_id=engine.workflow_id,
+                                workflow_blob=engine.workflow_blob, actor_id=engine.release_actor_id,
+                                recheck_approval=engine.current_approval, expected_evidence=facts)
+
+
+def reconcile_revoked_release(root, monkeypatch, permit, server):
+    from io import BytesIO
+    from types import SimpleNamespace
+
+    from scripts.hosting import AccessRole, HostingError, strict_json_loads
+    from scripts.prod_agent import lightweight_release_bridge as bridge
+    from scripts.prod_agent import lightweight_release_engine as fixed
+    from scripts.prod_agent import lightweight_release_forge as forge
+    from scripts.prod_agent import lightweight_release_request as request
+    from scripts.prod_agent import relay_worker
+    from scripts.prod_agent.relay_protocol import canonical
+    from tests.test_lightweight_release_bridge import installation, link_session
+    from tests.test_lightweight_release_forge import CONFIG, Shim
+    from tests.test_lightweight_release_lucy import Fixture
+
+    expected = permit["target"]
+    issue = f"{request.API}/issues/{expected['pr']}"
+    repo = {"id": request.REPOSITORY_ID, "full_name": request.REPO}
+    main = {"ref": "refs/heads/main", "object": {"sha": expected["base"]}}
+    pr = {"id": expected["pr_id"], "node_id": expected["pr_node"], "number": expected["pr"],
+          "state": "open", "merged": False, "draft": False,
+          "head": {"sha": expected["head"], "ref": expected["ref"].removeprefix("refs/heads/"), "repo": repo},
+          "base": {"sha": expected["base"], "ref": "main", "repo": repo}}
+    comments = []
+    visible = False
+
+    class GitHub:
+        config = SimpleNamespace(api_url="https://api.github.com")
+
+        def verify_repository(self):
+            return {**repo, "node_id": relay_worker.GITHUB_REPOSITORY_NODE,
+                    "default_branch": "main", "private": False, "visibility": "public"}
+
+        def get(self, path):
+            return {request.API + "/git/ref/heads/main": main,
+                    f"{request.API}/pulls/{expected['pr']}": pr,
+                    f"{request.API}/issues/comments/50": comments[0] if visible else None}[path]
+
+        def pages(self, path):
+            assert path == issue + "/comments"
+            return comments if visible else []
+
+        def request(self, method, path, payload, *, guard_fd):
+            assert method == "POST" and path == issue + "/comments" and not comments
+            assert os.fstat(guard_fd).st_ino == (Path(server.profile["worker_state"]) / ".guard.lock").stat().st_ino
+            comments.append({"id": 50, "user": {"id": server.profile["report_actor_id"]},
+                             "issue_url": self.config.api_url + issue, "body": payload["body"]})
+            raise HostingError("synthetic transport lost comment response")
+
+    github = GitHub()
+    owner_dir = root / "owner"
+    owner_dir.mkdir(mode=0o700)
+    engine = LightweightReleaseEngine(LIGHTWEIGHT_STATE_PATH)
+    permit_file = engine.permit_dir / f"{expected['attempt']}.json"
+    permit_file.unlink()
+    source, verify = forge.installed_source()
+    site = forge.Site(engine, source, verify)
+    scopes = []
+
+    with monkeypatch.context() as ports:
+        real_run = subprocess.run
+        fixture = Fixture(owner_dir, ports)
+        ports.setattr(subprocess, "run", real_run)
+        fixture.permit, fixture.target = permit, expected
+        fixture.wait.update(run_id="dailycheck-release:" + expected["attempt"], candidate=expected["head"])
+
+        def work_call(*args):
+            assert args[0] in {"ticket", "resume", "result"}
+            reply = fixture.command([str(fixture.work.executable), "--state", str(fixture.work.state), *args])
+            return strict_json_loads(reply.stdout)["data"]
+
+        ports.setattr(fixture.work, "call", work_call)
+        installed = installation(fixture, ports, report_actor=server.profile["report_actor_id"])
+        ports.setattr(engine, "authority_program", lambda key: f"/synthetic/{key}")
+        ports.setattr(bridge, "PublicGitHubRead", lambda: github)
+        ports.setattr(relay_worker, "HostingClient", lambda config: github)
+
+        ports.setattr(bridge, "relay_profile", lambda: installed.vps)
+        ports.setattr(bridge, "local_callback",
+                      lambda profile, kind, payload: engine.exchange.callback(kind, payload))
+
+        def approval_call(argv, *, input, **kwargs):
+            mode = {"release_result_receiver": "vps-result",
+                    "release_approval_checker": "vps-approval"}[Path(argv[0]).name]
+            response = BytesIO()
+            bridge.serve([mode], BytesIO(input), response)
+            return SimpleNamespace(stdout=response.getvalue())
+
+        def signer_call(argv, *, input, **kwargs):
+            assert argv == ["/synthetic/auth"]
+            payload = strict_json_loads(input)
+            shim = Shim()
+            shim.override.update(token=f"synthetic-rollback-{len(scopes)}",
+                                 expires_at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 600)))
+            grant = forge.issue(payload, {**CONFIG, "report_permission": "issues"}, site, lambda: shim)
+            scopes.append(shim.minted["permissions"])
+            return SimpleNamespace(stdout=canonical(grant))
+
+        ports.setattr(fixed, "subprocess", SimpleNamespace(run=approval_call, PIPE=-1, DEVNULL=-3))
+        ports.setattr(relay_worker, "subprocess", SimpleNamespace(run=signer_call, PIPE=-1, DEVNULL=-3))
+
+        def evidence():
+            projected = bridge.project_evidence(expected["attempt"], engine.terminal_evidence(expected["attempt"]))
+            return {**projected, "forge": bridge.forge_evidence(projected, github)}
+
+        fixture.paused = True
+        attempted = []
+        link_session(installed, ports, engine, evidence=evidence, record=attempted)
+        with pytest.raises(ValueError, match="inactive"):
+            installed.owner.run(installed.attempt, rollback_only=True)
+        assert not attempted and not comments and not scopes and fixture.record_calls == 0
+        fixture.paused = False
+
+        assert installed.owner.run(installed.attempt, rollback_only=True) == {"status": "unknown"}
+        assert server.status()["publication"]["state"] == "uncertain"
+        assert len(comments) == 1 and fixture.record_calls == 0
+        assert not engine.current_approval(permit)
+
+        visible = True
+        link_session(installed, ports, engine, evidence=evidence, drop_reply=True)
+        with pytest.raises(BrokenPipeError):
+            installed.owner.run(installed.attempt, rollback_only=True)
+        assert server.status()["publication"] == {"state": "linked", "comment_id": 50}
+        assert len(comments) == fixture.record_calls == 1
+        assert scopes and all(scope == {**forge.NARROW, "issues": "write"} for scope in scopes)
+        with closing(engine._claims(read_only=True)) as connection:
+            assert engine._pending_delivery(connection) == permit
+
+        next_target = {**expected, "generation": expected["generation"] + 1,
+                       "attempt": "e" * 32, "head": "f" * 40}
+        next_permit = {**permit, "target": next_target}
+        save_file(engine.permit_dir / (next_target["attempt"] + ".json"), next_permit)
+        with engine._engine_lock(), pytest.raises(ValueError, match="earlier release still requires"):
+            engine._execute_locked(next_target["attempt"])
+
+        link_session(installed, ports, engine, evidence=evidence)
+        assert installed.owner.run(installed.attempt, receipt_only=True) == {"status": "delivered"}
+        assert len(comments) == fixture.record_calls == 1
+        with closing(engine._claims(read_only=True)) as connection:
+            assert engine._pending_delivery(connection) is None
+
+        class ReachedPreflight(Exception):
+            pass
+
+        def next_client(worker, phase, role):
+            assert worker.expected == next_target and (phase, role) == ("preflight", AccessRole.READ)
+            site.check(phase, next_target)
+            raise ReachedPreflight
+
+        ports.setattr(engine, "current_approval", lambda candidate: candidate == next_permit)
+        ports.setattr(fixed.LocalWorker, "client", next_client)
+        with engine._engine_lock(), pytest.raises(ReachedPreflight):
+            engine._execute_locked(next_target["attempt"])
 
 def link_result(server, *, success, comment_id):
     """Exercise the real relay arm/readback/link ports with a synthetic forge receipt."""

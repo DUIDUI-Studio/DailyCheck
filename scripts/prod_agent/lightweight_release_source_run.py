@@ -123,7 +123,7 @@ class Pipeline:
                 require(self.driver.bridge().read_recorded_result(attempt) is not None,
                         "original delivered result no longer reads back")
                 return {"status": "delivered"}
-            if plan["state"] == "running":
+            if plan["state"] == "running" or (plan["state"] == "waiting" and self.clock() >= plan["deadline"]):
                 return self._recover(plan, path, attempt)
             if self.clock() >= plan["deadline"]:
                 return {"status": "authority_elapsed"}
@@ -145,14 +145,16 @@ class Pipeline:
                 save_file(path, {**plan, "state": "delivered"})
                 return {"status": "delivered"}
             return {"status": "recorded_read_only"}
-        if journal is not None or self.clock() >= plan["deadline"]:
+        if journal is not None:
             return terminal_read_only(self.driver, plan)
+        if self.clock() >= plan["deadline"]:
+            return self._close_rollback(plan, path, attempt, local)
         try:
             if self.issue.reconcile(attempt) != {"status": "dispatch_observed", "run_id": plan["run_id"]}:
                 return terminal_read_only(self.driver, plan)
             self.issue.approved(attempt)
         except (OSError, ValueError, subprocess.SubprocessError, HostingError):
-            return terminal_read_only(self.driver, plan)
+            return self._close_rollback(plan, path, attempt, local)
         try:
             # The VPS must independently prove the original durable start;
             # active authority never turns uncertain recovery into new start.
@@ -162,6 +164,17 @@ class Pipeline:
         if result.get("status") != "delivered":
             return terminal_read_only(self.driver, plan)
         require(local.read_recorded_result(attempt) is not None, "original result is unconfirmed after recovery")
+        save_file(path, {**plan, "state": "delivered"})
+        return {"status": "delivered"}
+
+    def _close_rollback(self, plan, path, attempt, local):
+        try:
+            result = self.driver.run(attempt, rollback_only=True)
+        except (OSError, ValueError, subprocess.SubprocessError, HostingError):
+            return terminal_read_only(self.driver, plan)
+        if result.get("status") != "delivered":
+            return terminal_read_only(self.driver, plan)
+        require(local.read_recorded_result(attempt) is not None, "original rollback result is unconfirmed")
         save_file(path, {**plan, "state": "delivered"})
         return {"status": "delivered"}
 
@@ -276,7 +289,7 @@ def installed_pipeline():
         if run.get("conclusion") != "success":
             return "failed"
         release.verify_request(reader, permit, run_id=run_id, workflow_id=workflow["workflow_id"],
-                               workflow_blob=workflow["workflow_blob"], now=int(time.time()))
+                               workflow_blob=workflow["workflow_blob"], actor_id=workflow["actor_id"], now=int(time.time()))
         return "ready"
 
     operation = issuer.Issuer(
