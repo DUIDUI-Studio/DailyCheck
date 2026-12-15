@@ -11,6 +11,7 @@ removed; it does not claim that a local fixture ran systemd itself.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -28,9 +29,15 @@ from scripts.prod_agent.native_pipeline import (
     MCP_APPLICATION_KEYS,
     OPTIONAL_APPLICATION_KEYS,
     REQUIRED_APPLICATION_KEYS,
+    SHIPMENT_EXPORT_MCP_GID_KEY,
+    SHIPMENT_EXPORT_MCP_KEY,
+    SHIPMENT_EXPORT_PROFILE_KEY,
+    WMS_APPLICATION_KEYS,
     ProtectedPipeline,
+    ensure_shipment_export_mcp_projection,
     parse_application_environment,
     render_unit,
+    shipment_export_mcp_gid,
     shipment_export_web_gid,
     validate_application_environment,
 )
@@ -105,8 +112,11 @@ def test_non_lf_record_separators_are_denied_between_and_within(separator):
         parse_application_environment(within)
 
 
-def _render(*, role: str = "app", optional: tuple[str, ...] | None = None) -> str:
-    selected = APP_APPLICATION_KEYS if role == "app" else MCP_APPLICATION_KEYS
+def _render(*, role: str = "app", optional: tuple[str, ...] | None = None,
+            shipment_export_mcp: bool = False) -> str:
+    selected = (APP_APPLICATION_KEYS if role == "app" else WMS_APPLICATION_KEYS)
+    if role == "mcp" and shipment_export_mcp:
+        selected = (*selected, SHIPMENT_EXPORT_PROFILE_KEY)
     return render_unit(
         description="contract fixture", working_directory="/opt/release",
         environment_file="/etc/dailycheck-native/application.env",
@@ -114,9 +124,13 @@ def _render(*, role: str = "app", optional: tuple[str, ...] | None = None) -> st
                            ("DAILYCHECK_ENV", "production"), ("DRY_RUN", "true"),
                            ("DAILYCHECK_DB_DIR", "/var/lib/dailycheck-green")],
         read_write_paths="/var/lib/dailycheck-green", inaccessible_paths="/etc/dailycheck-native",
-        module="dailycheck", python="/opt/app/bin/python3", app_uid=996, app_gid=988,
+        module="dailycheck", python="/opt/app/bin/python3", app_uid=996,
+        app_gid=990 if role == "mcp" and shipment_export_mcp else 988,
         application_role=role,
         application_inputs=selected if optional is None else optional,
+        shipment_export_mcp=shipment_export_mcp,
+        shipment_export_mcp_gid=990 if role == "mcp" and shipment_export_mcp else None,
+        shipment_export_lock_gid=988 if role == "mcp" and shipment_export_mcp else None,
     )
 
 
@@ -210,46 +224,158 @@ def test_app_render_propagates_only_present_optional_inputs():
 
 def test_mcp_render_projects_only_observed_wms_inputs():
     unit = _render(role="mcp")
-    for key in MCP_APPLICATION_KEYS:
+    for key in WMS_APPLICATION_KEYS:
         assert f"{key}=${{{key}}}" in unit
     for key in APP_ONLY_KEYS:
         assert key not in unit
     assert "DAILYCHECK_MULTI_WAREHOUSE" not in unit
+    assert SHIPMENT_EXPORT_PROFILE_KEY not in unit
     assert "FEEDBACK_GITEA_TOKEN" not in unit
     assert "BindReadOnlyPaths=" not in unit
 
 
-def test_shipment_profile_mount_is_explicitly_web_only():
+def test_shipment_profile_mount_is_off_by_default_and_explicit_for_mcp():
     source = "/etc/dailycheck-application/shipment_export_profile.json"
     profile = SYNTHETIC["DAILYCHECK_SHIPMENT_EXPORT_PROFILE_PATH"]
     assert f"BindReadOnlyPaths={source}:{profile}\n" in _render()
     assert "BindReadOnlyPaths=" not in _render(optional=())
     assert source not in _render(role="mcp")
+    enabled = _render(role="mcp", shipment_export_mcp=True)
+    mcp_source = "/etc/dailycheck-application/shipment_export_profile.mcp.json"
+    mcp_target = "/run/dailycheck-mcp/shipment_export_profile.json"
+    assert f"BindReadOnlyPaths={mcp_source}:{mcp_target}\n" in enabled
+    assert f"{SHIPMENT_EXPORT_PROFILE_KEY}={mcp_target}" in enabled
+    assert "--regid=990 --groups=988 " in enabled
+    assert "--clear-groups" not in enabled
+    assert profile not in enabled and source not in enabled
+    assert "FEEDBACK_GITEA_TOKEN" not in enabled
+    assert "DAILYCHECK_MULTI_WAREHOUSE" not in enabled
+    assert "--clear-groups" in _render(role="mcp")
     with pytest.raises(ValueError):
         _render(role="mcp", optional=("DAILYCHECK_SHIPMENT_EXPORT_PROFILE_PATH",))
+    with pytest.raises(ValueError):
+        _render(role="mcp", shipment_export_mcp=True, optional=WMS_APPLICATION_KEYS)
 
 
-@pytest.mark.parametrize(("group", "parent_mode", "expected"), [
-    (989, 0o700, 989),
-    (988, 0o700, None),
-    (0, 0o700, None),
-    (989, 0o710, None),
+def test_mcp_shipment_switch_requires_exact_profile_and_isolated_gid():
+    parsed_default = parse_application_environment(environment_bytes())
+    assert {key: parsed_default[key] for key in SYNTHETIC} == SYNTHETIC
+    enabled = {**SYNTHETIC, SHIPMENT_EXPORT_MCP_KEY: "true", SHIPMENT_EXPORT_MCP_GID_KEY: "990"}
+    parsed = parse_application_environment(environment_bytes(enabled))
+    assert parsed[SHIPMENT_EXPORT_MCP_KEY] == "true"
+    assert shipment_export_mcp_gid(parsed, app_gid=988, web_gid=989) == 990
+    with pytest.raises(ValueError, match="profile and isolated GID"):
+        parse_application_environment(environment_bytes({**SYNTHETIC, SHIPMENT_EXPORT_MCP_KEY: "true"}))
+    with pytest.raises(ValueError):
+        shipment_export_mcp_gid(parsed, app_gid=988, web_gid=990)
+    for value in ("TRUE", "yes", "1", "true;anything", ""):
+        with pytest.raises(ValueError):
+            parse_application_environment(environment_bytes({**SYNTHETIC,
+                                                              SHIPMENT_EXPORT_MCP_KEY: value}))
+
+
+@pytest.mark.parametrize(("group", "parent_mode", "parent_gid", "expected"), [
+    (989, 0o700, 0, 989),
+    (988, 0o700, 0, None),
+    (0, 0o700, 0, None),
+    (989, 0o710, 988, 989),
+    (989, 0o710, 987, None),
+    (989, 0o711, 988, None),
 ])
 def test_shipment_profile_requires_a_private_separate_web_group(
-        monkeypatch, group, parent_mode, expected):
+        monkeypatch, group, parent_mode, parent_gid, expected):
     from scripts.prod_agent import native_pipeline
 
     profile = SimpleNamespace(
-        stat=lambda: SimpleNamespace(st_mode=0o100440, st_gid=group, st_nlink=1),
-        parent=SimpleNamespace(stat=lambda: SimpleNamespace(st_mode=parent_mode)),
+        stat=lambda: SimpleNamespace(st_mode=0o100440, st_uid=0, st_gid=group, st_nlink=1),
+        parent=SimpleNamespace(lstat=lambda: SimpleNamespace(st_mode=0o040000 | parent_mode,
+                                                              st_uid=0, st_gid=parent_gid)),
     )
     monkeypatch.setattr(native_pipeline, "protected_path", lambda *_args, **_kwargs: profile)
     assert shipment_export_web_gid({}, 988) == 988
     if expected is None:
-        with pytest.raises(ValueError, match="separate Web group required"):
+        with pytest.raises(ValueError):
             shipment_export_web_gid(SYNTHETIC, 988)
     else:
         assert shipment_export_web_gid(SYNTHETIC, 988) == expected
+
+
+@pytest.mark.parametrize(("parent_mode", "parent_gid", "allowed"), [
+    (0o700, 0, True), (0o710, 988, True), (0o711, 988, False), (0o710, 987, False),
+])
+@pytest.mark.skipif(os.geteuid() != 0, reason="requires real chown to separate groups")
+def test_mcp_projection_uses_only_the_exact_protected_directory_modes(
+        monkeypatch, tmp_path, parent_mode, parent_gid, allowed):
+    from scripts.prod_agent import native_pipeline
+
+    parent = tmp_path / "etc/dailycheck-application"
+    parent.mkdir(parents=True)
+    os.chmod(parent, parent_mode)
+    os.chown(parent, os.geteuid(), parent_gid)
+    source = parent / "shipment_export_profile.json"
+    source.write_bytes(b'{"fixture":"synthetic"}')
+    os.chmod(source, 0o440)
+    os.chown(source, os.geteuid(), 989)
+    projection = parent / "shipment_export_profile.mcp.json"
+    monkeypatch.setattr(native_pipeline, "SHIPMENT_EXPORT_PROFILE_SOURCE", source)
+    monkeypatch.setattr(native_pipeline, "SHIPMENT_EXPORT_MCP_SOURCE", projection)
+    monkeypatch.setattr(native_pipeline, "protected_path", lambda path, *_args, **_kwargs: path)
+    monkeypatch.setattr(native_pipeline, "read_protected",
+                        lambda path, *_args, **_kwargs: Path(path).read_bytes())
+    values = {SHIPMENT_EXPORT_PROFILE_KEY: str(native_pipeline.SHIPMENT_EXPORT_WEB_PROFILE),
+              SHIPMENT_EXPORT_MCP_KEY: "true", SHIPMENT_EXPORT_MCP_GID_KEY: "990"}
+    if not allowed:
+        with pytest.raises(ValueError, match="protected shipment profile"):
+            ensure_shipment_export_mcp_projection(values, 988, owner=os.geteuid())
+        return
+    record = ensure_shipment_export_mcp_projection(values, 988, owner=os.geteuid())
+    info = projection.lstat()
+    assert record["gid"] == 990 and record["sha256"] == hashlib.sha256(source.read_bytes()).hexdigest()
+    assert (info.st_uid, info.st_gid, info.st_nlink, info.st_mode & 0o777) == (
+        os.geteuid(), 990, 1, 0o440)
+    assert info.st_gid not in {988, 989}
+    source.chmod(0o640)
+    source.write_bytes(b'{"fixture":"next synthetic revision"}')
+    source.chmod(0o440)
+    refreshed = ensure_shipment_export_mcp_projection(values, 988, owner=os.geteuid())
+    assert refreshed["sha256"] == hashlib.sha256(source.read_bytes()).hexdigest()
+    assert projection.read_bytes() == source.read_bytes()
+
+
+@pytest.mark.skipif(os.geteuid() != 0, reason="requires real chown to separate groups")
+def test_mcp_projection_rejects_symlink_hardlink_and_unrelated_source(monkeypatch, tmp_path):
+    from scripts.prod_agent import native_pipeline
+
+    parent = tmp_path / "etc/dailycheck-application"
+    parent.mkdir(parents=True)
+    os.chmod(parent, 0o700)
+    source = parent / "shipment_export_profile.json"
+    source.write_text("synthetic only")
+    source.chmod(0o440)
+    os.chown(source, os.geteuid(), 989)
+    projection = parent / "shipment_export_profile.mcp.json"
+    monkeypatch.setattr(native_pipeline, "SHIPMENT_EXPORT_PROFILE_SOURCE", source)
+    monkeypatch.setattr(native_pipeline, "SHIPMENT_EXPORT_MCP_SOURCE", projection)
+    monkeypatch.setattr(native_pipeline, "protected_path", lambda path, *_args, **_kwargs: path)
+    monkeypatch.setattr(native_pipeline, "read_protected",
+                        lambda path, *_args, **_kwargs: Path(path).read_bytes())
+    values = {SHIPMENT_EXPORT_PROFILE_KEY: str(native_pipeline.SHIPMENT_EXPORT_WEB_PROFILE),
+              SHIPMENT_EXPORT_MCP_KEY: "true", SHIPMENT_EXPORT_MCP_GID_KEY: "990"}
+    ensure_shipment_export_mcp_projection(values, 988, owner=os.geteuid())
+    outside = tmp_path / "outside.json"
+    outside.write_text("synthetic only")
+    projection.unlink()
+    projection.symlink_to(outside)
+    with pytest.raises(ValueError):
+        ensure_shipment_export_mcp_projection(values, 988, owner=os.geteuid())
+    projection.unlink()
+    hardlink_source = tmp_path / "hardlink-source.json"
+    hardlink_source.write_text("synthetic unrelated")
+    hardlink_source.chmod(0o440)
+    os.chown(hardlink_source, os.geteuid(), 990)
+    os.link(hardlink_source, projection)
+    with pytest.raises(ValueError, match="unsafe identity"):
+        ensure_shipment_export_mcp_projection(values, 988, owner=os.geteuid())
 
 def test_render_rejects_role_crossing_and_unknown_roles():
     with pytest.raises(ValueError):
@@ -315,6 +441,7 @@ def test_malformed_or_duplicate_files_are_denied(raw):
     ("DAILYCHECK_MULTI_WAREHOUSE", "sometimes"),
     ("DAILYCHECK_ORDER_CHANGES", "always"),
     ("DAILYCHECK_SHIPMENT_EXPORT_PROFILE_PATH", "/etc/unrelated.json"),
+    (SHIPMENT_EXPORT_MCP_KEY, "enabled"),
     ("DAILYCHECK_WMS_PORT", "0"),
     ("DAILYCHECK_WMS_PORT", "65536"),
     ("DAILYCHECK_WMS_PORT", "1433x"),
@@ -368,7 +495,7 @@ def test_app_projection_reaches_real_lower_child(monkeypatch, tmp_path):
 
 def test_mcp_projection_excludes_app_only_inputs_in_real_child(monkeypatch, tmp_path):
     environment = _observe_lower(monkeypatch, tmp_path, _render(role="mcp"))
-    for key in MCP_APPLICATION_KEYS:
+    for key in WMS_APPLICATION_KEYS:
         assert environment[key] == SYNTHETIC[key]
     assert not set(APP_ONLY_KEYS) & environment.keys()
     assert "DAILYCHECK_MULTI_WAREHOUSE" not in environment
@@ -379,6 +506,198 @@ def test_absent_optional_inputs_do_not_reach_the_child(monkeypatch, tmp_path):
     environment = _observe_lower(monkeypatch, tmp_path, unit)
     assert environment["DAILYCHECK_SECRET_KEY"] == SECRET
     assert not set(APP_APPLICATION_KEYS) & environment.keys()
+
+
+@pytest.mark.parametrize(("mount_mode", "projected_gid", "expected"), [
+    ("ro", 990, True), ("rw", 990, False), ("ro", 989, False),
+])
+@pytest.mark.skipif(os.geteuid() != 0, reason="requires real chown to separate groups")
+def test_relay_mcp_projection_is_digest_bound_and_group_isolated(
+        monkeypatch, tmp_path, mount_mode, projected_gid, expected):
+    from scripts.prod_agent import native_pipeline, relay_pipeline
+
+    source = tmp_path / "shipment_export_profile.json"
+    projection = tmp_path / "shipment_export_profile.mcp.json"
+    payload = b'{"fixture":"synthetic only"}'
+    source.write_bytes(payload)
+    projection.write_bytes(payload)
+    os.chmod(source, 0o440)
+    os.chmod(projection, 0o440)
+    os.chown(source, os.geteuid(), 989)
+    os.chown(projection, os.geteuid(), projected_gid)
+    env_values = {SHIPMENT_EXPORT_PROFILE_KEY: str(native_pipeline.SHIPMENT_EXPORT_WEB_PROFILE),
+                  SHIPMENT_EXPORT_MCP_KEY: "true", SHIPMENT_EXPORT_MCP_GID_KEY: "990"}
+    target_path = Path(str(tmp_path / "proc/root" / native_pipeline.SHIPMENT_EXPORT_MCP_PROFILE.relative_to("/")))
+    target_path.parent.mkdir(parents=True)
+    target_path.write_bytes(payload)
+    os.chmod(target_path, 0o440)
+    proc = tmp_path / "proc"
+    (proc / "environ").write_bytes(
+        f"{SHIPMENT_EXPORT_PROFILE_KEY}={native_pipeline.SHIPMENT_EXPORT_MCP_PROFILE}\0".encode())
+    (proc / "mountinfo").write_text(
+        f"41 30 0:40 / {native_pipeline.SHIPMENT_EXPORT_MCP_PROFILE} "
+        f"{mount_mode},nosuid,nodev - ext4 /dev/synthetic {mount_mode}\n")
+    monkeypatch.setattr(relay_pipeline, "SHIPMENT_EXPORT_PROFILE_SOURCE", source)
+    monkeypatch.setattr(relay_pipeline, "SHIPMENT_EXPORT_MCP_SOURCE", projection)
+    monkeypatch.setattr(relay_pipeline, "SHIPMENT_EXPORT_MCP_PROFILE",
+                        native_pipeline.SHIPMENT_EXPORT_MCP_PROFILE)
+    monkeypatch.setattr(relay_pipeline, "protected_path", lambda path, *_args, **_kwargs: path)
+    monkeypatch.setattr(relay_pipeline, "read_protected",
+                        lambda path, *_args, **_kwargs: Path(path).read_bytes())
+    monkeypatch.setattr(relay_pipeline.os, "statvfs",
+                        lambda _path: SimpleNamespace(f_flag=os.ST_RDONLY))
+    monkeypatch.setattr(relay_pipeline.os.path, "samefile", lambda _a, _b: True)
+    if expected:
+        result = relay_pipeline._verify_shipment_profile_process(
+            proc, "mcp", env_values, app_gid=988, web_gid=989, mcp_gid=990,
+            mcp_enabled=True)
+        assert result == hashlib.sha256(payload).hexdigest()
+        with (proc / "mountinfo").open("a") as mounts:
+            mounts.write(f"42 30 0:41 / {native_pipeline.SHIPMENT_EXPORT_WEB_PROFILE} "
+                         "ro,nosuid,nodev - ext4 /dev/synthetic ro\n")
+        with pytest.raises(ValueError, match="approved read-only projection"):
+            relay_pipeline._verify_shipment_profile_process(
+                proc, "mcp", env_values, app_gid=988, web_gid=989, mcp_gid=990,
+                mcp_enabled=True)
+    else:
+        with pytest.raises(ValueError):
+            relay_pipeline._verify_shipment_profile_process(
+                proc, "mcp", env_values, app_gid=988, web_gid=989, mcp_gid=990,
+                mcp_enabled=True)
+
+
+def test_relay_mcp_projection_rejects_unrelated_paths_and_default_stays_closed(
+        monkeypatch, tmp_path):
+    from scripts.prod_agent import native_pipeline, relay_pipeline
+
+    source = tmp_path / "profile.json"
+    source.write_text("synthetic")
+    source.chmod(0o440)
+    proc = tmp_path / "proc"
+    proc.mkdir()
+    (proc / "environ").write_bytes(b"")
+    (proc / "mountinfo").write_text("")
+    monkeypatch.setattr(relay_pipeline, "SHIPMENT_EXPORT_PROFILE_SOURCE", source)
+    monkeypatch.setattr(relay_pipeline, "protected_path", lambda path, *_args, **_kwargs: path)
+    assert relay_pipeline._verify_shipment_profile_process(
+        proc, "mcp", {}, app_gid=988, web_gid=989, mcp_gid=None,
+        mcp_enabled=False) is None
+    (proc / "mountinfo").write_text(
+        f"41 30 0:40 / {native_pipeline.SHIPMENT_EXPORT_WEB_PROFILE} "
+        "ro,nosuid,nodev - ext4 /dev/synthetic ro\n")
+    with pytest.raises(ValueError, match="profile mount appeared"):
+        relay_pipeline._verify_shipment_profile_process(
+            proc, "mcp", {}, app_gid=988, web_gid=989, mcp_gid=None,
+            mcp_enabled=False)
+    with pytest.raises(ValueError):
+        parse_application_environment(environment_bytes({**SYNTHETIC,
+            SHIPMENT_EXPORT_PROFILE_KEY: "/etc/unrelated/shipment.json"}))
+
+
+def test_mcp_enabled_keeps_routing_lock_without_widening_web_profile():
+    """Match production 0710 app-group parent: mcp_gid primary + app_gid groups."""
+    if os.geteuid() != 0 or not Path("/usr/bin/setpriv").is_file():
+        pytest.skip("requires root setpriv identity probes")
+    import grp
+    import pwd
+    import shutil
+
+    app_gid, web_gid, mcp_gid = 1988, 1989, 1990
+    uid = 1996
+    for gid, name in ((app_gid, "dc-ship-app"), (web_gid, "dc-ship-web"),
+                      (mcp_gid, "dc-ship-mcp")):
+        try:
+            grp.getgrgid(gid)
+        except KeyError:
+            subprocess.check_call(["groupadd", "-f", "-g", str(gid), name])
+    try:
+        account = pwd.getpwuid(uid)
+        if account.pw_gid != app_gid:
+            subprocess.check_call(["userdel", "-f", account.pw_name])
+            raise KeyError(uid)
+    except KeyError:
+        subprocess.check_call([
+            "useradd", "-u", str(uid), "-g", str(app_gid), "-M",
+            "-s", "/usr/sbin/nologin", "dc-ship-probe",
+        ])
+
+    # Ancestors stay world-traversable like /etc; only the app directory is 0710.
+    root = Path("/var/tmp/dc-ship-probe")
+    if root.exists():
+        shutil.rmtree(root)
+    parent = root / "etc" / "dailycheck-application"
+    parent.mkdir(parents=True)
+    for path in (root, root / "etc"):
+        os.chmod(path, 0o755)
+    os.chown(parent, 0, app_gid)
+    os.chmod(parent, 0o710)
+    lock = parent / "routing-writes.lock"
+    lock.write_text("lock")
+    os.chown(lock, 0, 0)
+    os.chmod(lock, 0o644)
+    lock_before = lock.stat()
+    web = parent / "shipment_export_profile.json"
+    mcp = parent / "shipment_export_profile.mcp.json"
+    payload = b'{"fixture":"synthetic-only"}'
+    for path, gid in ((web, web_gid), (mcp, mcp_gid)):
+        path.write_bytes(payload)
+        os.chown(path, 0, gid)
+        os.chmod(path, 0o440)
+    extra = parent / "extra-secret"
+    extra.write_text("deny")
+    os.chown(extra, 0, web_gid)
+    os.chmod(extra, 0o440)
+
+    def probe(regid: int, *group_flags: str, target: Path) -> tuple[int, str]:
+        script = (
+            "import os,stat,sys\n"
+            f"path={str(target)!r}\n"
+            "try:\n"
+            "    fd=os.open(path, os.O_RDONLY|os.O_NOFOLLOW)\n"
+            "    info=os.fstat(fd); os.close(fd)\n"
+            "    print(info.st_ino, oct(stat.S_IMODE(info.st_mode))); raise SystemExit(0)\n"
+            "except OSError as exc:\n"
+            "    print(type(exc).__name__, getattr(exc,'errno',None)); raise SystemExit(13)\n"
+        )
+        command = ["/usr/bin/setpriv", f"--reuid={uid}", f"--regid={regid}",
+                   *group_flags, "--bounding-set=-all", "--inh-caps=-all",
+                   "--ambient-caps=-all", "--no-new-privs",
+                   sys.executable, "-c", script]
+        result = subprocess.run(command, capture_output=True, text=True)
+        return result.returncode, result.stdout.strip()
+
+    try:
+        # Positive: enabled MCP recipe can read lock and MCP projection.
+        assert probe(app_gid, "--clear-groups", target=lock)[0] == 0
+        assert probe(mcp_gid, f"--groups={app_gid}", target=lock)[0] == 0
+        ok, body = probe(mcp_gid, f"--groups={app_gid}", target=mcp)
+        assert ok == 0 and body.startswith(f"{mcp.stat().st_ino} ")
+        # Negative: clear-groups / unused gid cannot traverse 0710 parent (prod evidence).
+        assert probe(mcp_gid, "--clear-groups", target=lock)[0] == 13
+        assert probe(63999, "--clear-groups", target=lock)[0] == 13
+        # Negative: Web-only profile and unrelated group files stay denied.
+        assert probe(mcp_gid, f"--groups={app_gid}", target=web)[0] == 13
+        assert probe(mcp_gid, f"--groups={app_gid}", target=extra)[0] == 13
+        # Lock inode/mode unchanged after probes; order-change env remains Web/MCP policy.
+        after = lock.stat()
+        assert (after.st_ino, after.st_mode, after.st_uid, after.st_gid) == (
+            lock_before.st_ino, lock_before.st_mode, lock_before.st_uid, lock_before.st_gid)
+        unit = _render(role="mcp", shipment_export_mcp=True)
+        assert "DAILYCHECK_ORDER_CHANGES" not in unit
+        assert "--groups=988" in unit and "--regid=990" in unit
+        from scripts.prod_agent import relay_pipeline as relay
+        enabled = {
+            SHIPMENT_EXPORT_PROFILE_KEY: "/run/dailycheck-web/shipment_export_profile.json",
+            SHIPMENT_EXPORT_MCP_KEY: "true",
+            SHIPMENT_EXPORT_MCP_GID_KEY: "990",
+        }
+        assert relay._observe_mcp_projection("green", enabled) is True
+        assert relay._observe_mcp_projection(
+            "previous", enabled, baseline_mcp_projection=True) is True
+        assert relay._observe_mcp_projection(
+            "blue", enabled, baseline_mcp_projection=False) is False
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
 
 
 def test_both_renderers_share_the_single_unit_recipe():

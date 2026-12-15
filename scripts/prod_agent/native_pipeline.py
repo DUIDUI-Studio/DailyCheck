@@ -48,8 +48,12 @@ RELEASE_EXCLUDED_PARTS = frozenset({".git", ".venv"})
 CAPABILITY_BOUNDING_SET = "CAP_SETUID CAP_SETGID CAP_SETPCAP"
 REQUIRED_APPLICATION_KEYS = ("DAILYCHECK_SECRET_KEY", "DAILYCHECK_MCP_TOKEN")
 SHIPMENT_EXPORT_PROFILE_KEY = "DAILYCHECK_SHIPMENT_EXPORT_PROFILE_PATH"
+SHIPMENT_EXPORT_MCP_KEY = "DAILYCHECK_SHIPMENT_EXPORT_MCP_ENABLED"
+SHIPMENT_EXPORT_MCP_GID_KEY = "DAILYCHECK_SHIPMENT_EXPORT_MCP_GID"
 SHIPMENT_EXPORT_PROFILE_SOURCE = Path("/etc/dailycheck-application/shipment_export_profile.json")
 SHIPMENT_EXPORT_WEB_PROFILE = Path("/run/dailycheck-web/shipment_export_profile.json")
+SHIPMENT_EXPORT_MCP_SOURCE = Path("/etc/dailycheck-application/shipment_export_profile.mcp.json")
+SHIPMENT_EXPORT_MCP_PROFILE = Path("/run/dailycheck-mcp/shipment_export_profile.json")
 WMS_APPLICATION_KEYS = (
     "DAILYCHECK_WMS_HOST",
     "DAILYCHECK_WMS_PORT",
@@ -70,11 +74,13 @@ APP_APPLICATION_KEYS = (
     "WECOM_FEEDBACK_WEBHOOK",
     "WECOM_STORE_ORDER_WEBHOOK",
 )
-MCP_APPLICATION_KEYS = WMS_APPLICATION_KEYS
+MCP_APPLICATION_KEYS = (*WMS_APPLICATION_KEYS, SHIPMENT_EXPORT_PROFILE_KEY)
 OPTIONAL_APPLICATION_KEYS = APP_APPLICATION_KEYS
 APPLICATION_ROLE_KEYS = {"app": APP_APPLICATION_KEYS, "mcp": MCP_APPLICATION_KEYS}
 APPLICATION_CREDENTIAL_KEYS = ("FEEDBACK_GITEA_TOKEN", "FEEDBACK_LLM_API_KEY")
-APPLICATION_ENVIRONMENT_KEYS = frozenset(REQUIRED_APPLICATION_KEYS + OPTIONAL_APPLICATION_KEYS)
+APPLICATION_ENVIRONMENT_KEYS = frozenset(
+    REQUIRED_APPLICATION_KEYS + OPTIONAL_APPLICATION_KEYS
+    + (SHIPMENT_EXPORT_MCP_KEY, SHIPMENT_EXPORT_MCP_GID_KEY))
 _APPLICATION_TOKEN = re.compile(r"[a-zA-Z0-9_-]{32,200}")
 _APPLICATION_CREDENTIAL = re.compile(r"[A-Za-z0-9_.:@+/=-]{8,256}")
 _APPLICATION_URL = re.compile(r"[A-Za-z0-9._~:/?#\[\]@!$&()*+,;=%-]{1,512}")
@@ -82,6 +88,8 @@ _OPTIONAL_VALUE_FORMATS = {
     "DAILYCHECK_MULTI_WAREHOUSE": re.compile(r"(?i:1|true|yes|on|0|false|no|off)"),
     "DAILYCHECK_ORDER_CHANGES": re.compile(r"(?i:1|true|yes|0|false|no)"),
     SHIPMENT_EXPORT_PROFILE_KEY: re.compile(re.escape(str(SHIPMENT_EXPORT_WEB_PROFILE))),
+    SHIPMENT_EXPORT_MCP_KEY: re.compile(r"true|false"),
+    SHIPMENT_EXPORT_MCP_GID_KEY: re.compile(r"[0-9]{1,5}"),
     "DAILYCHECK_WMS_HOST": re.compile(r"[A-Za-z0-9._:-]{1,255}"),
     "DAILYCHECK_WMS_PORT": re.compile(r"[0-9]{1,5}"),
     "DAILYCHECK_WMS_USER": re.compile(r"[A-Za-z0-9_.@/\\-]{1,128}"),
@@ -145,6 +153,13 @@ def parse_application_environment(raw: bytes) -> dict[str, str]:
         values[key] = body
     if any(key not in values for key in REQUIRED_APPLICATION_KEYS):
         raise ValueError("required application environment keys absent")
+    enabled = values.get(SHIPMENT_EXPORT_MCP_KEY) == "true"
+    if (enabled and (SHIPMENT_EXPORT_PROFILE_KEY not in values
+                     or SHIPMENT_EXPORT_MCP_GID_KEY not in values)
+            or not enabled and SHIPMENT_EXPORT_MCP_GID_KEY in values):
+        raise ValueError("MCP shipment export requires its protected profile and isolated GID")
+    if SHIPMENT_EXPORT_MCP_GID_KEY in values and not 1 <= int(values[SHIPMENT_EXPORT_MCP_GID_KEY]) <= 65535:
+        raise ValueError("invalid MCP shipment profile GID")
     return values
 
 
@@ -166,11 +181,106 @@ def shipment_export_web_gid(environment: dict[str, str], app_gid: int, *,
         return app_gid
     profile = protected_path(SHIPMENT_EXPORT_PROFILE_SOURCE, owner, anchor=anchor)
     info = profile.stat()
-    if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+    parent = profile.parent.lstat()
+    parent_mode = stat.S_IMODE(parent.st_mode)
+    parent_allowed = (parent.st_uid == owner and
+                      (parent_mode == 0o700 or parent_mode == 0o710 and parent.st_gid == app_gid))
+    if (not stat.S_ISDIR(parent.st_mode) or not parent_allowed
+            or not stat.S_ISREG(info.st_mode) or info.st_uid != owner or info.st_nlink != 1
             or info.st_gid in {0, app_gid} or stat.S_IMODE(info.st_mode) != 0o440
-            or stat.S_IMODE(profile.parent.stat().st_mode) != 0o700):
-        raise ValueError("protected shipment export profile and separate Web group required")
+            ):
+        raise ValueError("protected shipment profile path, owner, group or mode required")
     return info.st_gid
+
+
+def shipment_export_mcp_enabled(environment: dict[str, str]) -> bool:
+    """Require explicit protected opt-in and a dedicated MCP-only profile GID."""
+    enabled = environment.get(SHIPMENT_EXPORT_MCP_KEY) == "true"
+    if (enabled and (SHIPMENT_EXPORT_PROFILE_KEY not in environment
+                     or SHIPMENT_EXPORT_MCP_GID_KEY not in environment)
+            or not enabled and SHIPMENT_EXPORT_MCP_GID_KEY in environment):
+        raise ValueError("MCP shipment export requires its protected profile and isolated GID")
+    return enabled
+
+
+def shipment_export_mcp_gid(environment: dict[str, str], app_gid: int, web_gid: int) -> int | None:
+    if not shipment_export_mcp_enabled(environment):
+        return None
+    gid = int(environment[SHIPMENT_EXPORT_MCP_GID_KEY])
+    if gid in {0, app_gid, web_gid}:
+        raise ValueError("MCP shipment profile GID must be dedicated")
+    return gid
+
+
+def _shipment_profile_parent(owner: int, app_gid: int, *, anchor: Path | None) -> Path:
+    parent = protected_path(SHIPMENT_EXPORT_PROFILE_SOURCE.parent, owner, anchor=anchor)
+    info = parent.lstat()
+    mode = stat.S_IMODE(info.st_mode)
+    if (not stat.S_ISDIR(info.st_mode) or info.st_uid != owner
+            or not (mode == 0o700 or mode == 0o710 and info.st_gid == app_gid)):
+        raise ValueError("shipment profile directory must use an approved protected mode")
+    return parent
+
+
+def ensure_shipment_export_mcp_projection(environment: dict[str, str], app_gid: int, *,
+                                          owner: int = 0,
+                                          anchor: Path | None = None) -> dict | None:
+    """Atomically maintain the MCP-only root-owned read-only copy of the Web source."""
+    web_gid = shipment_export_web_gid(environment, app_gid, owner=owner, anchor=anchor)
+    mcp_gid = shipment_export_mcp_gid(environment, app_gid, web_gid)
+    if mcp_gid is None:
+        return None
+    parent = _shipment_profile_parent(owner, app_gid, anchor=anchor)
+    source = protected_path(SHIPMENT_EXPORT_PROFILE_SOURCE, owner, anchor=anchor)
+    source_before = source.lstat()
+    raw = read_protected(source, owner, anchor=anchor, private=False)
+    source_after = source.lstat()
+    if (not os.path.samestat(source_before, source_after) or not stat.S_ISREG(source_after.st_mode)
+            or source_after.st_nlink != 1 or stat.S_IMODE(source_after.st_mode) != 0o440
+            or source_after.st_gid != web_gid or len(raw) > 1_048_576):
+        raise ValueError("approved shipment source changed while projecting")
+    target = SHIPMENT_EXPORT_MCP_SOURCE
+    if target.parent != parent or not target.is_absolute():
+        raise ValueError("MCP shipment projection path is not approved")
+    try:
+        existing = target.lstat()
+    except FileNotFoundError:
+        existing = None
+    if existing is not None and (not stat.S_ISREG(existing.st_mode) or existing.st_uid != owner
+            or existing.st_gid != mcp_gid or existing.st_nlink != 1
+            or stat.S_IMODE(existing.st_mode) != 0o440):
+        raise ValueError("existing MCP shipment projection has unsafe identity")
+    source_sha = hashlib.sha256(raw).hexdigest()
+    if existing is None or hashlib.sha256(read_protected(
+            target, owner, anchor=anchor, private=False)).hexdigest() != source_sha:
+        fd, temporary = tempfile.mkstemp(prefix=".shipment-export-mcp-", dir=parent)
+        try:
+            os.fchown(fd, owner, mcp_gid)
+            os.fchmod(fd, 0o440)
+            with os.fdopen(fd, "wb", closefd=False) as stream:
+                stream.write(raw)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temporary, target)
+        except Exception:
+            try:
+                os.unlink(temporary)
+            except OSError:
+                pass
+            raise
+        finally:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+    result = target.lstat()
+    projected = read_protected(target, owner, anchor=anchor, private=False)
+    if (not stat.S_ISREG(result.st_mode) or result.st_uid != owner or result.st_gid != mcp_gid
+            or result.st_nlink != 1 or stat.S_IMODE(result.st_mode) != 0o440
+            or hashlib.sha256(projected).hexdigest() != source_sha):
+        raise ValueError("MCP shipment projection integrity check failed")
+    return {"path": str(target), "sha256": source_sha, "uid": owner,
+            "gid": mcp_gid, "mode": "0440", "source": str(source)}
 
 
 def application_runtime(python: Path) -> dict:
@@ -283,6 +393,9 @@ def render_unit(*, description: str, working_directory: str, environment_file: s
                 environment_lines: list[tuple[str, str]], read_write_paths: str,
                 inaccessible_paths: str, module: str, python: str, app_uid: int, app_gid: int,
                 application_role: str, application_inputs: tuple[str, ...] = (),
+                shipment_export_mcp: bool = False,
+                shipment_export_mcp_gid: int | None = None,
+                shipment_export_lock_gid: int | None = None,
                 admin_audit_log: Path | None = None,
                 exec_start_pre: tuple[str, ...] = (), unit_conditions: tuple[str, ...] = (),
                 user: int = 0, group: int = 0,
@@ -295,9 +408,32 @@ def render_unit(*, description: str, working_directory: str, environment_file: s
     if (allowed is None or len(set(application_inputs)) != len(application_inputs)
             or not set(application_inputs) <= set(allowed)):
         raise ValueError("invalid application input selection")
+    if application_role == "mcp" and (
+            shipment_export_mcp != (SHIPMENT_EXPORT_PROFILE_KEY in application_inputs)
+            or shipment_export_mcp != (shipment_export_mcp_gid is not None)
+            or shipment_export_mcp and app_gid != shipment_export_mcp_gid):
+        raise ValueError("MCP shipment projection requires its isolated protected GID")
+    # Production /etc/dailycheck-application is root:app_gid mode 0710. MCP keeps
+    # primary mcp_gid for the 0440 projection, and only the existing app group as
+    # a supplementary membership so routing-writes.lock stays reachable without
+    # widening directory mode, ACL, or Web-only profile access.
+    if shipment_export_mcp:
+        if (shipment_export_lock_gid is None
+                or shipment_export_lock_gid in {0, shipment_export_mcp_gid}
+                or type(shipment_export_lock_gid) is not int):
+            raise ValueError("MCP shipment projection requires the existing app lock group")
+        group_clause = f"--groups={shipment_export_lock_gid}"
+    else:
+        if shipment_export_lock_gid is not None:
+            raise ValueError("lock group is only valid with MCP shipment projection")
+        group_clause = "--clear-groups"
     profile_mount = ""
     if SHIPMENT_EXPORT_PROFILE_KEY in application_inputs:
-        profile_mount = f"BindReadOnlyPaths={SHIPMENT_EXPORT_PROFILE_SOURCE}:{SHIPMENT_EXPORT_WEB_PROFILE}\n"
+        source = (SHIPMENT_EXPORT_MCP_SOURCE if application_role == "mcp"
+                  else SHIPMENT_EXPORT_PROFILE_SOURCE)
+        target = (SHIPMENT_EXPORT_MCP_PROFILE if application_role == "mcp"
+                  else SHIPMENT_EXPORT_WEB_PROFILE)
+        profile_mount = f"BindReadOnlyPaths={source}:{target}\n"
     conditions = "".join(f"{line}\n" for line in unit_conditions)
     pretests = "".join(f"ExecStartPre={line}\n" for line in exec_start_pre)
     environment = "".join(f"Environment={key}={value}\n" for key, value in environment_lines)
@@ -305,7 +441,11 @@ def render_unit(*, description: str, working_directory: str, environment_file: s
     # application source default, while an empty value would alter it. The role
     # projection keeps app-only feedback/webhook credentials out of MCP units.
     application_environment = "".join(
-        f" {key}=${{{key}}}" for key in allowed if key in application_inputs)
+        f" {key}=${{{key}}}" for key in allowed if key in application_inputs
+        and not (application_role == "mcp" and key == SHIPMENT_EXPORT_PROFILE_KEY))
+    if application_role == "mcp" and shipment_export_mcp:
+        application_environment += (f" {SHIPMENT_EXPORT_PROFILE_KEY}="
+                                    f"{SHIPMENT_EXPORT_MCP_PROFILE}")
     if admin_audit_log is not None:
         if application_role != "app" or not re.fullmatch(r"/[a-zA-Z0-9_./-]+", str(admin_audit_log)):
             raise ValueError("invalid Web admin audit path")
@@ -337,7 +477,7 @@ InaccessiblePaths={inaccessible_paths}
 ReadWritePaths={read_write_paths}
 WorkingDirectory={working_directory}
 {environment}EnvironmentFile={environment_file}
-{profile_mount}{pretests}ExecStart=/usr/bin/env -i {exec_environment} /usr/bin/setpriv --reuid={app_uid} --regid={app_gid} --clear-groups --bounding-set=-all --inh-caps=-all --ambient-caps=-all --no-new-privs {python} -B -m {module}
+{profile_mount}{pretests}ExecStart=/usr/bin/env -i {exec_environment} /usr/bin/setpriv --reuid={app_uid} --regid={app_gid} {group_clause} --bounding-set=-all --inh-caps=-all --ambient-caps=-all --no-new-privs {python} -B -m {module}
 Restart={restart}
 [Install]
 WantedBy=multi-user.target
@@ -486,6 +626,10 @@ class ProtectedPipeline:
             read_protected(self.path("app_environment_file"), p.owner, anchor=p.anchor))
         shipment_export_web_gid(
             self.app_env, self.value["app_gid"], owner=p.owner, anchor=p.anchor)
+        shipment_export_mcp_gid(
+            self.app_env, self.value["app_gid"],
+            shipment_export_web_gid(self.app_env, self.value["app_gid"],
+                                     owner=p.owner, anchor=p.anchor))
 
     def _owned(self, candidate=None):
         active = deploy_state._native_owned(deploy_state.load_state(self.policy.location("directory")))
@@ -581,6 +725,8 @@ class ProtectedPipeline:
         release = self._release(candidate)
         app_env = getattr(self, "app_env", {})
         web_gid = shipment_export_web_gid(app_env, self.value["app_gid"], owner=p.owner, anchor=p.anchor)
+        mcp_shipment_export = shipment_export_mcp_enabled(app_env)
+        mcp_gid = shipment_export_mcp_gid(app_env, self.value["app_gid"], web_gid)
         access = self._candidate_access_log(promoted=promoted)
         config = {
             "environment_file": str(self.path("app_environment_file")),
@@ -593,7 +739,8 @@ class ProtectedPipeline:
         for unit, module, role in (
                 ("dailycheck-green.service", "gunicorn --workers 2 --bind 127.0.0.1:8091 --access-logfile " + str(access) + " app:create_app()", "app"),
                 ("dailycheck-green-mcp.service", "mcp_server --transport http --host 127.0.0.1 --port 5101", "mcp")):
-            settings = {**config, "app_gid": web_gid if role == "app" else self.value["app_gid"]}
+            settings = {**config, "app_gid": web_gid if role == "app" else
+                        mcp_gid if mcp_shipment_export else self.value["app_gid"]}
             if role != "app":
                 settings["admin_audit_log"] = None
             settings = self._candidate_role_settings(settings, role, promoted=promoted)
@@ -607,7 +754,14 @@ class ProtectedPipeline:
                 module=module,
                 python=str(self.python),
                 application_role=role,
-                application_inputs=tuple(key for key in APPLICATION_ROLE_KEYS[role] if key in app_env),
+                application_inputs=tuple(
+                    key for key in APPLICATION_ROLE_KEYS[role] if key in app_env
+                    and (key != SHIPMENT_EXPORT_PROFILE_KEY or role == "app"
+                         or mcp_shipment_export)),
+                shipment_export_mcp=mcp_shipment_export if role == "mcp" else False,
+                shipment_export_mcp_gid=mcp_gid if role == "mcp" else None,
+                shipment_export_lock_gid=(self.value["app_gid"]
+                                         if role == "mcp" and mcp_shipment_export else None),
                 **settings,
             )
 
@@ -638,6 +792,8 @@ class ProtectedPipeline:
         if git(p.location("repo"), "rev-parse", "HEAD") != candidate["manifest"]["group_sha"]:
             raise ValueError("service release differs from fenced G")
         self._prepare_access_log(promoted=False)
+        ensure_shipment_export_mcp_projection(
+            getattr(self, "app_env", {}), self.value["app_gid"], owner=p.owner, anchor=p.anchor)
         for unit, content in self._candidate_units(candidate):
             path = self.path("unit_directory") / unit
             previous = read_protected(path, p.owner, anchor=p.anchor, private=False)
