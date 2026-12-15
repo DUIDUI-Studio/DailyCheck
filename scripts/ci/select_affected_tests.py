@@ -118,6 +118,7 @@ MODULE_TEST_RULES["lightweight_release"] = {
         "scripts/prod_agent/lightweight_release_forge.py",
         "scripts/prod_agent/lightweight_release_forge_source.py",
         "scripts/prod_agent/lightweight_release_handover.py",
+        "scripts/prod_agent/lightweight_release_authority_upgrade.py",
         "scripts/prod_agent/lightweight_release_handover_baseline.py",
         "scripts/prod_agent/lightweight_release_handover_dependencies.py",
         "scripts/prod_agent/lightweight_release_issuer.py",

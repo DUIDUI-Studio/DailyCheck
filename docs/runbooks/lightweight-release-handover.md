@@ -185,3 +185,34 @@ PYTHON
 - 现场验收包括精确安装回读、原数据库与锁 inode、绿 writer 回收、蓝 Web/MCP 落点、
   首次维护差异证明与实际调用、断点重入和候选回退。随后按既有发布流程核对连续观察和
   linked 终态。隔离测试覆盖安装重入和差异证明，现场验证需走实际授权。
+
+## 已接管 VPS 的固定包升级
+
+已完成首次接管和 Worker 切换的主机使用独立的
+`scripts.prod_agent.lightweight_release_authority_upgrade` 工具。现有安装器只向空位置发布，
+Worker 切换工具只处理 SSH 入口。升级工具只原子交换固定 authority 目录，保留旧包目录供
+比对。固定 profile、现有 SSH 强制命令、批准和回写端口、锁 inode、请求记录和部署状态
+沿用原件。Mac 继续使用现有桥接包。
+
+从独立批准、root 控制的工具树，以 Linux root 和 `/usr/bin/python3 -I -B` 调用。
+受保护的本地 Git 库需要实际持有现装和新候选两个提交及根树。准备现装 version 2 安装清单
+及其原批准摘要、以及已提交的 Worker 切换回执摘要。先使用 `draft`、`--new-commit`
+和 `--new-tree` 生成新安装清单。其 stdout 中的 `manifest` 应按规范 JSON 原样保存为
+root 私有文件，由既有审批方核对并批准其 SHA-256。草案期间源树和安装内容不变。
+
+```sh
+/usr/bin/python3 -I -B -c 'import runpy,sys; sys.path.insert(0,sys.argv.pop(1)); runpy.run_module("scripts.prod_agent.lightweight_release_authority_upgrade",run_name="__main__")' \
+  '<reviewed-tool-root>' '<inspect|apply|readback>' --repo '<protected-local-git>' \
+  --old-manifest '<installed-manifest>' --old-sha256 '<approved-old-sha256>' \
+  --new-manifest '<reviewed-new-manifest>' --new-sha256 '<approved-new-sha256>' \
+  --ingress-receipt-sha256 '<committed-worker-receipt-sha256>'
+```
+
+先在现有派发端短时停止发起新的 Worker 会话，让在途尝试和回写结束并取得原 ACK。
+Web/MCP 和写入继续服务。待 `inspect` 通过，把批准的 `inspection_sha256` 作为
+`apply --inspection-sha256` 的附加输入。工具复用 engine、attempt 和 global 独占锁及
+writer 共享锁，验证终态、回写、当前路由、物理库、停订投影和确切旧/新 Git 闭包。profile、
+helper pin 或启动器发生变化时拒绝此升级方式。用 `readback` 确认新包在原路径、旧包在同
+父目录下的 `.fixed-authority-<approved-new-sha256>`，并复验固定解释器、启动器和进程边界，
+然后恢复现有派发。过程中遇到断点先做 `readback`；原包仍在固定路径时重新核对
+`inspect`。交换需要同一文件系统支持 Linux `renameat2(RENAME_EXCHANGE)`。

@@ -660,3 +660,80 @@ assert worker.origin == "reviewed"
 """
     for root in (repo, authority):
         subprocess.run([sys.executable, "-I", "-B", "-c", code, str(root), str(foreign.parent)], check=True)
+
+
+@pytest.mark.parametrize("failure", [None, "foreign escrow", "readback drift", "runtime drift"])
+def test_exact_authority_upgrade_exchange_preserves_profile_and_launcher(installation, failure):
+    import sys
+
+    from scripts.prod_agent import lightweight_release_authority_upgrade as upgrade
+
+    if sys.platform != "linux":
+        pytest.skip("requires Linux renameat2(RENAME_EXCHANGE)")
+    installation.prepare(lambda: None, verify_authority=lambda _: None)
+    pin = installation.authority.stat().st_ino
+    common = (installation.profile, installation.launcher)
+    updated = (0o444, b"verified-new-code")
+    name = "scripts/prod_agent/tool.py"
+    old_payload = {**installation.tree, handover.LAUNCHER_SOURCE: installation.launcher_data}
+    new_payload = {**old_payload, name: updated}
+    escrow = installation.authority.with_name("escrow")
+    updated_slot = handover.Installation(new_payload, b"fixture-profile", escrow, *common, anchor=installation.anchor)
+    old_escrow = handover.Installation(old_payload, b"fixture-profile", escrow, *common, anchor=installation.anchor)
+    updated_current = handover.Installation(
+        new_payload, b"fixture-profile", installation.authority, *common, anchor=installation.anchor)
+    unchanged = {file: (file.stat().st_ino, file.read_bytes()) for file in common}
+    reads = []
+
+    def verify_boundary():
+        reads.append("checked")
+        return failure == "readback drift" and len(reads) > 1
+
+    def verify_runtime(authority):
+        assert (authority / name).read_bytes() == updated[1]
+        if failure == "runtime drift" and authority == installation.authority:
+            raise ValueError("changed runtime")
+
+    if failure == "foreign escrow":
+        updated_slot._publish_tree()
+        (escrow / name).chmod(0o644)
+        (escrow / name).write_text("unexpected")
+    args = (installation, updated_slot, old_escrow, updated_current, verify_boundary, verify_runtime)
+    if failure:
+        with pytest.raises(ValueError, match="manifest differs|boundary changed|changed runtime"):
+            upgrade.install_upgrade(*args)
+        assert installation.readback()["authority"]
+        assert installation.authority.stat().st_ino == pin
+    else:
+        upgrade.install_upgrade(*args)
+        assert updated_current.readback()["authority"] and old_escrow.readback()["authority"]
+        assert escrow.stat().st_ino == pin
+    assert {file: (file.stat().st_ino, file.read_bytes()) for file in common} == unchanged
+
+
+def test_authority_upgrade_pins_both_git_packages_and_refuses_helper_changes(repo):
+    from scripts.prod_agent import lightweight_release_authority_upgrade as upgrade
+
+    original = dependency_files()
+    profile = {"pipeline": {"helpers": {name: sha256(original[name]) for name in HELPERS}}}
+
+    def approved(files):
+        head = commit(repo, files)
+        return {"authority_commit": head, "authority_tree": commit_tree(repo, head),
+                "files": {path: sha256(raw) for path, raw in {**original, **files}.items()}}
+
+    old = approved(original)
+    relay = "scripts/prod_agent/relay_v13.py"
+    new = approved({relay: b"# updated handoff\n"})
+    (repo / relay).write_bytes(b"# dirty bytes\n")
+    old_payload = handover.authority_payload(repo, old, profile)
+    new_payload = handover.authority_payload(repo, new, profile)
+    assert new_payload[relay][1] == b"# updated handoff\n"
+    upgrade.verify_packages(old_payload, new_payload)
+    with pytest.raises(ValueError, match="launcher"):
+        upgrade.verify_packages(old_payload, {**new_payload, handover.LAUNCHER_SOURCE: (0o555, b"other")})
+
+    helper = "scripts/blue_green/switch.sh"
+    altered = approved({relay: new_payload[relay][1], helper: b"# changes protected helper\n"})
+    with pytest.raises(ValueError, match="helper differs"):
+        handover.authority_payload(repo, altered, profile)

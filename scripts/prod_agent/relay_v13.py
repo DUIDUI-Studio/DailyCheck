@@ -5,6 +5,7 @@ import fcntl
 import hashlib
 import os
 import re
+import sqlite3
 import subprocess
 import tempfile
 import time
@@ -103,7 +104,7 @@ def _failure_snapshot(row):
             "at": row["finished_at"], "generation": failed["generation"], "outcome_id": failed["attempt"]}
 
 
-def _serving_predecessor(state, settled, baseline, writer, schema):
+def _serving_predecessor(state, settled, baseline, writer, schema, *, initial_writer=None):
     """Follow only demonstrably empty rejected attempts back to the serving writer."""
     row = state["worker_relay"]
     generation = state["generation"]
@@ -116,8 +117,9 @@ def _serving_predecessor(state, settled, baseline, writer, schema):
                 and failed["generation"] == generation and snapshot == _failure_snapshot(row)
                 and row.get("previous_deployed") == state["deployed"]
                 and evidence.get("schema") == schema and evidence.get("master") == writer["master"]
-                and all(recorded.get(key) == baseline[key] for key in
-                        ("sha", "tree", "settled_attempt", "receipt", "publication", "comment_id")),
+                and (not recorded if baseline is None else
+                     all(recorded.get(key) == baseline[key] for key in
+                         ("sha", "tree", "settled_attempt", "receipt", "publication", "comment_id"))),
                 "v13 predecessor failure chain changed")
         if row["phase"] == "rolled_back":
             _linked_report(state, failed, row)
@@ -131,8 +133,12 @@ def _serving_predecessor(state, settled, baseline, writer, schema):
                 and outcome["sha"] == failed["head"] and outcome["pr"] == failed["pr"]
                 and outcome["public_receipt"] == row["receipt"], "v13 empty rejection receipt changed")
         if writer["attempt"] == failed["attempt"]:
+            handed_over = row.get("v13_handover") == "complete"
             require(writer["color"] == "blue" and
-                    (recorded.get("color") == "blue" or row.get("v13_handover") == "complete"),
+                    (recorded.get("color") == "blue"
+                     or baseline is None and evidence.get("installed_resume_color") == "blue"
+                     or handed_over)
+                    and (initial_writer is None or not handed_over or evidence.get("predecessor") == initial_writer),
                     "v13 rejected attempt did not establish the serving blue writer")
             return row
         require(row.get("v13_handover") is None and evidence.get("predecessor") == writer,
@@ -285,12 +291,19 @@ class V13:
         self.config = installed_settings(server)
         self.dynamic = server.runtime_base != self.config["baseline"]
         self.baseline = None
-        if self.dynamic:
-            row = server.state().get("worker_relay") or {}
-            if row.get("target") == server.expected:
-                self.baseline = (row.get("v13") or {}).get("baseline")
+        self.installed_resume_color = None
+        expected = getattr(server, "expected", None)
+        row = server.state().get("worker_relay") if expected is not None else None
+        if row and row.get("target") == expected:
+            evidence = row.get("v13") or {}
+            if self.dynamic:
+                self.baseline = evidence.get("baseline")
                 require(isinstance(self.baseline, dict) and self.baseline.get("sha") == server.runtime_base,
                         "v13 admitted predecessor baseline is missing")
+            elif "installed_resume_color" in evidence:
+                require(self.config["baseline_color"] == "green" and evidence["installed_resume_color"] == "blue",
+                        "invalid installed v13 resume color")
+                self.installed_resume_color = "blue"
         self.paths = linux.paths(server.directory, self.config, anchor=server.fixture)
         self.master = Path(server.profile["pipeline"]["source_db"]) / "master.db"
         self.nginx = Path(server.profile["pipeline"]["nginx_conf"])
@@ -302,6 +315,16 @@ class V13:
         require(database_identity(self.master.parent, self.server.profile.get("external_warehouse_dbs"))
                 == self.server.profile["source_db_identity"], "v13 physical database identity changed")
         return linux.db_shape(self.master)
+
+    def prove_database(self):
+        """Verify the physical schema and the readable, consistent hold projection."""
+        schema = self.database()
+        try:
+            count = active_holds(self.master)
+        except sqlite3.Error as exc:
+            raise ValueError("v13 hold projection unavailable") from exc
+        require(count is not None and self.database() == schema, "v13 hold projection or schema changed")
+        return schema
 
     def route(self):
         color, layout = linux.nginx_identity(checked_file(
@@ -334,7 +357,7 @@ class V13:
     def baseline_color(self):
         if self.dynamic:
             return self.baseline["color"]
-        return self.config["baseline_color"]
+        return self.installed_resume_color or self.config["baseline_color"]
 
     def baseline_pins(self, color):
         plan = self.baseline if self.dynamic else self.config
@@ -393,6 +416,37 @@ class V13:
             stable = evidence.get("stable_baseline")
         return plan, predecessor["rollback_runtime"], stable
 
+    def _installed_predecessor(self, state, writer, schema):
+        from scripts.prod_agent.relay_vps import exact_remote
+
+        # The original settled release is anchored by the unchanged installed profile.
+        expected = target(self.server.profile.get("target"))
+        row = state["worker_relay"]
+        settled = row if row.get("target") == expected else state.get("worker_relay_history", {}).get(expected["attempt"], {})
+        deployed = state["deployed"]
+        observed = settled.get("observed") or {}
+        require(settled.get("target") == expected and settled.get("phase") == "settled"
+                and settled.get("fixture") is False and exact_remote(expected, settled.get("remote"))
+                and expected["head"] == self.server.runtime_base == deployed.get("sha")
+                and (expected["attempt"], expected["generation"], expected["pr"])
+                == (deployed.get("outcome_id"), deployed.get("generation"), deployed.get("pr"))
+                and set(observed) == {"sha", "route", "identity"}
+                and (observed["sha"], observed["route"]) == (expected["head"], "green")
+                and hex_id(observed["identity"], 64)
+                and settled.get("pr105_green_recipes") == self.config["green_baseline_recipes"]
+                and relay_git.git(self.server.seed, "rev-parse", expected["head"] + "^{tree}").strip().decode()
+                == expected["tree"],
+                "installed v13 settlement or pinned green recipes changed")
+        _linked_report(state, expected, settled)
+        initial_writer = {**writer, "attempt": expected["attempt"], "color": "green"}
+        previous = _serving_predecessor(state, settled, None, writer, schema, initial_writer=initial_writer)
+        proof = observed if previous is settled else previous.get("rollback_runtime") or {}
+        require(set(proof) == {"sha", "route", "identity"}
+                and (proof["sha"], proof["route"]) == (self.server.runtime_base, writer["color"])
+                and hex_id(proof["identity"], 64), "installed v13 predecessor lacks an exact route receipt")
+        return previous.get("v13_stable_rollback") or (
+            (previous.get("v13") or {}).get("stable_baseline") if previous is not settled else None)
+
     def admit(self, state, fd):
         linux.check_lock(self.paths["attempt"], fd, self.config["locks"]["attempt"])
         with linux.existing_lock(self.paths["global"], fcntl.LOCK_EX, self.config["locks"]["global"]):
@@ -400,7 +454,7 @@ class V13:
             allowed = {(state.get("deployed") or {}).get("outcome_id"),
                        (old.get("target") or {}).get("attempt")}
             writer = linux.writer_record(self.root, anchor=self.server.fixture)
-            schema = self.database()
+            schema = self.prove_database()
             require(writer["phase"] == "serving" and writer["color"] == self.route()
                     and writer["master"] == linux.inode(self.master)
                     and writer["database"] == self.server.profile["source_db_identity"],
@@ -413,6 +467,15 @@ class V13:
                 require(live == observed if previous_stable is None else stable == previous_stable,
                         "v13 predecessor live evidence drifted after settlement")
                 frozen["stable_baseline"] = stable
+            elif self.config["baseline_color"] == "green" and old.get("phase") in {"rejected", "rolled_back"}:
+                previous_stable = self._installed_predecessor(state, writer, schema)
+                if writer["color"] == "blue":
+                    self.installed_resume_color = frozen["installed_resume_color"] = "blue"
+                live, stable = self.server.runtime("previous", v13_adapter=self, stable=True)
+                if previous_stable is not None:
+                    require(stable == previous_stable, "installed v13 predecessor live evidence drifted")
+                if self.installed_resume_color:
+                    frozen["stable_baseline"] = stable
             else:
                 color = self.baseline_color
                 if color == "green":
@@ -515,7 +578,7 @@ class V13:
                 "handover did not restore the same B on blue")
         linux.save_writer(self.root, current)
         evidence = {}
-        if self.dynamic:
+        if not self.server.fixture:
             checked, evidence["v13_stable_rollback"] = self.server.runtime("blue", stable=True)
             require(checked == proof, "v13 baseline process changed during handover")
         self.server._set(v13_handover="complete", rollback_runtime=proof, **evidence)
@@ -523,7 +586,7 @@ class V13:
 
     def _open_blue(self, data):
         with linux.existing_lock(self.paths["writers"], fcntl.LOCK_EX, self.config["locks"]["writers"]):
-            require(self.database() == data["schema"] and active_holds(self.master) is not None,
+            require(self.prove_database() == data["schema"],
                     "drained v13 database is not compatible")
             linux.save_writer(self.root, self._record(data, "boot", "blue"))
 
@@ -587,6 +650,16 @@ class V13:
             time.sleep(0.2)
         self._units(color, pins, running=True)
 
+    @contextmanager
+    def candidate_baseline(self, fd):
+        with self.control(fd) as (row, data, _):
+            require(not row["journal"] and self.route() == "blue"
+                    and linux.writer_record(self.root, anchor=self.server.fixture) == self._record(data, "serving", "blue")
+                    and self.server.runtime("blue") == row["rollback_runtime"],
+                    "v13 candidate lost the compatible serving B")
+            yield
+            require(self.prove_database() == data["schema"], "v13 candidate changed the database")
+
     def prepare_stage(self, name, callback):
         fd = ds.process_lock_fd()
         if name == "promote":
@@ -604,7 +677,8 @@ class V13:
             return
         with self.control(fd) as (row, data, global_fd):
             require(self.route() == "blue" and linux.writer_record(self.root, anchor=self.server.fixture)
-                    == self._record(data, "serving", "blue"), "v13 preview must keep serving blue")
+                    == self._record(data, "serving", "blue") and self.prove_database() == data["schema"],
+                    "v13 preview must keep serving compatible blue")
             callback(global_fd)
 
     def _switch(self, color, fd, global_fd):
@@ -660,7 +734,7 @@ class V13:
             linux.save_writer(self.root, self._record(data, "closed", color))
             self._drain(("blue", "green"), fd, global_fd)
             with linux.existing_lock(self.paths["writers"], fcntl.LOCK_EX, self.config["locks"]["writers"]):
-                require(self.database() == data["schema"] and active_holds(self.master) is not None,
+                require(self.prove_database() == data["schema"],
                         "drained v13 database is not compatible")
                 linux.save_writer(self.root, self._record(data, "boot", color))
             self._start(color, pins, fd, global_fd)

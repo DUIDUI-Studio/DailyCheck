@@ -81,11 +81,15 @@ class Application(http.server.BaseHTTPRequestHandler):
         self.wfile.write(payload)
 
     def do_POST(self):
-        assert color == "green" and role == "web" and self.path == "/synthetic-write"
+        assert role == "web" and (color, self.path) in {
+            ("green", "/synthetic-write"), ("blue", "/synthetic-blue-write")}
         assert os.environ["DRY_RUN"] == "false"
+        if self.path == "/synthetic-blue-write":
+            assert (root / "routing.lock").read_text() == "enabled\\n"
         with sqlite3.connect(master) as db:
-            db.execute("INSERT INTO business_rows VALUES ('committed while green')")
-        (root / "green-wrote").touch()
+            db.execute("INSERT INTO business_rows VALUES (?)", ("committed while " + color,))
+        if color == "green":
+            (root / "green-wrote").touch()
         self.reply(200)
 
     def do_GET(self):
@@ -1309,12 +1313,36 @@ def test_linux_consecutive_fixed_releases_use_the_settled_predecessor(
             LIGHTWEIGHT_STATE_PATH.unlink()
 
 
+def linked_installed_baseline(profile, data):
+    from scripts.prod_agent import relay_publication
+    from tests.test_lightweight_release_handover import settlement
+
+    state, original = settlement.__wrapped__()
+    base = data["runtime_base"]
+    previous = {**data["target"], "attempt": PREVIOUS, "generation": 1, "head": base,
+                "base": original["base"], "tree": literal_tree(Path(profile["seed"]), base)[0]}
+    outcome = state["outcomes"][original["attempt"]]
+    outcome.update(attempt_id=PREVIOUS, generation=1, sha=base, pr=previous["pr"],
+                   deployment={**outcome["deployment"], "pr": previous["pr"]})
+    relay_publication.freeze(outcome)
+    saved = state["publications"][original["attempt"]]
+    row = state["worker_relay"]
+    row.update(target=previous, observed={**row["observed"], "sha": base},
+               remote={**row["remote"], **{key: previous[key] for key in ("head", "pr_id", "pr_node")}, "main": base})
+    state.update(generation=1, deployed={"generation": 1, "sha": base, "pr": previous["pr"], "outcome_id": PREVIOUS},
+                 outcomes={PREVIOUS: outcome}, publications={})
+    projected = relay_publication.projection(state, previous, row)
+    state["publications"][PREVIOUS] = {**saved, "generation": 1, "binding_sha256": previous["source"],
+                                      "payload_sha256": outcome["payload_sha256"], "relay_outcome": projected["outcome"]}
+    row["pr105_green_recipes"] = profile["v13_transition"]["green_baseline_recipes"]
+    return state, previous
+
+
 def test_gen67_shipment_profiles_on_first_fixed_handover(monkeypatch, installed_authority):
     import re
 
     from scripts.prod_agent import lightweight_release_handover as handover
-    from scripts.prod_agent import relay_publication
-    from tests.test_lightweight_release_handover import fixture_site, settlement
+    from tests.test_lightweight_release_handover import fixture_site
 
     with TemporaryDirectory(dir="/var/lib", prefix="v13-gen67-handover-") as name, ExitStack() as cleanup:
         root = Path(name)
@@ -1351,23 +1379,9 @@ def test_gen67_shipment_profiles_on_first_fixed_handover(monkeypatch, installed_
                       f"{native_pipeline.SHIPMENT_EXPORT_MCP_KEY}='true'\n"
                       f"{native_pipeline.SHIPMENT_EXPORT_MCP_GID_KEY}='{mcp_gid}'\n")
         # Gen67 enabled MCP order changes by the linked release, independently of the Web env.
-        state, original = settlement.__wrapped__()
+        state, previous = linked_installed_baseline(profile, data)
         base = data["runtime_base"]
-        previous = {**data["target"], "attempt": PREVIOUS, "generation": 1, "head": base,
-                    "base": original["base"], "tree": literal_tree(Path(profile["seed"]), base)[0]}
-        outcome = state["outcomes"][original["attempt"]]
-        outcome.update(attempt_id=PREVIOUS, generation=1, sha=base, pr=previous["pr"],
-                       deployment={**outcome["deployment"], "pr": previous["pr"]})
-        relay_publication.freeze(outcome)
-        saved = state["publications"][original["attempt"]]
         row = state["worker_relay"]
-        row.update(target=previous, observed={**row["observed"], "sha": base},
-                   remote={**row["remote"], **{key: previous[key] for key in ("head", "pr_id", "pr_node")}, "main": base})
-        state.update(generation=1, deployed={"generation": 1, "sha": base, "pr": previous["pr"], "outcome_id": PREVIOUS},
-                     outcomes={PREVIOUS: outcome}, publications={})
-        projected = relay_publication.projection(state, previous, row)
-        state["publications"][PREVIOUS] = {**saved, "generation": 1, "binding_sha256": previous["source"],
-                                          "payload_sha256": outcome["payload_sha256"], "relay_outcome": projected["outcome"]}
 
         unit_dir = Path(pipeline["unit_directory"])
         greens = {}
@@ -1442,3 +1456,201 @@ def test_gen67_shipment_profiles_on_first_fixed_handover(monkeypatch, installed_
         with preflight.locked() as fds:
             with pytest.raises(ValueError, match="shipment profile mount differs"):
                 preflight.prove(fds)
+
+
+def test_first_installed_blue_survives_empty_rejection_and_releases_with_active_hold(
+    monkeypatch, installed_authority,
+):
+    with TemporaryDirectory(dir="/var/lib", prefix="v13-empty-first-") as name, ExitStack() as cleanup:
+        root = Path(name)
+        profile, first, unused = serve_fixture(root, monkeypatch, "green", installed_authority)
+        cleanup.callback(LIGHTWEIGHT_STATE_PATH.unlink, missing_ok=True)
+        shutil.rmtree(unused.parent)
+        installed, profile["target"] = linked_installed_baseline(profile, first)
+        save_file(LIGHTWEIGHT_STATE_PATH, profile)
+        first["profile_sha256"] = sha(LIGHTWEIGHT_STATE_PATH)
+        manager = ProcessManager(root, profile, monkeypatch)
+        cleanup.callback(manager.close)
+        ds.save_state(manager.state, installed)
+        routing = root / "routing.lock"
+        routing.write_text("enabled\n")
+        routing_pin = inode(routing)
+        base = first["runtime_base"]
+        master = Path(profile["pipeline"]["source_db"]) / "master.db"
+        physical = inode(master)
+        with closing(sqlite3.connect(master)) as db, db:
+            db.execute("INSERT INTO item_routing_stockout_state VALUES (7, 1, 2)")
+            db.execute("INSERT INTO item_routing_stockout_events VALUES (7, 'pause', 7, 1, 2, 'fixture')")
+        for unit in UNITS["green"]:
+            manager.start(unit, base)
+
+        code = root / "checkout"
+        engine = LightweightReleaseEngine(LIGHTWEIGHT_STATE_PATH)
+        facts = {"offline": "verified CI facts"}
+        original_prepare = relay_pipeline.RelayPipeline.prepare
+        stage = None
+
+        def spawn(_server, fd, sealed):
+            nonlocal stage
+            stage = os.fork()
+            if stage == 0:
+                try:
+                    server = Server(LIGHTWEIGHT_STATE_PATH, local=True, release_data=Server._read_release_data_fd(sealed))
+                    os.close(sealed)
+                    server.minimum = 1
+                    server.run_stages(fd)
+                    os._exit(0)
+                except BaseException:
+                    (root / "stage.error").write_text(traceback.format_exc())
+                    os._exit(70)
+
+        def fetch(store, expected, **settings):
+            assert not settings
+            subprocess.run(
+                ["/usr/bin/git", "-C", str(store), "-c", "protocol.file.allow=always", "fetch",
+                 "--no-tags", str(code), expected["base"] + ":refs/relay/base",
+                 expected["head"] + ":refs/relay/head"], env=SYSTEM_ENV, check=True, capture_output=True)
+            return True
+
+        def select(number, attempt):
+            git(code, "checkout", "-b", f"synthetic-{number}", base)
+            (code / "README.md").write_text(f"distinct candidate {number}\n")
+            git(code, "commit", "-am", f"candidate {number}")
+            return {**first, "target": {
+                **first["target"], "attempt": attempt * 32, "generation": number,
+                "head": git(code, "rev-parse", "HEAD").decode().strip(),
+                "tree": git(code, "rev-parse", "HEAD^{tree}").decode().strip(),
+            }}
+
+        def admit(data, *, claim=False):
+            if claim:
+                data.update(ci=digest(facts), verified_receipt_sha256=digest(facts))
+            permit = manager.permit(data)
+            server = Server(LIGHTWEIGHT_STATE_PATH, local=True, release_data=data)
+            with engine._fetch(server.expected, base) as fetched:
+                authorize = (lambda: record_started_release(permit, data, facts, monkeypatch)) if claim else lambda: None
+                assert server.admit_local(fetched, authorize=authorize)["phase"] == "accepted"
+            return server, permit
+
+        def reap():
+            nonlocal stage
+            _, status = os.waitpid(stage, 0)
+            stage = None
+            return status
+
+        def cleanup_child():
+            if stage is not None:
+                os.kill(stage, signal.SIGTERM)
+                reap()
+            for key in (ds.ATTEMPT_ENV, ds.ATTEMPT_FD_ENV, "DAILYCHECK_DEPLOY_STATE_DIR"):
+                os.environ.pop(key, None)
+
+        cleanup.callback(cleanup_child)
+        monkeypatch.setattr(relay_git, "fetch", fetch)
+        monkeypatch.setattr(Server, "_spawn_stage", spawn)
+        with monkeypatch.context() as old:
+            def old_prepare(pipeline, _repo):
+                with pipeline._routing_switch_guard("candidate"):
+                    pytest.fail("obsolete fence accepted enabled writes")
+            old.setattr(relay_pipeline.RelayPipeline, "prepare", old_prepare)
+            rejected, permit = admit(first, claim=True)
+            assert reap() == 0, manager.diagnostics()
+        assert relay_pipeline.RelayPipeline.prepare is original_prepare
+        assert rejected.status()["routing_block"]["reason"] == "writer_unfenced"
+        saved = ds.load_state(manager.state)
+        row = saved["worker_relay"]
+        assert row["phase"] == "rejected" and row["failed_stage"] == "candidate" and row["journal"] == []
+        assert row["v13_handover"] == "complete" and row["rollback_runtime"]["route"] == "blue"
+        assert relay_v13.linux.writer_record(root / FENCE_DIR)["attempt"] == rejected.expected["attempt"]
+        # The old installed build did not persist stable rollback evidence here.
+        row.pop("v13_stable_rollback")
+        ds.save_state(manager.state, saved)
+
+        from types import SimpleNamespace
+
+        from scripts.prod_agent.lightweight_release_engine import LocalWorker
+
+        worker = LocalWorker(engine, permit, 41, None)
+        public_pr = {"id": rejected.expected["pr_id"], "node_id": rejected.expected["pr_node"],
+                     "head": {"sha": rejected.expected["head"]}, "merged": False}
+        reader = SimpleNamespace(get=lambda path: public_pr if path == worker.pr else {"object": {"sha": base}})
+        monkeypatch.setattr(LocalWorker, "client", lambda *args: (reader, None))
+        monkeypatch.setattr(LocalWorker, "remote", lambda *args, **kwargs: {"main": base})
+        notice = engine._publish_terminal(worker, permit, rejected, rejected.status())
+        assert notice["outcome"] == "failure" and notice["phase"] == "rejected"
+        assert notice["result"]["evidence"].startswith(f"rejected {base} {row['receipt']} ")
+        save_file(engine._driver_record(ATTEMPT, "notice"), notice)
+        ack = {**notice["result"], "ticket_id": permit["ticket"], "checkpoint_id": "synthetic-checkpoint",
+               "duplicate": False, "made_due": True}
+        save_file(engine._driver_record(ATTEMPT, "ack"), ack)
+        with closing(engine._claims(read_only=True)) as con:
+            assert engine._pending_delivery(con) is None
+
+        assert subprocess.check_output(
+            ["curl", "-fsS", "-X", "POST", "http://127.0.0.1:8080/synthetic-blue-write"]) == b"{}"
+        unstarted = select(3, "c")
+        with monkeypatch.context() as paused:
+            paused.setattr(Server, "_spawn_stage", lambda *args: None)
+            empty, _ = admit(unstarted)
+        empty.recover_v13(lambda: False)
+        assert empty.status()["journal"] == []
+        assert relay_v13.linux.writer_record(root / FENCE_DIR)["attempt"] == rejected.expected["attempt"]
+
+        following = select(4, "d")
+        manager.permit(following)
+        next_server = Server(LIGHTWEIGHT_STATE_PATH, local=True, release_data=following)
+        snapshot = ds.load_state(manager.state)
+        forged = ds.load_state(manager.state)
+        forged["outcomes"][ATTEMPT]["public_receipt"] = "10000000-0000-4000-8000-000000000099"
+        ds.save_state(manager.state, forged)
+        with engine._fetch(next_server.expected, base) as fetched:
+            with pytest.raises(ValueError, match="empty rejection receipt changed"):
+                next_server.admit_local(fetched, authorize=lambda: pytest.fail("forged original receipt reached authority"))
+        ds.save_state(manager.state, snapshot)
+        blue = manager.units / UNITS["blue"][0]
+        pinned_recipe = blue.read_bytes()
+        blue.write_bytes(pinned_recipe + b"# unauthorized blue drift\n")
+        try:
+            with engine._fetch(next_server.expected, base) as fetched:
+                with pytest.raises(ValueError, match="unit recipe changed"):
+                    next_server.admit_local(fetched, authorize=lambda: pytest.fail("blue recipe drift reached authority"))
+        finally:
+            blue.write_bytes(pinned_recipe)
+        with closing(sqlite3.connect(master)) as db, db:
+            db.execute("DELETE FROM item_routing_stockout_events")
+        with engine._fetch(next_server.expected, base) as fetched:
+            with pytest.raises(ValueError, match="hold projection and audit disagree"):
+                next_server.admit_local(fetched, authorize=lambda: pytest.fail("unreadable hold reached authority"))
+        assert ds.load_state(manager.state) == snapshot
+        with closing(sqlite3.connect(master)) as db, db:
+            db.execute("INSERT INTO item_routing_stockout_events VALUES (7, 'pause', 7, 1, 2, 'fixture')")
+
+        (root / "fail-observation").touch()
+        failed, _ = admit(following)
+        wait_for(lambda: ((ds.load_state(manager.state)["worker_relay"].get("journal") or [{}])[-1]
+                          .get("stage") == "observe"), context=manager.diagnostics)
+        subprocess.run(["curl", "-fsS", "-X", "POST", "http://127.0.0.1:8080/synthetic-write"], check=True)
+        wait_for(lambda: (root / "interrupted").exists(), context=manager.diagnostics)
+        assert os.WTERMSIG(reap()) == signal.SIGKILL
+        failed.recover_v13(lambda: pytest.fail("rollback cannot restart the candidate"))
+        rolled_back = link_result(failed, success=False, comment_id=18)
+        assert rolled_back["phase"] == "rolled_back" and rolled_back["rollback_runtime"]["route"] == "blue"
+        assert rolled_back["v13"]["installed_resume_color"] == "blue"
+        assert failed.runtime("blue")["sha"] == base
+        (root / "fail-observation").unlink()
+
+        final, _ = admit(select(5, "e"))
+        assert reap() == 0, manager.diagnostics()
+        assert final.status()["phase"] == "verified"
+        assert link_result(final, success=True, comment_id=19)["phase"] == "settled"
+        state = ds.load_state(manager.state)
+        assert state["publications"][PREVIOUS] == installed["publications"][PREVIOUS]
+        assert state["worker_relay_history"][ATTEMPT] == row
+        assert engine._read_delivery_file(engine._driver_record(ATTEMPT, "ack")) == ack
+        assert sha(LIGHTWEIGHT_STATE_PATH) == first["profile_sha256"] and inode(master) == physical
+        assert routing.read_text() == "enabled\n" and inode(routing) == routing_pin
+        with closing(sqlite3.connect(master)) as db:
+            assert db.execute("SELECT * FROM item_routing_stockout_state").fetchall() == [(7, 1, 2)]
+            assert db.execute("SELECT * FROM item_routing_stockout_events").fetchall() == [(7, "pause", 7, 1, 2, "fixture")]
+            assert db.execute("SELECT note FROM business_rows ORDER BY rowid").fetchall() == [
+                ("before",), ("committed while blue",), ("committed while green",)]

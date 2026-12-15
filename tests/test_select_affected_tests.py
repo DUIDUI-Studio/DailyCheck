@@ -357,6 +357,7 @@ def test_mapping_audit_reports_unknown_without_running_code(tmp_path):
     ("scripts/prod_agent/lightweight_release_forge.py", "tests/test_lightweight_release_forge.py"),
     ("scripts/prod_agent/lightweight_release_forge_source.py", "tests/test_lightweight_release_forge.py"),
     ("scripts/prod_agent/lightweight_release_handover.py", "tests/test_lightweight_release_handover.py"),
+    ("scripts/prod_agent/lightweight_release_authority_upgrade.py", "tests/test_lightweight_release_handover.py"),
     ("scripts/prod_agent/lightweight_release_handover_baseline.py", "tests/test_lightweight_release_engine.py"),
     ("scripts/prod_agent/lightweight_release_handover_dependencies.py", "tests/test_lightweight_release_handover.py"),
     ("scripts/prod_agent/lightweight_release_issuer.py", "tests/test_lightweight_release_issuer_instruction.py"),

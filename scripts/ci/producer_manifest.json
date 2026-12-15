@@ -12,7 +12,7 @@
     "scripts/ci/permission_coverage.py": "aa116c15bc340cccea48e12e889c31106f13ddcd",
     "scripts/ci/pytest_evidence.py": "b6d4d3baf47dddf605792c3e6040e5b2c867fe26",
     "scripts/ci/pytest_summary.py": "4a5abc5d1a174c697508688103cddefdd049e5b9",
-    "scripts/ci/select_affected_tests.py": "9e1c61937073f6fa283159ed5e4922c83dc017fb",
+    "scripts/ci/select_affected_tests.py": "f204b6acbf69261fbadbe039c1e5537074017642",
     "scripts/ci/trusted_producer.py": "19dd6a3204ee38ca7616479cbdd6da4c56fb09e1",
     "scripts/dev_smoke_t11_e2e.py": "4be5629cffe7e33ab4c82fa0d1e37f6ea59c8c40",
     "scripts/hosting.py": "76d3c0fd14a67be3a1a731c927ce08daef5aefdc",

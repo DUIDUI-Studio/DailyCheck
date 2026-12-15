@@ -519,12 +519,20 @@ class RelayPipeline(ProtectedPipeline):
             })
 
     def prepare(self, repo):
-        if self.server.v13:
-            from scripts.prod_agent.relay_v13 import no_migration
-            no_migration(repo, self.server.expected)
         candidate = self._owned()
-        with self._routing_switch_guard("candidate"):
-            self._candidate_routing_proof()
+        if self.server.v13:
+            from scripts.prod_agent.relay_v13 import V13, no_migration
+
+            no_migration(repo, self.server.expected)
+            with V13(self.server).candidate_baseline(ds.process_lock_fd()):
+                self._candidate_routing_proof()
+                self._prepare_release(repo, candidate)
+        else:
+            with self._routing_switch_guard("candidate"):
+                self._candidate_routing_proof()
+            self._prepare_release(repo, candidate)
+
+    def _prepare_release(self, repo, candidate):
         self._admin_audit_log()
         expected = self.server.expected
         require(repo == self.policy.location("repo"), "wrong protected source store")
@@ -1025,7 +1033,7 @@ def live_route(server, role, *, v13_adapter=None, stable=False):
                 "protected shipment export inputs changed during observation")
         require(database_identity(source_db, external) == db_identity, "approved DB identity changed")
         if v13:
-            schema = adapter.database()
+            schema = adapter.prove_database()
             if current.get("target") == server.expected and current.get("v13"):
                 require(schema == current["v13"]["schema"], "v13 schema changed since admission")
         for row in processes:
