@@ -22,7 +22,7 @@ PR 正文完全不参与来源判定。安装时一次指定现有正式注册�
 
 1. `Server._admit()` 在调用 `authorize` 时已持有独占 `.state.lock`，固定签发进程必须取得同一文件的共享锁。执行器在进入 `admit_local` 前取得新的只读 preflight grant。锁内沿用此客户端，复验 GitHub 证据和实时批准，并核对 grant 的时效。嵌套启动 auth 将拒绝。
 2. 固定入口的两个 `source()` 调用点和 `source_admin` 的 `binding_source` 需接上述读口。保留 VPS 私有 `worker_state` 用于原启动、结算及凭据摘要防重记录。若构造器仍要求 `worker_binding` 路径，可以保留现有私有目录，固定入口无需在该目录安装每次绑定。
-3. 新签发每次均需有效且未暂停的批准。固定 `dailycheck-release-fixed evidence` 仅凭原启动声明、终态记录、已关联回执和实时路由提供证据，许可目录中的当前文件被撤回也可读取。仍为 `armed`、`settlement_pending` 或报告未关联时，终态端口返回未确认。已发写入或响应不明时保留持久意图和围栏，也不得重发。许可撤销或失效后的未结算写入，需要另有已授权的受保护只读对账入口，才能继续证实原动作的结果。
+3. 新签发每次均需有效且未暂停的批准。固定 `dailycheck-release-fixed evidence` 仅凭原启动声明、终态记录、已关联回执和实时路由提供证据，许可目录中的当前文件被撤回也可读取。仍为 `armed`、`settlement_pending` 或报告未关联时，终态端口返回未确认。已发写入或响应不明时保留持久意图和围栏，也不得重发。已明确未发写请求的回退，以及原合并意图对账，可使用固定公共读口核对仓库、精确 PR 和 main，无需新签发。评论写意图不明或仍缺关联报告的尝试继续等待安全对账。
 4. 两个 VPS launcher 从 `/opt/dailycheck-relay/fixed-authority` 导入。安装方按经审核的 authority 闭包取得并固定这些 launcher 的字节。
 
 ## VPS 私有安装配置

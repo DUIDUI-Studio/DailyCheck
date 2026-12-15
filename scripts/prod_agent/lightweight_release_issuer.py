@@ -375,13 +375,15 @@ class Issuer:
             approval, permit, binding = self.approved(attempt)
             self.github.check(permit)
             expected = projection(permit, binding)
-            require(canonical(self.vps("stage", {"request_id": attempt})) == canonical(expected),
-                    "independent VPS admission differs")
+            if self.vps is not None:
+                require(canonical(self.vps("stage", {"request_id": attempt})) == canonical(expected),
+                        "independent VPS admission differs")
             publish_once(self.permits, path.name, permit, self.anchor)
             publish_once(self.bindings, path.name, {"attempt": attempt, **asdict(binding)}, self.anchor)
 
-            require(canonical(self.vps("verify", {"request_id": attempt})) == canonical(expected),
-                    "VPS admission changed")
+            if self.vps is not None:
+                require(canonical(self.vps("verify", {"request_id": attempt})) == canonical(expected),
+                        "VPS admission changed")
             self.github.check(permit)
             if self.github.find(permit, int(self.clock()))["status"] != "dispatch_unknown":
                 return {"status": "dispatch_conflict"}

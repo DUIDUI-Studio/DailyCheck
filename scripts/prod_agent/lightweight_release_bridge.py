@@ -1,6 +1,7 @@
 """Installed owner launcher and fixed-command transport for the release bridge."""
 from __future__ import annotations
 
+import hashlib
 import http.client
 import os
 import re
@@ -101,7 +102,7 @@ def owner_message(mode, value):
 
 
 class FixedSSH:
-    """Existing operator SSH restrictions, with no caller-defined command or options."""
+    """Use the existing Worker identity and its exact ForceCommand."""
 
     def __init__(self, endpoint, *, anchor=None):
         require(isinstance(endpoint, dict) and set(endpoint) ==
@@ -120,11 +121,13 @@ class FixedSSH:
         identity = checked_file(self.endpoint["identity"], anchor=self.anchor)
         hosts = checked_file(self.endpoint["known_hosts"], anchor=self.anchor)
         require(identity != hosts, "separate SSH identity and host pin required")
+        require(all(not any(char in '%$"\\\r\n' for char in str(path)) for path in (identity, hosts)),
+                "invalid literal SSH pin path")
         process = subprocess.Popen([
             "/usr/bin/ssh", "-F", "/dev/null", "-T", "-p", str(self.port), "-i", str(identity),
             "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none", "-o", "BatchMode=yes",
-            "-o", "StrictHostKeyChecking=yes", "-o", f"UserKnownHostsFile={hosts}",
-            "-o", "GlobalKnownHostsFile=/dev/null", "-o", "ForwardAgent=no",
+            "-o", "StrictHostKeyChecking=yes", "-o", f'UserKnownHostsFile="{hosts}"',
+            "-o", "GlobalKnownHostsFile=/dev/null", "-o", "UpdateHostKeys=no", "-o", "ForwardAgent=no",
             "-o", "ClearAllForwardings=yes", "-o", "ConnectTimeout=4",
             "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=2",
             "--", self.destination, SESSION_COMMAND,
@@ -408,7 +411,7 @@ class Owner:
         require(work_v2 is None or anchor is not None, "work-v2 test replacement requires a fixture anchor")
         self.work_v2 = work_v2 if work_v2 is not None else lucy.WorkV2()
         self.github = github
-        self.worker_sign = None
+        self.live_approval = None
 
     def _directory(self, key):
         directory = protected_path(Path(self.profile[key]), os.geteuid(), anchor=self.anchor, private=True)
@@ -446,6 +449,14 @@ class Owner:
         protected_path(path, os.geteuid(), anchor=self.anchor)
         require(Path.cwd() == path, "start the bridge from the registered owner's workspace")
 
+    def release_facts(self, pr):
+        require(positive(pr), "exact PR number required")
+        session = secrets.token_hex(16)
+        with FixedSSH(self.profile["operator_ssh"], anchor=self.anchor).session() as channel:
+            channel.send(frame(session, 0, "facts", {"pr": pr}))
+            _, facts = unpack(channel.recv(12), session, 1, ("facts_reply",))
+        return facts
+
     def read_original_terminal(self, permit, *, run_id=None):
         """Recover only a previously started terminal; this session has no write callbacks."""
         permit = request.validate_permit(permit)
@@ -482,6 +493,22 @@ class Owner:
                                          report_status=report, report_actor_id=self.profile["report_actor_id"])
         return {"status": "terminal_read_only", "phase": status["phase"], "outcome": result["outcome"]}
 
+    def approval_verdict(self, query):
+        if self.live_approval is None:
+            require(self.anchor is not None, "original Lucy approval source is unavailable")
+            return self.bridge().approval_verdict(query)
+        from scripts.prod_agent.lightweight_release_issuer import protected_approval
+
+        owner_message("approval", query)
+        attempt = query["attempt"]
+        approval = self.live_approval(attempt)
+        now = int(time.time())
+        permit = protected_approval(approval, attempt, now)
+        bound_message("approval", query, permit)
+        require(permit == self.permit(attempt) and approval["owner"] == self.profile["owner"],
+                "original Lucy release approval differs")
+        return {**query, "active": True, "paused": False, "checked_at": now}
+
     def run(self, attempt, *, receipt_only=False, started_only=False):
         require(hex_id(attempt, 32), "invalid owner request ID")
         local = self.bridge()
@@ -496,7 +523,7 @@ class Owner:
             permit = entry["permit"]
         else:
             permit = self.permit(attempt)
-            verdict = local.approval_verdict(approval_query(permit))
+            verdict = self.approval_verdict(approval_query(permit))
             require(verdict["active"] and not verdict["paused"], "Lucy approval or wait is inactive")
         require(binding.ticket_id == permit["ticket"] and binding.owner == self.profile["owner"],
                 "owner release binding differs from the permit")
@@ -535,16 +562,6 @@ def owner_session(owner, channel, permit, binding, *, ack_only=False, started_on
     opening = {"mode": "ack-only" if ack_only else "started-only" if started_only else "run", "permit": permit,
                **{key: val for key, val in identity.items() if key != "version"}}
     channel.send(frame(session, 0, "open", opening))
-    if not ack_only and owner.worker_sign is not None:
-        from scripts.prod_agent.lightweight_release_source_operator import session_request
-
-        kind, challenge = unpack(channel.recv(12), session, 0, ("worker-challenge", "finish"))
-        if kind == "finish":
-            require(challenge == {"status": "unknown"}, "unexpected unsigned session result")
-            return challenge
-        require(set(challenge) == {"nonce"} and hex_id(challenge["nonce"], 32), "invalid VPS Worker challenge")
-        signature = owner.worker_sign(session_request(session, opening, challenge["nonce"]))
-        channel.send(frame(session, 0, "worker-proof", {**challenge, "signature": signature}))
     attempt = permit["target"]["attempt"]
     confirmed = ack_only
     deadline = time.monotonic() + FRAME_TIMEOUT
@@ -567,7 +584,7 @@ def owner_session(owner, channel, permit, binding, *, ack_only=False, started_on
             require(not ack_only, "readback session cannot grant release approval")
             try:
                 require(owner.binding(attempt) == binding, "protected wait binding changed")
-                verdict = owner.bridge().approval_verdict(payload)
+                verdict = owner.approval_verdict(payload)
             except (OSError, ValueError, subprocess.SubprocessError):
                 verdict = {**payload, "active": False, "paused": False, "checked_at": int(time.time())}
             channel.send(frame(session, seq, "approval_reply", verdict))
@@ -591,7 +608,6 @@ class VpsExchange:
         self.permit, self.checkpoint_id = permit, checkpoint_id
         self.evidence_reader = evidence_reader
         self.approval_guard = None
-        self.operator_guard = None
         self.seq = 1
 
     def callback(self, kind, payload):
@@ -601,26 +617,16 @@ class VpsExchange:
         self.seq += 1
         self.channel.send(frame(self.session, seq, kind, payload))
         if kind == "approval":
-            deadline = time.monotonic() + 8
-            operator_error = None
-            if self.operator_guard is not None:
-                try:
-                    self.operator_guard(payload)
-                except (OSError, ValueError) as error:
-                    operator_error = error
-            answer = unpack(self.channel.recv(max(0, deadline - time.monotonic())), self.session, seq,
-                            ("approval_reply",))[1]
+            answer = unpack(self.channel.recv(8), self.session, seq, ("approval_reply",))[1]
             now = int(time.time())
             require(set(answer) == set(payload) | {"active", "paused", "checked_at"}
                     and all(answer[key] == val for key, val in payload.items())
                     and type(answer["active"]) is bool and type(answer["paused"]) is bool
                     and type(answer["checked_at"]) is int and now - 9 <= answer["checked_at"] <= now,
                     "unconfirmed approval response")
-            if operator_error is not None:
-                raise operator_error
             if answer["active"] and not answer["paused"]:
-                require(self.approval_guard is not None, "formal admission is unavailable")
-                self.approval_guard()
+                if self.approval_guard is not None:
+                    self.approval_guard()
             return answer
         deadline = time.monotonic() + 112
         while True:
@@ -748,20 +754,49 @@ def publish_permit(directory, permit):
     require(private_object(path) == permit, "installed or existing permit readback differs")
 
 
-def verify_admission(profile, attempt, expected):
-    """Read the existing issuer's protected projection, independent of SSH input."""
-    directory = protected_path(Path(profile["admission_dir"]), os.geteuid(), private=True)
-    actual = private_object(directory / f"{attempt}.json")
-    require(actual == {"version": 1, **expected}, "formal permit admission or checkpoint differs")
+def admission_binding(profile, attempt, expected, *, publish=False, anchor=None):
+    """Freeze the session identity once in the protected VPS admission directory."""
+    from scripts.prod_agent.lightweight_release_issuer import private_directory, publish_once
+
+    directory = private_directory(profile["admission_dir"], anchor)
+    name = f"{attempt}.json"
+    if publish:
+        publish_once(directory, name, {"version": 1, **expected}, anchor)
+    require(private_object(directory / name, anchor=anchor) == {"version": 1, **expected},
+            "original permit or checkpoint differs")
 
 
-def vps_session(channel, profile, engine, *, publisher=publish_permit, admission=verify_admission,
-                broker=callbacks, evidence_reader=None, _unsigned_fixture=False):
-    require(not _unsigned_fixture or (broker is not callbacks and evidence_reader is not None),
-            "unsigned compatibility is limited to isolated fixtures")
+def release_facts(engine, pr):
+    """Read only the existing deployment state and root-owned source registration."""
+    from scripts.blue_green import deploy_state
+    from scripts.prod_agent.lightweight_release_forge import installed_source
+
+    require(positive(pr), "exact PR number required")
+    before = deploy_state.load_state(engine.state_dir, strict=True)
+    require(before["lock"] is None and before.get("native_queue") is None
+            and not deploy_state.native_blocked(engine.state_dir, before), "current deployment is fenced")
+    deployed = (before.get("deployed") or {}).get("sha")
+    require(hex_id(deployed, 40), "current deployed version is unconfirmed")
+    source, verify = installed_source()
+    binding = source.candidate({"repository_id": request.REPOSITORY_ID, "pr": pr})
+    require(hashlib.sha256(verify()).hexdigest() == engine.profile_sha256,
+            "Worker facts do not use the installed engine profile")
+    after = deploy_state.load_state(engine.state_dir, strict=True)
+    require(after == before and not deploy_state.native_blocked(engine.state_dir, after),
+            "release baseline changed during lookup")
+    return {"runtime_base": deployed, "generation": before["generation"] + 1,
+            "source": binding["source_sha256"]}
+
+
+def vps_session(channel, profile, engine, *, publisher=publish_permit, admission=admission_binding,
+                broker=callbacks, evidence_reader=None, facts_reader=release_facts):
     opening = channel.recv(12)
     session = opening.get("session")
-    _, value = unpack(opening, session, 0, ("open",))
+    kind, value = unpack(opening, session, 0, ("open", "facts"))
+    if kind == "facts":
+        require(set(value) == {"pr"} and positive(value["pr"]), "invalid facts request")
+        channel.send(frame(session, 1, "facts_reply", facts_reader(engine, value["pr"])))
+        return
     fields = {"mode", "permit", "permit_sha256", "binding_sha256", "checkpoint_id"}
     require(set(value) == fields
             and value["mode"] in ("run", "ack-only", "started-only", "terminal-read") and hex_id(value["binding_sha256"], 64)
@@ -798,31 +833,11 @@ def vps_session(channel, profile, engine, *, publisher=publish_permit, admission
         return
 
     exchange = VpsExchange(channel, session, permit, value["checkpoint_id"], read_evidence)
-    if not ack_only:
-        try:
-            if profile.get("require_worker_signature") is True:
-                from scripts.prod_agent.lightweight_release_source_operator import (
-                    check_live,
-                    session_request,
-                    worker_verify,
-                )
-
-                challenge = secrets.token_hex(16)
-                channel.send(frame(session, 0, "worker-challenge", {"nonce": challenge}))
-                _, proof = unpack(channel.recv(12), session, 0, ("worker-proof",))
-                require(set(proof) == {"nonce", "signature"} and proof["nonce"] == challenge,
-                        "Worker proof did not answer the current VPS challenge")
-                worker_verify({**session_request(session, value, challenge), "signature": proof["signature"]})
-                exchange.operator_guard = lambda query: check_live(profile, query)
-            else:
-                require(_unsigned_fixture and "require_worker_signature" not in profile,
-                        "active release requires configured Worker signing")
-        except (OSError, ValueError, subprocess.SubprocessError):
-            exchange.seq = 0 if profile.get("require_worker_signature") is not True else 1
-            exchange.finish("unknown")
-            return
     try:
         with engine._engine_lock():
+            expected = {key: value[key] for key in ("permit_sha256", "binding_sha256", "checkpoint_id")}
+            if started_only:
+                admission(profile, attempt, expected)
             if ack_only or started_only:
                 with closing(engine._claims(read_only=True)) as con:
                     prior = engine._prior_claim(con, attempt)
@@ -837,13 +852,6 @@ def vps_session(channel, profile, engine, *, publisher=publish_permit, admission
                             "persisted receipt does not match the owner checkpoint")
                 status = "delivered"
             else:
-                expected = {key: value[key] for key in ("permit_sha256", "binding_sha256", "checkpoint_id")}
-
-                def check_admission():
-                    admission(profile, attempt, expected)
-
-                exchange.approval_guard = check_admission
-                check_admission()
                 engine.authority_program("release_approval_checker")
                 engine.authority_program("release_result_receiver")
                 verdict = exchange.callback("approval", approval_query(permit))
@@ -851,7 +859,9 @@ def vps_session(channel, profile, engine, *, publisher=publish_permit, admission
                 require(verdict["active"] and not verdict["paused"]
                         and permit["issued_at"] <= now < permit["expires_at"], "owner approval inactive")
                 if not started_only:
+                    admission(profile, attempt, expected, publish=True)
                     publisher(engine.permit_dir, permit)
+                exchange.approval_guard = lambda: admission(profile, attempt, expected)
                 with broker(profile, exchange, ack_only=False):
                     result = engine._drive(permit)
                 status = result["outcome"] if result["outcome"] in ("delivered", "waiting") else "unknown"
@@ -865,8 +875,7 @@ def vps_session(channel, profile, engine, *, publisher=publish_permit, admission
 def relay_profile():
     profile = private_object(PROXY_PROFILE)
     fields = {"version", "admission_dir", "callback_dir", "evidence_program_sha256"}
-    require(set(profile) in (fields, fields | {"require_worker_signature"})
-            and ("require_worker_signature" not in profile or type(profile["require_worker_signature"]) is bool)
+    require(set(profile) == fields
             and type(profile["version"]) is int and profile["version"] == 1
             and hex_id(profile["evidence_program_sha256"], 64), "invalid protected VPS bridge profile")
     return profile
@@ -882,20 +891,11 @@ def serve(argv, stdin, stdout):
             write(stdout, local_callback(profile, mode[4:], document(stdin)))
         else:
             from scripts.prod_agent.lightweight_release_engine import LightweightReleaseEngine
-            from scripts.prod_agent.lightweight_release_issuer import verify_bridge_admission
 
             os.environ.update(DAILYCHECK_GITHUB_LANE="ordinary", DAILYCHECK_HOSTING_PROVIDER="github")
-            vps_session(Frames(stdin, stdout), profile, LightweightReleaseEngine(),
-                        admission=verify_bridge_admission)
+            vps_session(Frames(stdin, stdout), profile, LightweightReleaseEngine())
         return
-    require(mode in ("owner-run", "owner-reconcile") and sys.platform == "darwin" and os.geteuid() != 0,
-            "installed owner identity required")
-    from scripts.prod_agent.lightweight_release_issuer_ports import result_owner
-
-    result = result_owner(mode, document(stdin))
-    write(stdout, result)
-    if result.get("status") == "unknown":
-        raise SystemExit(1)
+    raise ValueError("unsupported VPS bridge command")
 
 
 def main():

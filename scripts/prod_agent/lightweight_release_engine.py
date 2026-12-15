@@ -83,6 +83,13 @@ class LocalWorker(Worker):
 
         verify_release_source(self.expected, profile_sha256=self.engine.profile_sha256)
 
+    def client(self, phase, role=AccessRole.READ):
+        if not self.fixture and role == AccessRole.READ and phase in {"abort-read", "reject-read", "reconcile"}:
+            from scripts.prod_agent.lightweight_release_bridge import PublicGitHubRead
+
+            return PublicGitHubRead(), None
+        return super().client(phase, role)
+
     def preflight(self, client):
         self.source()
         return digest(self.engine.verify_request(client, self.permit, self.run_id))

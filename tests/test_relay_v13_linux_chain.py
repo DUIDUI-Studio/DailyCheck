@@ -32,7 +32,13 @@ from scripts.prod_agent.native_pipeline import (
     write_literal_release,
 )
 from scripts.prod_agent.relay_git import git
-from scripts.prod_agent.relay_protocol import LIGHTWEIGHT_STATE_PATH, SYSTEM_ENV, save_file
+from scripts.prod_agent.relay_protocol import (
+    LIGHTWEIGHT_STATE_PATH,
+    SYSTEM_ENV,
+    checked_file,
+    digest,
+    save_file,
+)
 from scripts.prod_agent.relay_v13 import UNITS
 from scripts.prod_agent.relay_v13_linux import (
     FENCE_DIR,
@@ -89,13 +95,16 @@ class Application(http.server.BaseHTTPRequestHandler):
             return self.reply(200)
         if color == "green" and self.path.startswith("/health"):
             row = json.loads((root / "state/state.json").read_text())["worker_relay"]
-            if ((root / "fail-observation").exists() and row["phase"] == "staging"
-                    and row.get("journal") and row["journal"][-1]["stage"] == "observe"):
+            if (row["phase"] == "staging" and row.get("journal") and row["journal"][-1]["stage"] == "observe"
+                    and ((root / "fail-observation").exists() or (root / "wait-observation").exists())):
                 for _ in range(300):
                     if (root / "green-wrote").exists():
-                        return self.reply(503)
+                        if (root / "fail-observation").exists():
+                            return self.reply(503)
+                        break
                     time.sleep(0.01)
-                raise AssertionError("no green transaction reached the HTTP app")
+                else:
+                    raise AssertionError("no green transaction reached the HTTP app")
         nonce = self.headers.get("X-DailyCheck-Routing-Nonce")
         if nonce is not None:
             key = os.environ["DAILYCHECK_ROUTING_PROBE_SECRET"].encode()
@@ -332,6 +341,20 @@ class ProcessManager:
         self.permits = Path(profile["release_permit_directory"])
         source = FormalSource(self.permits, register_reader(self.state))
         monkeypatch.setattr(forge, "installed_source", lambda: (source, LIGHTWEIGHT_STATE_PATH.read_bytes))
+        checker = root / "synthetic-approval"
+        checker.write_text(
+            f"#!{profile['control_python']} -I\n"
+            "import json, sys, time\n"
+            "from pathlib import Path\n"
+            f"active = not Path({str(root / 'revoked')!r}).exists()\n"
+            "print(json.dumps(dict(json.load(sys.stdin), active=active, paused=False, checked_at=int(time.time()))))\n"
+        )
+        checker.chmod(0o700)
+        pin = sha(checker)
+        def authority_program(_, key):
+            assert key == "release_approval_checker"
+            return checked_file(checker, pin=pin)
+        monkeypatch.setattr(LightweightReleaseEngine, "authority_program", authority_program)
         self.logs = Path(self.paths["log_directory"])
         self.nginx = Path(self.paths["nginx_conf"])
         self.python = profile["control_python"]
@@ -387,12 +410,14 @@ exit 64
     def permit(self, data):
         candidate = data["target"]
         now = int(time.time())
-        save_file(self.permits / f"{candidate['attempt']}.json", {
+        permit = {
             "version": 1, "ticket": "W2-000000-00000000", "approval": "A-" + "a" * 32,
             "target": candidate, "runtime_base": data["runtime_base"], "actor_id": 9,
             "ci_run": 10, "ci_attempt": 1, "approved_body_sha256": "b" * 64,
             "issued_at": now - 20, "expires_at": now + 300,
-        })
+        }
+        data["permit_sha256"] = digest(permit)
+        save_file(self.permits / f"{candidate['attempt']}.json", permit)
 
     def pid(self, unit):
         path = self.logs / (unit + ".pid")
@@ -560,13 +585,13 @@ def test_fixed_switch_denies_before_any_mutating_helper(monkeypatch, installed_a
             assert nginx.read_bytes() == original
 
 
-@pytest.mark.parametrize("baseline_color", ["blue", "green"])
-def test_linux_admission_switch_http_failure_and_rollback_restart(monkeypatch, baseline_color, installed_authority):
+@pytest.mark.parametrize(("baseline_color", "failure"), [("blue", "http"), ("green", "http"), ("blue", "revoked")])
+def test_linux_admission_switch_failure_and_rollback_restart(monkeypatch, baseline_color, failure, installed_authority):
     assert sys.platform == "linux" and os.geteuid() == 0 and offline() and Path("/.dockerenv").exists()
     with TemporaryDirectory(dir="/var/lib", prefix="v13-chain-") as path:
         root = Path(path)
         first, data, repo = serve_fixture(root, monkeypatch, baseline_color, installed_authority)
-        (root / "fail-observation").touch()
+        (root / ("fail-observation" if failure == "http" else "wait-observation")).touch()
         manager = ProcessManager(root, first, monkeypatch)
         manager.permit(data)
         preflight = Server.stage_preflight
@@ -639,6 +664,8 @@ def test_linux_admission_switch_http_failure_and_rollback_restart(monkeypatch, b
 
             wait_for(observing, context=manager.diagnostics)
             assert nginx_identity(manager.nginx.read_bytes())[0] == "green"
+            if failure == "revoked":
+                (root / "revoked").touch()
             write = subprocess.check_output(["curl", "-fsS", "-X", "POST", "http://127.0.0.1:8080/synthetic-write"])
             assert write == b"{}"
             wait_for(lambda: (root / "interrupted").exists(), context=manager.diagnostics)

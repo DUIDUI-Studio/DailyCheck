@@ -4,7 +4,6 @@ from __future__ import annotations
 import argparse
 import fcntl
 import os
-import pwd
 import stat
 import subprocess
 import sys
@@ -52,10 +51,8 @@ from scripts.prod_agent.relay_protocol import (
     target,
 )
 
-EXECUTABLES = {"/bin/sh", "/usr/bin/env", "/usr/bin/python3", "/usr/bin/ssh-keygen"}
-PROFILE_PINS = {"legacy", "fixed", "bridge", "issuer", "source", "operator", "worker_signers"}
-SOURCE_LAUNCHER = "deploy/scripts/lightweight_release_source-vps"
-REVIEW_LAUNCHER = "deploy/scripts/lightweight_release_source-reviewed-vps"
+EXECUTABLES = {"/bin/sh", "/usr/bin/env", "/usr/bin/python3"}
+PROFILE_PINS = {"legacy", "fixed", "bridge"}
 ENGINE_LOCK = ".lightweight-release-engine.lock"
 CLAIMS = "lightweight-release-claims.sqlite3"
 
@@ -106,54 +103,24 @@ def _profile(path, pin):
     return value
 
 
-def _reviewed_port(spec, expected):
-    require(type(spec) is dict and set(spec) == {"path", "sha256"} and spec["sha256"] == expected,
-            "issuer or read-only registry port pin differs from Git")
-    require(checked_file(spec["path"], private=False, pin=expected).stat().st_mode & 0o111,
-            "reviewed registry port is not executable")
-
-
-def validate_signing(legacy, bridge_profile, operator, pin):
-    path = Path(operator["worker_signers"])
-    require(bridge_profile.get("require_worker_signature") is True
-            and path == Path(legacy["worker_signers"]), "entire Worker signature path must be enabled")
-    file = checked_file(path, pin=pin)
-    require(stat.S_IMODE(file.stat().st_mode) == 0o600, "existing Worker signers mode differs")
-
-
 def protected_site(pins, payload, launcher, legacy_relay_pin):
     from scripts.prod_agent import lightweight_release_bridge as bridge
-    from scripts.prod_agent import lightweight_release_issuer as issuer
-    from scripts.prod_agent import lightweight_release_source as source
-    from scripts.prod_agent import lightweight_release_source_admin as admin
-    from scripts.prod_agent import lightweight_release_source_operator as operator_source
 
     old = _profile(STATE_PATH, pins["legacy"])
     fixed = _profile(LIGHTWEIGHT_STATE_PATH, pins["fixed"])
     checked_file(Path(old["authority"]) / "scripts/prod_agent/relay_vps.py", private=False, pin=legacy_relay_pin)
     transport = _profile(bridge.PROXY_PROFILE, pins["bridge"])
-    operator = _profile(admin.INTAKE, pins["operator"])
-    admission = _profile(issuer.VPS_PROFILE, pins["issuer"])
-    records = _profile(source.VPS_PROFILE, pins["source"])
     require(fixed["authority"] == str(LAUNCHER_AUTHORITY) and old["state"] == fixed["state"]
             and old["source_db_identity"] == fixed["source_db_identity"]
-            and transport == bridge.relay_profile() and operator == admin.intake_policy()
-            and transport["admission_dir"] == admission["admission_dir"]
-            and pwd.getpwnam(records["administrator"]).pw_uid == 0, "legacy and signed fixed control domains differ")
-    validate_signing(old, transport, operator, pins["worker_signers"])
-    files = payload_pins(payload)
-    _verify_fixed_ports(fixed, files)
-    binding_port = admin.installed_binding_port()
-    _reviewed_port(operator["binding_source"], binding_port.pin)
-    _reviewed_port(admission["source"], files[SOURCE_LAUNCHER])
-    require(Path(records["review"]["path"]) == operator_source.REVIEW_PROGRAM,
-            "fixed operator registry review path differs")
-    _reviewed_port(records["review"], files[REVIEW_LAUNCHER])
+            and transport == bridge.relay_profile(), "legacy and fixed control domains differ")
+    _verify_fixed_ports(fixed, payload_pins(payload))
     require(transport["evidence_program_sha256"] == sha256(launcher)
             and checked_file(bridge.FIXED_RELEASE, private=False, pin=sha256(launcher)).stat().st_mode & 0o111,
             "fixed release evidence launcher differs")
-    for directory in (transport["callback_dir"], admission["admission_dir"], records["records"], operator["receipts"]):
-        require(protected_path(Path(directory), 0, private=True).is_dir(), "protected Worker path is not a directory")
+    for name in ("callback_dir", "admission_dir"):
+        directory = protected_path(Path(transport[name]), 0, private=True)
+        require(directory.is_dir(), "protected Worker path is not a directory")
+    require(transport["callback_dir"] != transport["admission_dir"], "Worker identity and callback paths overlap")
     return old, fixed, Path(transport["callback_dir"])
 
 
@@ -238,7 +205,7 @@ def prove_quiescent(directory, callback):
     from scripts.prod_agent.lightweight_release_engine import LightweightReleaseEngine
 
     require(not any(path.name.endswith(".sock") for path in callback.iterdir()),
-            "Worker callback or live operator session exists")
+            "Worker callback session exists")
     if os.path.lexists(directory / CLAIMS):
         engine = LightweightReleaseEngine()
         require(engine.state_dir == directory, "fixed release claim directory differs")
@@ -326,7 +293,6 @@ class Cutover:
             "version": 1, "plan_sha256": self.pin,
             "old_sha256": self.plan["old_entry_sha256"], "new_sha256": self.plan["new_entry_sha256"],
             "bridge_sha256": self.plan["profiles"]["bridge"],
-            "signers_sha256": self.plan["profiles"]["worker_signers"],
         }
 
     def inspection(self, service):

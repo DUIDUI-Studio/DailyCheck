@@ -242,7 +242,7 @@ def test_forced_ssh_command_maps_only_to_vps_project_and_verify():
     assert arguments == [["vps-project"], ["vps-verify"]]
 
 
-def test_existing_owner_session_uses_live_admission_with_separate_ingress():
+def test_existing_owner_session_uses_the_fixed_bridge():
     from types import SimpleNamespace
 
     stdin, stdout = BytesIO(), BytesIO()
@@ -254,8 +254,7 @@ def test_existing_owner_session_uses_live_admission_with_separate_ingress():
         vps_session=lambda *args, **kw: calls.append((args, kw)),
     )
     ports.owner_session_ingress(expected, stdin, stdout, bridge=bridge, engine_factory=lambda: "synthetic-engine")
-    assert calls == [(((stdin, stdout), {"version": 1}, "synthetic-engine"),
-                      {"admission": issuer.verify_bridge_admission})]
+    assert calls == [(((stdin, stdout), {"version": 1}, "synthetic-engine"), {})]
     for command in ports.SSH_COMMANDS.values():
         with pytest.raises(ValueError, match="unrecognized"):
             ports.owner_session_ingress(command, stdin, stdout, bridge=bridge, engine_factory=lambda: None)

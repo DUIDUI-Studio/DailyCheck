@@ -489,6 +489,23 @@ class Server:
         self._set(source_method=method, source_verified_at=ds.now_epoch())
         return repo
 
+    def check_stage_approval(self):
+        """Recheck the original approval before switching or continuing live observation."""
+        if self.release_data is None or self.fixture:
+            return
+        from scripts.prod_agent.lightweight_release_engine import LightweightReleaseEngine
+
+        try:
+            engine = LightweightReleaseEngine(self.profile_path)
+            permit = engine._read_permit(self.expected["attempt"])
+            active = (engine.profile_sha256 == self.profile_sha256 and permit["target"] == self.expected
+                      and permit["runtime_base"] == self.runtime_base
+                      and digest(permit) == self.release_data["permit_sha256"] and engine.current_approval(permit))
+        except (OSError, ValueError, subprocess.SubprocessError):
+            active = False
+        if not active:
+            raise StageFailure("original Lucy release approval is inactive")
+
     def run_stages(self, fd):
         self._bind_owner(fd)
         row, _ = self.owned(self.state())
@@ -496,6 +513,7 @@ class Server:
         self._set(stage_pid=os.getpid(), stage_started_at=ds.now_epoch())
         try:
             repo = self._select_objects(row["bundle"])
+            self.check_stage_approval()
             if self.v13:
                 from scripts.prod_agent.relay_v13 import V13
                 previous = row["previous_runtime"]
@@ -522,6 +540,8 @@ class Server:
         stage = "up"
         try:
             for stage in STAGES:
+                if stage == "switch":
+                    self.check_stage_approval()
                 journal.append({"stage": stage, "started_at": ds.now_epoch()})
                 self._set(journal=journal)
                 if stage == "switch" and not self.fixture and not self.v13:
@@ -537,11 +557,13 @@ class Server:
             stable = self.v13 and not self.fixture
             read_green = (lambda: self.observe_green(stable=True)) if stable else self.observe_green
             route = read_green()
+            self.check_stage_approval()
             samples = 1
             while True:
                 remaining = self.minimum - (time.monotonic() - started)
                 if remaining > 0:
                     time.sleep(min(30 if not self.fixture else 0.2, remaining))
+                self.check_stage_approval()
                 if read_green() != route:
                     raise StageFailure("runtime continuity changed")
                 self._set()

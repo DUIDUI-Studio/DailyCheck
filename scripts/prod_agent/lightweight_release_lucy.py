@@ -186,7 +186,7 @@ class WorkV2:
         return response["data"]
 
     def approval_artifact(self, ticket_id, artifact_id):
-        self._verified_artifact(ticket_id, artifact_id, kind="answer")
+        return self._verified_artifact(ticket_id, artifact_id, kind="answer")
 
     def instruction_artifact(self, ticket_id, artifact_id, *, producer, sha256):
         self._verified_artifact(ticket_id, artifact_id, kind="checkpoint", producer=producer, sha256=sha256)
@@ -218,6 +218,8 @@ class WorkV2:
                     checksum.update(block)
                 matches = checksum.hexdigest() == sha
         require(matches, "formal approval artifact content changed")
+        if kind == "answer":
+            return raw
 
 
 class ResultRecordUnconfirmed(ValueError):

@@ -1,17 +1,20 @@
-"""Build protected source records from an independent review and official readbacks."""
+"""Build release records from the original Lucy authorization and exact installation facts."""
 from __future__ import annotations
 
 import fcntl
+import hashlib
 import os
+import re
 import time
 from dataclasses import asdict
 from pathlib import Path
 
-from scripts.hosting import strict_json_loads
+from scripts.hosting import HostingError, strict_json_loads
 from scripts.prod_agent import lightweight_release_bridge as bridge
 from scripts.prod_agent import lightweight_release_lucy as lucy
 from scripts.prod_agent import lightweight_release_request as release
 from scripts.prod_agent import lightweight_release_source as source
+from scripts.prod_agent.relay_github import _github_preconditions
 from scripts.prod_agent.relay_protocol import (
     digest,
     hex_id,
@@ -39,6 +42,133 @@ def select_event(events, command, fingerprint):
                 and lucy.instruction_event_digest(event) == fingerprint]
     require(len(matching) == 1, "reviewed native event is absent or ambiguous")
     return matching[0]
+
+
+def exact_github(reader, head):
+    reader.verify_repository()
+    root = release.API
+    linked = reader.pages(f"{root}/commits/{head}/pulls")
+    prs = [row for row in linked if row.get("state") == "open" and (row.get("head") or {}).get("sha") == head
+           and (row.get("base") or {}).get("ref") == "main"]
+    require(len(prs) == 1 and positive(prs[0].get("number")), "H has no unique open main PR")
+    pr = prs[0]["number"]
+    main = reader.get(f"{root}/git/ref/heads/main")
+    base = (main.get("object") or {}).get("sha")
+    require(main.get("ref") == "refs/heads/main" and hex_id(base, 40), "GitHub main readback differs")
+    facts = _github_preconditions(reader, pr, head, base)
+    commit = reader.get(f"{root}/git/commits/{head}")
+    tree = (commit.get("tree") or {}).get("sha")
+    require(commit.get("sha") == head and hex_id(tree, 40), "release tree identity differs")
+    return pr, base, tree, facts
+
+
+def release_scope(raw, head):
+    # The entire verified answer is the directive. A quoted example in
+    # surrounding prose does not grant authority.
+    require(raw.strip() == f"dailycheck-production-release {head}", "Lucy decision lacks exact production scope")
+
+
+class AwaitingCI(Exception):
+    def __init__(self, deadline):
+        self.deadline = deadline
+
+
+class NativeProducer:
+    def __init__(self, work, github, relay, actor_id, *, owner, forge_check=None, clock=time.time):
+        self.work, self.github, self.relay = work, github, relay
+        self.actor_id, self.owner, self.forge_check, self.clock = actor_id, owner, forge_check, clock
+
+    def evidence(self, event, native, resume, head):
+        ticket = native["ticket"]
+        details = event_payload(event)
+        require(details.get("ticket_id") == ticket["ticket_id"], "Lucy event belongs to a different ticket")
+        if event["command"] == "ticket record-reply":
+            require(event["actor"] == self.owner and details.get("keep_waiting") is False,
+                    "formal reply does not bind the original owner")
+            aid = details.get("answer_artifact")
+            raw = self.work.approval_artifact(ticket["ticket_id"], aid)
+            release_scope(raw.decode("utf-8"), head)
+            return aid, {"kind": "reply", "event_sha256": lucy.instruction_event_digest(event),
+                         "artifact_sha256": hashlib.sha256(raw).hexdigest()}, None
+
+        ref, checksum = lucy.original_resolution(event, native["events"][0], ticket["ticket_id"], ticket["goal_version"])
+        resolution = strict_json_loads(details["resolution"])
+        scope = resolution.get("dailycheck_release")
+        deadline = None
+        if scope is None:
+            release_scope(resolution["source"]["text"], head)
+        else:
+            require(isinstance(scope, dict) and scope.keys() in ({"action", "head"}, {"action", "head", "expires_at"})
+                    and scope["action"] == source.SCOPE and scope["head"] == head,
+                    "original instruction scope differs")
+            deadline = scope.get("expires_at")
+            require("expires_at" not in scope or positive(deadline), "original authorization deadline is invalid")
+        progress = [event_payload(row).get("progress_artifact") for row in native["events"]
+                    if row["command"] == "progress" and row["actor"] == self.owner
+                    and event["event_seq"] < row["event_seq"]
+                    and event_payload(row).get("step_id") == resume["step_id"]]
+        require(len(progress) == 1 and isinstance(progress[0], str),
+                "original source must have a unique formal progress proof")
+        return progress[0], {
+            "kind": source.INSTRUCTION, "resolution_kind": RESOLUTION_KIND,
+            "resolution_event_sha256": lucy.instruction_event_digest(event),
+            "source_ref": ref, "source_sha256": checksum, "verified_by": self.owner,
+            "verified_at": int(source.epoch(event["at_utc"])),
+        }, deadline
+
+    def build(self, key):
+        ticket_id, _ = source.native_reference(key)
+        args = ("ticket", "show", ticket_id, "--decisions", "--events", "--checkpoints")
+        native = self.work.call(*args)
+        event, authority = source.native_authority(key, native)
+        ticket = native["ticket"]
+        resume = self.work.call("resume", ticket_id)
+        wait = source.exact(resume.get("result_wait"), lucy.WAKE_FIELDS, "formal result_wait is missing")
+        run_id = wait["run_id"]
+        require(ticket.get("assignee") == self.owner and resume.get("dispatch_paused") is not True
+                and wait["outcome"] is None and wait["candidate"] == key["head"] and isinstance(run_id, str)
+                and re.fullmatch(r"dailycheck-release:[0-9a-f]{32}", run_id), "Lucy release wait, owner or version differs")
+        issued, expires = int(source.epoch(event["at_utc"])), int(source.epoch(wait["fallback_at_utc"]))
+        require(issued <= self.clock() < expires, "original Lucy authorization is outside the result wait")
+        aid, evidence, deadline = self.evidence(event, native, resume, key["head"])
+        if deadline is not None:
+            expires = min(expires, deadline)
+            require(self.clock() < expires, "original Lucy authorization expired")
+        artifact = self.work.call("artifact", "show", aid)
+        require(artifact.get("ticket_id") == ticket_id and artifact.get("artifact_id") == aid
+                and hex_id(artifact.get("sha256"), 64)
+                and evidence.get("artifact_sha256", artifact["sha256"]) == artifact["sha256"],
+                "Lucy authorization artifact differs")
+        evidence["artifact_sha256"] = artifact["sha256"]
+
+        try:
+            pr, base, tree, github = self.github(key["head"])
+        except HostingError as error:
+            if str(error) in {"github_not_ready:checks_running", "github_not_ready:checks_missing"}:
+                raise AwaitingCI(expires) from error
+            raise
+        require(github["head"] == key["head"] and github["base"] == base, "GitHub facts drifted")
+        relay = source.exact(self.relay(pr), {"runtime_base", "generation", "source"}, "protected VPS baseline facts")
+        permit = release.validate_permit({
+            "version": 1, "ticket": ticket_id, "approval": aid, "actor_id": self.actor_id,
+            "issued_at": issued, "expires_at": expires, "runtime_base": relay["runtime_base"],
+            "ci_run": github["ci"]["run_id"], "ci_attempt": github["ci"]["run_attempt"],
+            "approved_body_sha256": github["body_sha256"],
+            "target": {"attempt": run_id.split(":", 1)[1], "pr": pr, "base": base, "head": key["head"], "tree": tree,
+                       "ref": github["head_ref"], "source": relay["source"], "generation": relay["generation"],
+                       "pr_id": github["pr_id"], "pr_node": github["pr_node"]},
+        })
+        grant = {"version": 1, "approval_ref": key["approval_ref"], "status": "approved", "scope": source.SCOPE,
+                 "owner": self.owner, "goal_version": ticket["goal_version"],
+                 "goal_sha256": authority["goal_sha256"], "decisions_sha256": authority["decisions_sha256"],
+                 "permit": permit, "evidence": evidence}
+        record, pending = Producer(lambda *_: grant, self.work, self.forge_check,
+                                   owner=self.owner, clock=self.clock).build(key)
+        require(source.native_authority(key, self.work.call(*args)) == (event, authority),
+                "original Lucy authority changed during preparation")
+        del record["authority"]
+        record["native"] = authority
+        return record, pending
 
 
 class Producer:
@@ -177,8 +307,8 @@ class ManagedPublisher:
     def publish(self, record):
         attempt = record["approval"]["target"]["attempt"]
         directory = self.records.directory
-        require(self.records.review is not None and self.records.uid == os.geteuid(),
-                "existing protected publisher and independent review required")
+        require(self.records.uid == os.geteuid() and (self.records.review is not None or "native" in record),
+                "protected owner publisher and original Lucy authority required")
         path = Path(directory) / (attempt + ".json")
         with lock_file(directory, attempt + ".publish.lock") as lock:
             fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
@@ -188,6 +318,7 @@ class ManagedPublisher:
                 pass
             else:
                 require(old == record, "existing attempt record belongs to a different authority")
+                return expected_delivery(old)
             save_file(path, record)
             require(self.records.read(attempt) == record, "protected published record readback differs")
         return expected_delivery(record)

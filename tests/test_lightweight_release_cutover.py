@@ -1,7 +1,6 @@
 """Isolated checks for the fixed Worker route and its durable cutover."""
 from __future__ import annotations
 
-import base64
 import fcntl
 import os
 import sqlite3
@@ -16,83 +15,15 @@ from scripts.blue_green import deploy_state as ds
 from scripts.prod_agent import lightweight_release_cutover as cutover
 from scripts.prod_agent import lightweight_release_cutover_ingress as ingress
 from scripts.prod_agent import lightweight_release_handover as handover
-from scripts.prod_agent import lightweight_release_source_operator as operator
 from scripts.prod_agent import relay_git
 from scripts.prod_agent.lightweight_release_handover_baseline import commit_tree, sha256
 from scripts.prod_agent.lightweight_release_handover_dependencies import authority_closure
-from scripts.prod_agent.relay_protocol import COMMAND, SIGNER, canonical, sign, verify
+from scripts.prod_agent.relay_protocol import COMMAND, canonical
 from tests.test_lightweight_release_handover import commit, dependency_files
 
 ROOT = Path(__file__).resolve().parents[1]
 OLD = b"synthetic protected legacy entry"
 NEW = (ROOT / ingress.INGRESS_SOURCE).read_bytes()
-
-
-@pytest.fixture
-def ssh_keygen(monkeypatch):
-    """Exercise the subprocess contract, including real Ed25519 with a test-only envelope."""
-    executable = "/usr/bin/ssh-keygen"
-
-    def use():
-        if Path(executable).is_file():
-            return
-        from cryptography.exceptions import InvalidSignature
-        from cryptography.hazmat.primitives import serialization
-        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-
-        run = subprocess.run
-        header = b"-----BEGIN SSH SIGNATURE-----"
-        footer = b"-----END SSH SIGNATURE-----"
-
-        def private(path):
-            return serialization.load_ssh_private_key(Path(path).read_bytes(), password=None)
-
-        def public(key):
-            return key.public_key().public_bytes(serialization.Encoding.OpenSSH, serialization.PublicFormat.OpenSSH)
-
-        def signable(namespace, data):
-            return b"synthetic SSH test\0" + namespace.encode("ascii") + b"\0" + data
-
-        def simulate(argv, **kwargs):
-            if not isinstance(argv, list) or argv[0] != executable:
-                return run(argv, **kwargs)
-            response = b""
-            match argv[1:]:
-                case ["-q", "-t", "ed25519", "-N", "", "-f", filename]:
-                    key = Ed25519PrivateKey.generate()
-                    path = Path(filename)
-                    path.write_bytes(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.OpenSSH,
-                                                       serialization.NoEncryption()))
-                    path.chmod(0o600)
-                    path.with_suffix(".pub").write_bytes(public(key) + b"\n")
-                case ["-y", "-f", filename]:
-                    response = public(private(filename)) + b"\n"
-                case ["-Y", "sign", "-f", filename, "-n", namespace]:
-                    raw = private(filename).sign(signable(namespace, kwargs["input"]))
-                    response = b"\n".join((header, base64.b64encode(raw), footer, b""))
-                case ["-Y", "verify", "-f", signers, "-I", identity, "-n", namespace, "-s", signature]:
-                    enrolled, *identity_key = Path(signers).read_bytes().split()
-                    if identity_key[0].startswith(b'namespaces='):
-                        permitted = identity_key.pop(0)
-                    else:
-                        permitted = None
-                    if enrolled != identity.encode() or (permitted is not None
-                            and permitted != f'namespaces="{namespace}"'.encode()):
-                        raise subprocess.CalledProcessError(1, argv)
-                    public_key = serialization.load_ssh_public_key(b" ".join(identity_key[:2]))
-                    start, raw, end = Path(signature).read_bytes().splitlines()
-                    assert start == header and end == footer
-                    try:
-                        public_key.verify(base64.b64decode(raw, validate=True), signable(namespace, kwargs["input"]))
-                    except InvalidSignature as error:
-                        raise subprocess.CalledProcessError(1, argv) from error
-                case _:
-                    pytest.fail(f"unexpected ssh-keygen call: {argv[1:3]}")
-            return subprocess.CompletedProcess(argv, 0, response, b"")
-
-        monkeypatch.setattr(subprocess, "run", simulate)
-
-    return use
 
 
 def port(tokens):
@@ -102,13 +33,8 @@ def port(tokens):
     return SimpleNamespace(serve=serve)
 
 
-@pytest.mark.parametrize(("command", "module", "mode"), [
-    (ingress.STAGE, ingress.ISSUER_MODULE, "ingress"),
-    (ingress.VERIFY, ingress.ISSUER_MODULE, "ingress"),
-    (ingress.OWNER, ingress.ISSUER_MODULE, "owner-session-ingress"),
-    (ingress.WORKER, ingress.OPERATOR_MODULE, "worker-ingress"),
-])
-def test_exact_routes_reuse_existing_handlers(command, module, mode):
+def test_exact_worker_command_reuses_the_fixed_bridge_handler():
+    command, module, mode = ingress.OWNER, ingress.BRIDGE_MODULE, "vps-session"
     calls = []
     output = BytesIO()
 
@@ -125,7 +51,8 @@ def test_exact_routes_reuse_existing_handlers(command, module, mode):
 @pytest.mark.parametrize("command", [
     "", COMMAND, "facts", "update", "watch",
     "dailycheck-reviewed-source-publish-v1", "dailycheck-reviewed-source-facts-v1",
-    "dailycheck-reviewed-source-receipt-v1", ingress.STAGE + " ", ingress.WORKER + "\n",
+    "dailycheck-reviewed-source-receipt-v1", "dailycheck-issuer-admission-stage-v1", "dailycheck-issuer-admission-verify-v1",
+    "dailycheck-reviewed-source-worker-v1", ingress.OWNER + "\n",
     ingress.OWNER + "; watch", "sudo -n /usr/local/sbin/lightweight_release_source-operator facts",
 ])
 def test_shell_and_dispatch_decline_every_other_command(command):
@@ -140,38 +67,28 @@ def test_shell_and_dispatch_decline_every_other_command(command):
 
 def test_force_command_accepts_no_arguments():
     result = subprocess.run(
-        ["/bin/sh", str(ROOT / ingress.INGRESS_SOURCE), "stage"], env={"SSH_ORIGINAL_COMMAND": ingress.STAGE},
+        ["/bin/sh", str(ROOT / ingress.INGRESS_SOURCE), "stage"], env={"SSH_ORIGINAL_COMMAND": ingress.OWNER},
         capture_output=True, timeout=4,
     )
     assert result.returncode == 64 and not result.stdout
 
 
-def test_signed_route_blocks_before_any_handler_if_not_committed_or_signing_disabled(monkeypatch):
+def test_fixed_route_blocks_if_cutover_or_profile_is_unconfirmed(monkeypatch):
     from scripts.prod_agent import lightweight_release_bridge as bridge
 
     evidence = {"phase": "prepared", "new_sha256": "a" * 64, "bridge_sha256": "b" * 64}
     monkeypatch.setattr(ingress, "receipt", lambda: evidence)
     with pytest.raises(ValueError, match="has not committed"):
-        ingress.serve(ingress.STAGE, BytesIO(), BytesIO(), load_module=lambda _: pytest.fail("handler reached"))
+        ingress.serve(ingress.OWNER, BytesIO(), BytesIO(), load_module=lambda _: pytest.fail("handler reached"))
     evidence["phase"] = "committed"
     monkeypatch.setattr(ingress, "entry_file", lambda **_: None)
     monkeypatch.setattr(ingress, "checked_file", lambda *args, **kwargs: None)
-    monkeypatch.setattr(bridge, "relay_profile", lambda: {"require_worker_signature": False})
-    with pytest.raises(ValueError, match="Worker proof must be enabled"):
+
+    def changed_profile():
+        raise ValueError("invalid fixed bridge profile")
+    monkeypatch.setattr(bridge, "relay_profile", changed_profile)
+    with pytest.raises(ValueError, match="invalid fixed bridge profile"):
         ingress.serve(ingress.OWNER, BytesIO(), BytesIO(), load_module=lambda _: pytest.fail("handler reached"))
-
-
-def test_installed_signers_cannot_change_or_be_optional(monkeypatch):
-    monkeypatch.setattr(cutover, "checked_file", lambda *args, **kwargs: SimpleNamespace(
-        stat=lambda: SimpleNamespace(st_mode=0o600),
-    ))
-    original = {"worker_signers": "/fixture/original.pub"}
-    enabled = {"require_worker_signature": True}
-    cutover.validate_signing(original, enabled, original, "a" * 64)
-    with pytest.raises(ValueError, match="entire Worker signature"):
-        cutover.validate_signing(original, {}, original, "a" * 64)
-    with pytest.raises(ValueError, match="entire Worker signature"):
-        cutover.validate_signing(original, enabled, {"worker_signers": "/fixture/other.pub"}, "a" * 64)
 
 
 @pytest.fixture
@@ -181,7 +98,7 @@ def transaction(tmp_path):
     entry.write_bytes(OLD)
     entry.chmod(0o555)
     plan = {"old_entry_sha256": sha256(OLD), "new_entry_sha256": sha256(NEW),
-            "profiles": {"bridge": "a" * 64, "worker_signers": "b" * 64}}
+            "profiles": {"bridge": "a" * 64}}
     return cutover.Cutover(plan, "f" * 64, NEW, entry=entry, journal=journal, escrow=escrow, anchor=root)
 
 
@@ -309,7 +226,7 @@ def test_cutover_holds_original_locks_and_read_only_does_not_create_engine_lock(
 
 @pytest.mark.parametrize("missing", [
     "scripts/prod_agent/lightweight_release_cutover_ingress.py",
-    "scripts/prod_agent/lightweight_release_source_operator.py",
+    "scripts/prod_agent/lightweight_release_source_prepare.py",
     ingress.INGRESS_SOURCE,
 ])
 def test_missing_worker_dependency_blocks_the_reviewed_package(tmp_path, missing):
@@ -335,31 +252,6 @@ def test_cutover_accepts_exactly_the_first_install_authority(tmp_path):
     assert installed.tree == package
     assert worker == installed.tree[ingress.INGRESS_SOURCE][1] == NEW
     assert installed.launcher_data == (0o555, launcher)
-
-
-def test_existing_worker_lookup_uses_ed25519_and_only_reads_reviewed_registry(tmp_path, ssh_keygen):
-    ssh_keygen()
-    key = tmp_path / "fixture"
-    subprocess.run(["/usr/bin/ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(key)],
-                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
-    signers = tmp_path / "fixture-signers"
-    signers.write_text(f'{SIGNER} namespaces="{COMMAND}" ' + Path(str(key) + ".pub").read_text())
-    body = {"op": ingress.WORKER, "nonce": "a" * 32,
-            "key": {"approval_ref": "fixture", "head": "b" * 40}}
-    calls = []
-    registry = SimpleNamespace(read=lambda reference: calls.append(reference) or {"fixture": True})
-
-    def check(packet):
-        verify(dict(packet), signers, tmp_path)
-
-    value = operator.worker_lookup({**body, "signature": sign(body, key)}, registry, check)
-    assert value == {"nonce": body["nonce"], "grant": {"fixture": True}} and calls == [body["key"]]
-    with pytest.raises(subprocess.CalledProcessError):
-        operator.worker_lookup({**body, "nonce": "c" * 32, "signature": sign(body, key)}, registry, check)
-    signers.write_text(f'{SIGNER} namespaces="different-test-scope" ' + key.with_suffix(".pub").read_text())
-    with pytest.raises(subprocess.CalledProcessError):
-        operator.worker_lookup({**body, "signature": sign(body, key)}, registry, check)
-    assert calls == [body["key"]]
 
 
 def test_cutover_policy_pin_is_for_canonical_reviewed_input(tmp_path, monkeypatch):

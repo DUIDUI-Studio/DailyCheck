@@ -139,7 +139,7 @@ class Engine:
 
 
 def link_session(installed, monkeypatch, engine, *, evidence=None, record=None, drop_reply=False,
-                 unsigned_fixture=True):
+                 facts_reader=bridge.release_facts):
     calls = []
 
     @contextmanager
@@ -176,7 +176,9 @@ def link_session(installed, monkeypatch, engine, *, evidence=None, record=None, 
             with os.fdopen(owner_to_vps[0], "rb") as source, os.fdopen(vps_to_owner[1], "wb") as sink:
                 try:
                     bridge.vps_session(Trace(bridge.Frames(source, sink)), installed.vps, engine,
-                                       broker=broker, evidence_reader=reader, _unsigned_fixture=unsigned_fixture)
+                                       broker=broker, evidence_reader=reader, facts_reader=facts_reader,
+                                       admission=lambda *a, **kw: bridge.admission_binding(
+                                           *a, anchor=installed.fixture.root, **kw))
                 except Exception as error:
                     vps_errors.append(error)
 
@@ -200,10 +202,13 @@ def test_one_outbound_session_delivers_and_reads_fresh_evidence(installed, monke
     engine = Engine(installed)
     frames = []
     calls = link_session(installed, monkeypatch, engine, record=frames)
+    installed.admission_path.unlink()
     assert installed.owner.run(installed.attempt) == {"status": "delivered"}
     assert installed.fixture.record_calls == 1 and engine.drive_calls == engine.acks == 1
     assert calls == [installed.attempt, installed.attempt]
     uploaded = installed.vps_permits / f"{installed.attempt}.json"
+    assert bridge.private_object(installed.admission_path) == bridge.admission_identity(
+        installed.fixture.permit, installed.fixture.binding)
     assert strict_json_loads(uploaded.read_bytes()) == installed.fixture.permit
     assert uploaded.stat().st_mode & 0o777 == 0o600
     assert len({value["session"] for value in frames}) == 1
@@ -215,10 +220,25 @@ def test_one_outbound_session_delivers_and_reads_fresh_evidence(installed, monke
                for value in frames if value["payload"].get("forge", {}).get("comment"))
 
 
-def test_missing_or_mismatched_issuer_admission_does_not_upload(installed, monkeypatch):
+def test_same_force_command_reads_only_exact_candidate_facts(installed, monkeypatch):
+    frames = []
+    engine = Engine(installed)
+    facts = {"runtime_base": "a" * 40, "generation": 1, "source": "b" * 64}
+    def lookup(received, pr):
+        assert received is engine and pr == 17
+        return facts
+    link_session(installed, monkeypatch, engine, record=frames, facts_reader=lookup)
+    assert installed.owner.release_facts(17) == facts
+    assert [frame["kind"] for frame in frames] == ["facts", "facts_reply"]
+    assert engine.drive_calls == 0 and not list(installed.vps_permits.iterdir())
+
+
+
+def test_admission_cannot_replace_the_original_wait_binding(installed, monkeypatch):
     engine = Engine(installed)
     link_session(installed, monkeypatch, engine)
-    installed.admission_path.unlink()
+    changed = bridge.admission_identity(installed.fixture.permit, installed.fixture.binding) | {"binding_sha256": "0" * 64}
+    store(installed.admission_path, changed)
     assert installed.owner.run(installed.attempt) == {"status": "unknown"}
     assert engine.drive_calls == 0 and not list(installed.vps_permits.iterdir())
 
@@ -498,116 +518,3 @@ def test_with_original_engine_drive_approval_and_delivery(installed, monkeypatch
     assert installed.owner.run(installed.attempt) == {"status": "delivered"}
     assert fixture.record_calls == 1
     assert engine._driver_record(installed.attempt, "ack").is_file()
-
-
-@pytest.mark.parametrize("stop", ["forged-worker", "no-manager-at-start", "no-manager-at-final", None])
-def test_registered_worker_and_live_manager_are_separate_required_gates(installed, monkeypatch, stop):
-    from scripts.prod_agent import lightweight_release_source_operator as operator
-
-    terminal(installed.fixture, "settled")
-    installed.vps["require_worker_signature"] = True
-    engine = Engine(installed)
-    checked = []
-
-    def signature(body):
-        assert body["op"] == operator.SESSION_OP and "permit_sha256" in body
-        return digest(body) if stop != "forged-worker" else "forged"
-
-    def verify(body):
-        supplied = body.pop("signature")
-        if supplied != digest(body):
-            raise ValueError("unregistered worker")
-
-    def management(profile, query):
-        assert query["permit_sha256"] == digest(installed.fixture.permit)
-        checked.append(query["nonce"])
-        if stop == "no-manager-at-start" or (stop == "no-manager-at-final" and len(checked) > 1):
-            raise ValueError("independent native approval unavailable")
-
-    installed.owner.worker_sign = signature
-    monkeypatch.setattr(operator, "worker_verify", verify)
-    monkeypatch.setattr(operator, "check_live", management)
-    link_session(installed, monkeypatch, engine, unsigned_fixture=False)
-    actual = installed.owner.run(installed.attempt)
-    if stop is None:
-        assert actual == {"status": "delivered"} and installed.fixture.record_calls == 1
-        assert len(set(checked)) == 2 and engine.acks == 1
-    else:
-        assert actual == {"status": "unknown"} and installed.fixture.record_calls == engine.acks == 0
-        assert engine.drive_calls == (1 if stop == "no-manager-at-final" else 0)
-
-
-@pytest.mark.parametrize("setting", [None, False])
-def test_active_fixed_entry_requires_worker_setting_and_still_reads_original_terminal(installed, monkeypatch, setting):
-    terminal(installed.fixture, "settled")
-    if setting is not None:
-        installed.vps["require_worker_signature"] = setting
-    installed.owner.worker_sign = lambda body: pytest.fail("VPS must close before requesting a signature")
-    engine = Engine(installed)
-    link_session(installed, monkeypatch, engine, unsigned_fixture=False)
-    assert installed.owner.run(installed.attempt) == {"status": "unknown"}
-    assert installed.owner.run(installed.attempt, started_only=True) == {"status": "unknown"}
-    assert not list(installed.vps_permits.iterdir())
-    assert installed.owner.read_original_terminal(
-        installed.fixture.permit, run_id=installed.fixture.intent["request_run"]
-    ) == {"status": "terminal_read_only", "phase": "settled", "outcome": "success"}
-    assert engine.drive_calls == engine.acks == installed.fixture.record_calls == 0
-
-
-def test_worker_proof_cannot_cross_attempts_or_replay_a_fresh_session(installed, monkeypatch):
-    from scripts.prod_agent import lightweight_release_source_operator as operator
-
-    installed.vps["require_worker_signature"] = True
-    engine = Engine(installed)
-    accepted = []
-    challenges = []
-    recorded = []
-
-    def verify(value):
-        body = dict(value)
-        received = body.pop("signature")
-        challenges.append(body["challenge"])
-        if received != digest(body):
-            raise ValueError("Worker proof is not bound to this session and attempt")
-        accepted.append(body["challenge"])
-
-    def record_signature(body):
-        recorded.append(digest(body))
-        return recorded[-1]
-
-    def no_management(*args):
-        raise ValueError("synthetic management denied")
-
-    monkeypatch.setattr(operator, "worker_verify", verify)
-    monkeypatch.setattr(operator, "check_live", no_management)
-    link_session(installed, monkeypatch, engine, unsigned_fixture=False)
-    installed.owner.worker_sign = record_signature
-    assert installed.owner.run(installed.attempt) == {"status": "unknown"}
-    installed.owner.worker_sign = lambda body: recorded[0]
-    assert installed.owner.run(installed.attempt) == {"status": "unknown"}
-    other = deepcopy(installed.fixture.permit)
-    other["target"]["attempt"] = "b" * 32
-    installed.owner.worker_sign = lambda body: digest({**body, "permit_sha256": digest(other)})
-    assert installed.owner.run(installed.attempt) == {"status": "unknown"}
-    assert accepted == challenges[:1] and len(set(challenges)) == 3
-    assert engine.drive_calls == engine.acks == installed.fixture.record_calls == 0
-
-
-@pytest.mark.parametrize("mode", ["run", "started-only"])
-def test_real_owner_session_ingress_cannot_use_fixture_compatibility(installed, monkeypatch, mode):
-    from scripts.prod_agent import lightweight_release_issuer_ports as ports
-
-    engine = Engine(installed)
-    engine._engine_lock = lambda: pytest.fail("unconfigured live entry acquired writer lock")
-    fixture = installed.fixture
-    session = "a" * 32
-    opening = {**bridge.admission_identity(fixture.permit, fixture.binding),
-               "mode": mode, "permit": fixture.permit}
-    del opening["version"]
-    sent = []
-    channel = SimpleNamespace(recv=lambda _: bridge.frame(session, 0, "open", opening), send=sent.append)
-    monkeypatch.setattr(bridge, "relay_profile", lambda: installed.vps)
-    monkeypatch.setattr(bridge, "Frames", lambda *args: channel)
-    ports.owner_session_ingress(bridge.SESSION_COMMAND, BytesIO(), BytesIO(),
-                               bridge=bridge, engine_factory=lambda: engine)
-    assert sent == [bridge.frame(session, 0, "finish", {"status": "unknown"})]

@@ -263,8 +263,10 @@ class GitHubPort:
             binding = issuer.read_binding(self.work_v2, approval, permit, clock=self.clock, source=self.source)
             stored_binding = issuer.transport.private_object(self.bindings / f"{attempt}.json", anchor=self.anchor)
             require(stored_binding == {"attempt": attempt, **asdict(binding)}
-                    and canonical(self.vps("verify", {"request_id": attempt})) == canonical(issuer.projection(permit, binding))
                     and self._approval(attempt) == (approval, permit), "GitHub dispatch waiting or approval changed")
+            if self.vps is not None:
+                require(canonical(self.vps("verify", {"request_id": attempt})) ==
+                        canonical(issuer.projection(permit, binding)), "previous-generation VPS admission changed")
             issuer.publish_once(self.journal, post.name, intent, self.anchor)
             now = int(self.clock())
             require(permit["issued_at"] <= now < min(permit["expires_at"], release._epoch(binding.fallback_at_utc)),
@@ -345,8 +347,7 @@ def owner_session_ingress(command, stdin, stdout, *, bridge, engine_factory):
     """The existing owner-session route has a separate fixed ingress and fresh admission guard."""
     expected = getattr(bridge, "SESSION_COMMAND", None)
     require(expected is not None and command == expected, "unrecognized issuer owner session command")
-    bridge.vps_session(bridge.Frames(stdin, stdout), bridge.relay_profile(), engine_factory(),
-                       admission=issuer.verify_bridge_admission)
+    bridge.vps_session(bridge.Frames(stdin, stdout), bridge.relay_profile(), engine_factory())
 
 
 def serve(argv, stdin, stdout):

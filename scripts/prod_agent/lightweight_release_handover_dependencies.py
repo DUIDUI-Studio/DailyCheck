@@ -30,19 +30,9 @@ VPS_LAUNCHERS = {
     INGRESS_SOURCE: ("lightweight_release_cutover_ingress",),
     "deploy/scripts/lightweight-release-forge-auth": ("lightweight_release_forge",),
     "deploy/scripts/lightweight-release-forge-source": ("lightweight_release_forge",),
-    "deploy/scripts/lightweight-release-issuer-vps": ("lightweight_release_issuer", "lightweight_release_issuer_ports"),
     "deploy/scripts/lightweight_release_bridge-vps-port": ("lightweight_release_bridge",),
-    "deploy/scripts/lightweight_release_source-vps": ("lightweight_release_source",),
-    "deploy/scripts/lightweight_release_source-manager": ("lightweight_release_source_admin",),
-    "deploy/scripts/lightweight_release_source-operator": ("lightweight_release_source_operator",),
-    "deploy/scripts/lightweight_release_source-receipt": ("lightweight_release_source_operator",),
-    "deploy/scripts/lightweight_release_source-reviewed-vps": ("lightweight_release_source_operator",),
 }
 OWNER_LAUNCHERS = {
-    "deploy/scripts/lightweight-release-issuer-owner": ("lightweight_release_issuer", "lightweight_release_issuer_ports"),
-    "deploy/scripts/lightweight_release_bridge-owner": ("lightweight_release_bridge",),
-    "deploy/scripts/lightweight_release_source-owner": ("lightweight_release_source",),
-    "deploy/scripts/lightweight_release_source-admin": ("lightweight_release_source_operator",),
     "deploy/scripts/lightweight_release_source-run": ("lightweight_release_source_run",),
 }
 ENTRY_MODULES = (
@@ -50,7 +40,7 @@ ENTRY_MODULES = (
     "lightweight_release_engine", "lightweight_release_handover",
     "lightweight_release_forge", "lightweight_release_forge_source", "lightweight_release_issuer",
     "lightweight_release_issuer_ports", "lightweight_release_lucy",
-    "lightweight_release_source", "lightweight_release_source_admin", "lightweight_release_source_operator",
+    "lightweight_release_source",
     "lightweight_release_source_prepare",
     "lightweight_release_source_run", "native_pipeline", "relay_pipeline", "relay_v13",
     "relay_v13_linux", "relay_vps",
@@ -76,7 +66,7 @@ MINIMUM_FILES = frozenset({
 })
 FIXED_EXECUTABLES = (
     "/bin/sh", "/bin/bash", "/usr/bin/curl", "/usr/bin/env", "/usr/bin/git",
-    "/usr/bin/journalctl", "/usr/bin/setpriv", "/usr/bin/ssh-keygen", "/usr/bin/systemctl", "/usr/bin/systemd-run",
+    "/usr/bin/journalctl", "/usr/bin/setpriv", "/usr/bin/systemctl", "/usr/bin/systemd-run",
 )
 IMPORT_PROBE = """
 import importlib,importlib.util,json,os,stat,sys

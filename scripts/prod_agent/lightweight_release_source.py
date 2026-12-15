@@ -61,6 +61,35 @@ def reviewed(review, key):
     return value
 
 
+def native_reference(key):
+    match = re.fullmatch(r"(W2-[0-9]{6}-[A-F0-9]{8}):([1-9][0-9]*)", review_request(key)["approval_ref"])
+    require(match is not None, "release authorization must name the original Lucy event")
+    return match[1], int(match[2])
+
+
+def native_authority(key, native):
+    """Resolve the exact formal event and fail closed on later authority changes."""
+    ticket_id, seq = native_reference(key)
+    ticket, decisions, events = (native.get(field) for field in ("ticket", "decisions", "events"))
+    require(isinstance(ticket, dict) and ticket.get("ticket_id") == ticket_id
+            and isinstance(decisions, list) and isinstance(events, list), "formal Lucy authority is missing")
+    require(all(isinstance(row, dict) and row.get("ticket_id") == ticket_id
+                and positive(row.get("event_seq")) for row in events), "invalid Lucy event history")
+    selected = [row for row in events if row["event_seq"] == seq]
+    require(len(selected) == 1, "original Lucy authorization event is absent or ambiguous")
+    event = selected[0]
+    conflicting = {"human resolve", "ticket record-reply", "human reassign", "human abandon"}
+    require(not any(row["event_seq"] > seq and row.get("command") in conflicting for row in events)
+            and all(isinstance(row, dict) and row.get("ticket_id") == ticket_id
+                    and epoch(row["at_utc"]) <= epoch(event["at_utc"]) for row in decisions),
+            "original Lucy authorization changed or was superseded")
+    return event, {
+        **key, "event_sha256": lucy.instruction_event_digest(event),
+        "goal_sha256": lucy.instruction_goal_digest(ticket, native.get("criteria")),
+        "decisions_sha256": digest(decisions),
+    }
+
+
 def epoch(value):
     require(isinstance(value, str) and value.endswith("Z"), "invalid protected wait time")
     return datetime.fromisoformat(value[:-1] + "+00:00").timestamp()
@@ -171,7 +200,9 @@ class Records:
     def read(self, attempt):
         require(hex_id(attempt, 32), "invalid source request ID")
         value = private_document(self.directory / f"{attempt}.json", self.uid, anchor=self.anchor)
-        exact(value, self.keys | ({"authority"} if self.review else set()), "unexpected protected source record fields")
+        keys = self.keys | ({"authority"} if self.review else set())
+        require(set(value) == keys or (self.review is None and self.keys == OWNER_RECORD
+                and set(value) == keys | {"native"}), "unexpected protected source record fields")
         require(version(value["version"]), "invalid protected source record version")
         if self.review is not None:
             authority = exact(value["authority"], REVIEW_METADATA, "protected record has no review binding")
@@ -182,14 +213,16 @@ class Records:
 
 
 class OwnerSource:
-    def __init__(self, records, owner, work_v2, *, clock=time.time):
+    def __init__(self, records, owner, work_v2, *, clock=time.time, native_only=False):
         self.records, self.owner, self.work_v2, self.clock = records, owner, work_v2, clock
+        self.native_only = native_only
 
     def _read(self, attempt, *, fresh):
         record = self.records.read(attempt)
         now = int(self.clock())
         approval, permit, binding = approval_and_binding(record, attempt, now, fresh=fresh)
-        require(binding.owner == self.owner, "adjudicated owner differs from installed role")
+        require(binding.owner == self.owner and (not self.native_only or "native" in record),
+                "protected record does not bind the installed Lucy owner and source")
         return record, approval, permit, binding, instruction_proof(record["proof"], approval, permit, binding, now)
 
     def proof(self, attempt):
@@ -210,6 +243,12 @@ class OwnerSource:
             github=None, report_actor_id=permit["actor_id"], clock=self.clock,
             instruction_proof_reader=self.proof if proof is not None else None,
         )
+        if "native" in record:
+            key = {field: record["native"][field] for field in ("approval_ref", "head")}
+            args = ("ticket", "show", permit["ticket"], "--decisions", "--events", "--checkpoints")
+            event, authority = native_authority(key, self.work_v2.call(*args))
+            require(authority == record["native"] and key["head"] == permit["target"]["head"],
+                    "original Lucy release authorization changed")
         snapshot = bridge._ticket(binding)
         ticket, resume, checkpoint, events, paused = snapshot
         wait = bridge._wait(permit, binding, ticket, resume, checkpoint)
@@ -229,6 +268,9 @@ class OwnerSource:
                 "formal owner approval is unconfirmed")
         require(bridge._ticket(binding) == snapshot and self._read(attempt, fresh=True)[0] == record,
                 "owner approval or result wait changed")
+        if "native" in record:
+            require(native_authority(key, self.work_v2.call(*args)) == (event, authority),
+                    "original Lucy release authorization changed during readback")
         return approval
 
 
@@ -277,12 +319,11 @@ def installed_owner():
     uid = os.geteuid()
     profile = private_document(lucy.owner_profile("owner-source.json"), uid)
     keys = {"version", "owner", "workspace", "records"}
-    require(set(profile) in (keys, keys | {"review"}), "invalid installed owner source profile")
+    require(set(profile) == keys, "invalid installed owner source profile")
     require(version(profile["version"]) and isinstance(profile["owner"], str) and bool(profile["owner"])
             and Path.cwd() == protected_path(Path(profile["workspace"]), uid),
             "registered owner source workspace required")
-    return OwnerSource(Records(profile["records"], uid, OWNER_RECORD, review=installed_review(profile)),
-                       profile["owner"], lucy.WorkV2())
+    return OwnerSource(Records(profile["records"], uid, OWNER_RECORD), profile["owner"], lucy.WorkV2(), native_only=True)
 
 
 def installed_vps():

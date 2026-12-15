@@ -176,15 +176,13 @@ Prod 专用（dev 不涉及）。`scripts/blue_green/` 6 脚本：`up.sh`（起�
 获准的触发身份、触发工作流 blob 及两个必需 CI 检查的具体运行和尝试。请求工作流本身仅提供触发信号。
 目录所有权、锁和版本事实由受信服务本地核对。
 
-已获准的管理上下文从正式工单核对精确候选，沿现有 operator SSH 将许可与正式等待登记到 VPS root 私有目录。
-已登记 Worker 用原发布签名身份查询许可，并签署 VPS 对本次原许可、等待与 checkpoint 的随机挑战。stage 只投影已登记的许可。
-开工和最终提交前，VPS 以新 nonce 请求原管理会话重读正式台账，同时复查岗位当前批准、暂停和独立准入。
-管理能力须独立于普通岗位。缺少独立通道、通道断开、权限暂停或撤销时关闭发布。管理员候选读口、LocalWorker
-和固定 Server 复用同一受保护的来源注册与固定 profile。已持久启动的尝试可沿原会话只读其精确 run 的终态证据。
-已关联回执与实时路由仍能核验时，过期或撤回后可读。未结算写意图继续受围栏保护，禁止重发。
-Linux 隔离验签用独立非 root 测试账号与临时密钥执行，验证原 Worker 签名、代签拒绝和签名内容篡改拒绝。
-发布请求与终态回放使用合成 PR、分支及代数，仍核对同一候选和评论的绑定。
-见 [固定授权生产与一次性岗位入口](runbooks/lightweight_release_source_orchestration.md)。
+原 Lucy 岗位从正式事件和原结果等待读取有效授权，并核对其明确的生产范围覆盖精确 H。
+Mac 以既有共享账户为信任边界，沿同一受限 Worker SSH 会话取证、重查批准并收取结果。
+VPS 在原引擎锁内冻结已认可的许可和等待摘要，按当前原单的撤销、暂停和期限门禁继续。
+VPS 候选读口、LocalWorker 和固定 Server 共用受保护的 PR 来源注册与固定 profile。
+已持久启动的尝试可沿原会话只读精确 run 的终态证据。若回执关联与实时路由仍可核验，
+过期或撤回后仍可对账；未结算写意图继续阻止重发。
+见 [Lucy 原单自动发布](runbooks/lightweight_release_source_orchestration.md)。
 
 `deploy/scripts/dailycheck-release-fixed` 是待安装的 Linux root 固定入口，以隔离 Python
 读取独立的 `/etc/dailycheck-relay/lightweight-v13.json`。既有受保护调度器调用一次 `drain` 即从许可目录和
@@ -251,22 +249,20 @@ permit 的完整目标和来源摘要。Worker 与 VPS Server 共用该验证。
 固定 shell 从受保护的 authority 载入门禁，在写备份、审计、临时配置或重载前对照原准入和控制配置摘要，
 并核实名义端口、落点、数据库及锁。未安装固定 v13 的旧环境沿用原部署围栏。
 
-Worker SSH 固定使用现有零参 ForceCommand 和原文件权限。独立接管入口只分派 issuer
-stage/verify、owner session 和已签名的 Worker 只读授权查询。管理 SSH 保持独立。
-接管绑定旧现场入口 pin、已审 Git 闭包、全套签名和已关联结算，持原锁封存旧字节，
-原子替换入口，再提交持久回执。首装与接管共用同一安装闭包。中断按已记录阶段恢复，
-回执提交后，新入口开放固定白名单并拒绝旧 relay 令牌。
-[Worker 入口接管手册](runbooks/lightweight-release-worker-ingress.md)。
+Worker SSH 固定使用现有零参 ForceCommand 和原文件权限，只分派固定 owner session。
+接管绑定旧入口 pin、已审 Git 闭包、主机解释器和已关联结算，持原锁封存旧字节，
+原子替换入口，再提交持久回执。中断按已记录阶段恢复。回执提交后，只开放固定会话，
+旧 relay 令牌退役。见 [Worker 入口接管手册](runbooks/lightweight-release-worker-ingress.md)。
 
 **受信桥的安装契约**
 
-- **许可写入与实时读取** — 由独立、已授权的 Lucy 桥按原单和正式批准原子写入受保护许可。
+- **许可写入与实时读取** — 由 VPS 按原 Lucy 岗位的实时批准原子写入受保护许可。
   `release_approval_checker` 是 relay 配置目录内的 root 私有可执行文件，使用
   `release_approval_checker_sha256` 固定字节。它从 stdin 读取单个 JSON，
   接受 `version=1`、`nonce`、`attempt`、`ticket`、`approval` 和 `permit_sha256`。在共享权威
   来源实时读取同一许可摘要、尝试、工单、当前负责人授权、撤销和暂停状态。stdout 严格回显
   请求字段，并带布尔 `active`、`paused` 和整数 UTC epoch `checked_at`。启动、写入前均逐次
-  重查，匹配本次随机 nonce 和 10 秒调用窗口。源不可用或响应不确定则拒绝继续写入。
+  重查，匹配本次随机 nonce 和 10 秒调用窗口。切流及观察继续重查批准。源不可用或响应不确定则拒绝继续写入，按持久意图和原回退围栏对账。
   发布引擎无签发许可、解除暂停或给自己批准的接口。
 - **GitHub 角色签发** — `auth` 是同一受保护配置目录内独立的 root 私有、SHA-256 固定的短期
   凭据签发端，安装 pin 为 `auth_sha256`。沿用 Worker 的 phase/target、仓库和安装 ID、
@@ -286,22 +282,12 @@ stage/verify、owner session 和已签名的 Worker 只读授权查询。管理 
   及现场 Web/MCP 的版本、健康和运行身份。该命令复核实时状态，只读原尝试；
   尚未确认的终态和夹具均拒绝出具证据。GitHub main、PR 和评论由 VPS 公共读口读取并投影，岗位按终态契约核对。
 
-`lightweight_release_lucy.py` 在原单当前负责人的受保护岗位中通过绝对路径
-`work-v2 --state` 核对许可选定的正式答复制品、当前负责人、暂停、目标版本和
-`result_wait`。固定岗位启动器保留原生身份，经一次出站 operator SSH 用 stdio 帧交换批准、结果和证据。
-批准查询绑定随机数及许可摘要，正向答复还须复核受保护准入记录。新结果登记前重查暂停和当前等待，
-由原生 `work-v2 result record` 事务校验等待绑定。响应丢失后，只读与原通知摘要和等待匹配的正式结果事件。
-终态重连在同一尝试锁内补回执，复用 `evidence` 复核现场证据。正式答复路径保留，
-管理员代建单可由受保护签发方提供原指令证明，绑定原制品和事件、决策、许可与 checkpoint，
-按当前状态复核撤销。见 [固定发布桥安装说明](runbooks/lightweight_release_bridge.md)。
-
-**固定签发** — 已登记岗位的 `issue` 从受保护批准源、原等待、GitHub 门禁和 VPS 独立投影
-核对同一许可，先持久化私有发送意图，再向固定工作流发送一次只含请求 ID 的 dispatch。响应不明时
-`reconcile` 只查精确的原请求。VPS 从独立来源重查当前审批、暂停、期限和等待，静态投影只证明
-内容一致性。签发器不登记 Lucy 结果。发布执行及结果仍经同一出站 stdio 会话。见
-[固定签发入口](runbooks/lightweight-release-issuer.md)。岗位来源重查原生等待，VPS 从
-原管理员账户拥有的保护目录读取独立限时快照。两端分别反映撤销；过期、身份或绑定漂移
-关闭新准入。安装端口、投递及凭据边界见[固定许可来源](runbooks/lightweight_release_source.md)。
+`lightweight_release_lucy.py` 通过已登记账户的固定 `work-v2 --state` 读取原单当前负责人、
+授权制品、候选、暂停和 `result_wait`。Nonce、许可摘要和原结果等待由同一出站 stdio 会话绑定。
+新结果由 `work-v2 result record` 事务核对原等待，响应丢失时只对账正在等待的原结果事件。
+终态重连在原尝试锁内补回执。正式答复和已核实的原指令均可提供生产范围。
+一旦精确双 CI 通过，岗位入口用持久意图发至固定请求工作流，随即自动推进发布及结果回写。
+入口与取证见[操作说明](runbooks/lightweight_release_source_orchestration.md)。
 
 **V13 现场兼容** — 通用固定入口使用独立代码树和 profile。旧入口、部署状态、
 物理数据库、部署锁、全局锁与写者租约保留原位置。新入口要求旧尝试已退出写入，

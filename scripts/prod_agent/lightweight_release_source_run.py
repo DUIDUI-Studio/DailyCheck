@@ -1,4 +1,4 @@
-"""One-shot owner orchestration and independent administrator ingress."""
+"""One-shot release from the original Lucy owner and the fixed Worker session."""
 from __future__ import annotations
 
 import fcntl
@@ -6,6 +6,7 @@ import os
 import subprocess
 import sys
 import time
+from dataclasses import asdict
 from functools import cache
 
 from scripts.hosting import (
@@ -23,8 +24,10 @@ from scripts.prod_agent import lightweight_release_lucy as lucy
 from scripts.prod_agent import lightweight_release_request as release
 from scripts.prod_agent import lightweight_release_source as source
 from scripts.prod_agent.lightweight_release_source_prepare import (
+    AwaitingCI,
     ManagedPublisher,
-    Producer,
+    NativeProducer,
+    exact_github,
     expected_delivery,
 )
 from scripts.prod_agent.relay_protocol import (
@@ -87,10 +90,10 @@ class Pipeline:
         record, _ = self.producer.build(key)
         expected = expected_delivery(record)
         attempt = record["approval"]["target"]["attempt"]
-        # Stage only projects an already registered authority for this attempt.
-        require(self.admission("stage", {"request_id": attempt}) == {
-            field: val for field, val in expected.items() if field != "record_sha256"
-        }, "independent administrator delivery is unconfirmed")
+        if self.admission is not None:
+            require(self.admission("stage", {"request_id": attempt}) == {
+                field: val for field, val in expected.items() if field != "record_sha256"
+            }, "prior VPS admission delivery is unconfirmed")
         require(self.owner_publisher.publish(record) == expected, "owner source publication is unconfirmed")
         _, permit, binding = source.approval_and_binding(record, attempt, int(self.clock()), fresh=True)
         return {"version": 1, "key": key, "permit": permit, "record_sha256": expected["record_sha256"],
@@ -106,8 +109,17 @@ class Pipeline:
             try:
                 data = source.private_document(path, os.geteuid(), anchor=self.anchor)
             except FileNotFoundError:
-                plan = validate_plan(self._prepare(key), key)
-                save_file(path, plan)
+                while True:
+                    try:
+                        plan = validate_plan(self._prepare(key), key)
+                    except AwaitingCI as waiting:
+                        remaining = waiting.deadline - self.clock()
+                        if remaining <= 0:
+                            return {"status": "authority_elapsed"}
+                        self.sleep(min(remaining, self.poll_seconds))
+                    else:
+                        save_file(path, plan)
+                        break
             else:
                 plan = validate_plan(data, key)
             attempt = plan["permit"]["target"]["attempt"]
@@ -129,6 +141,13 @@ class Pipeline:
         except (OSError, ValueError):
             return terminal_read_only(self.driver, plan)
         if recorded is not None:
+            try:
+                status = self.driver.run(attempt, receipt_only=True)
+            except (OSError, ValueError, subprocess.SubprocessError, HostingError):
+                return {"status": "recorded_read_only"}
+            if status.get("status") == "delivered":
+                save_file(path, {**plan, "state": "delivered"})
+                return {"status": "delivered"}
             return {"status": "recorded_read_only"}
         if journal is not None or self.clock() >= plan["deadline"]:
             return terminal_read_only(self.driver, plan)
@@ -154,7 +173,7 @@ class Pipeline:
         state = self.issue.reconcile(attempt)
         if state.get("status") == "not_started":
             require(plan["run_id"] is None and plan["state"] == "prepared", "original dispatch intent missing")
-            self.issue.approved(attempt)  # live native wait and independent owner review
+            self.issue.approved(attempt)  # live original Lucy authorization and wait
             state = self.issue.issue(attempt)  # issuer's durable intent owns the only POST
         while self.clock() < plan["deadline"]:
             status = state.get("status")
@@ -198,33 +217,45 @@ class Pipeline:
 
 
 def installed_pipeline():
-    from scripts.prod_agent import lightweight_release_source_operator as operator
-
     require(sys.platform == "darwin" and os.geteuid() != 0, "original owner identity required")
     workflow = ports.profile(lucy.owner_profile("issuer.json"), {
-        "owner", "workspace", "permit_dir", "binding_dir", "journal_dir", "source", "vps",
-        "github", "workflow_id", "workflow_blob", "actor_id",
+        "owner", "workspace", "permit_dir", "binding_dir", "journal_dir",
+        "workflow_id", "workflow_blob", "actor_id",
     })
     policy = ports.profile(lucy.owner_profile("source-run.json"), {"plans", "poll_seconds"})
     native = source.installed_owner()
-    require(native.records.review is not None and workflow["owner"] == native.owner, "managed owner authority required")
+    require(workflow["owner"] == native.owner, "original Lucy owner required")
     driver = bridge.Owner()
     driver.check_workspace()
     require(all(driver.profile[key] == workflow[key] for key in ("owner", "workspace", "permit_dir", "binding_dir")),
             "issuer, owner driver and source are in different protected contexts")
-    vps = issuer.InstalledPort(workflow["vps"])
-    approval = issuer.InstalledPort(workflow["source"])
+
+    def live_approval(attempt):
+        current = native.approval(attempt)
+        require(asdict(driver.binding(attempt)) == native.records.read(attempt)["binding"],
+                "original Lucy waiting checkpoint differs from the locally published binding")
+        return current
+
+    def approval(mode, body):
+        attempt = issuer.request_id(body)
+        if mode == "approval":
+            return native.approval(attempt)
+        require(mode == "instruction-proof", "fixed Lucy proof operation required")
+        proof = native.proof(attempt)
+        return {"proof": asdict(proof) if proof else None}
+
+    driver.live_approval = live_approval
 
     @cache
     def github():
         # The same existing identity and issuer's journalled POST. Delay
         # credential loading so completed local readback needs no GitHub access.
         token = ports.existing_gh_token(ports.profile(lucy.owner_profile("issuer-github.json"), {"gh"})["gh"])
-        reader = HostingClient(HostingConfig(Provider.GITHUB, ports.API_URL, release.REPO, AccessRole.READ, token))
+        reader = HostingClient(HostingConfig(Provider.GITHUB, ports.API_URL, release.REPO, AccessRole.OPS_READ, token))
         actor = ports.ActionsHTTPS(token, f"{release.API}/actions/workflows/{workflow['workflow_id']}")
         return ports.GitHubPort(
             actors=actor, reader=reader, policy=workflow, permits=workflow["permit_dir"], bindings=workflow["binding_dir"],
-            journal=workflow["journal_dir"], source=approval, work_v2=native.work_v2, vps=vps,
+            journal=workflow["journal_dir"], source=approval, work_v2=native.work_v2, vps=None,
         )
 
     def github_call(mode, value):
@@ -254,11 +285,11 @@ def installed_pipeline():
 
     operation = issuer.Issuer(
         owner=native.owner, directories=(workflow["permit_dir"], workflow["binding_dir"], workflow["journal_dir"]),
-        source=approval, work_v2=native.work_v2, vps=vps, github=gate,
+        source=approval, work_v2=native.work_v2, vps=None, github=gate,
     )
-    producer = Producer(native.records.review, native.work_v2, verify_facts, owner=native.owner)
-    driver.worker_sign = lambda body: operator.installed_worker().envelope(body)["signature"]
-    return Pipeline(producer, ManagedPublisher(native.records), vps,
+    producer = NativeProducer(native.work_v2, lambda head: exact_github(github().reader, head),
+                              driver.release_facts, workflow["actor_id"], owner=native.owner, forge_check=verify_facts)
+    return Pipeline(producer, ManagedPublisher(native.records), None,
                     operation, driver, verify_run, policy["plans"], poll_seconds=policy["poll_seconds"])
 
 
@@ -271,17 +302,12 @@ def installed_readback(key):
 
 
 def serve(argv, stdin, stdout):
-    from scripts.prod_agent.lightweight_release_source_admin import SigningTrustUnavailable
-
     require(argv in (["run"], ["readback"]), "fixed source orchestration mode required")
     key = source.review_request(strict_json_loads(stdin.read(8193), max_bytes=8192))
     if argv == ["readback"]:
         result = installed_readback(key)
     else:
-        try:
-            result = installed_pipeline().run(key)
-        except SigningTrustUnavailable:
-            result = {"status": "independent_authority_unavailable"}
+        result = installed_pipeline().run(key)
     bridge.write(stdout, result)
     return result.get("status") != ("terminal_read_only" if argv == ["readback"] else "delivered")
 

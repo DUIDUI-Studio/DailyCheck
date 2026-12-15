@@ -15,9 +15,9 @@ import pytest
 from scripts.blue_green import deploy_state as ds
 from scripts.blue_green import publication_authority as pub
 from scripts.hosting import AccessRole, HostingError, github_ff_payload
+from scripts.prod_agent import lightweight_release_bridge as bridge
 from scripts.prod_agent import lightweight_release_forge as forge
 from scripts.prod_agent import lightweight_release_request as release
-from scripts.prod_agent import lightweight_release_source_admin as admin
 from scripts.prod_agent.lightweight_release_engine import LocalWorker
 from scripts.prod_agent.lightweight_release_forge_source import FormalSource, register_reader
 from scripts.prod_agent.relay_protocol import canonical, digest
@@ -222,24 +222,21 @@ def test_local_worker_pins_real_formal_source_to_its_engine_profile(candidate, m
         worker.source()
 
 
-def test_admin_and_formal_permit_use_the_same_source_before_and_after_issuance(candidate, monkeypatch):
-    import scripts.prod_agent.lightweight_release_engine as engine_module
-
+def test_worker_facts_and_formal_permit_use_the_same_source_before_and_after_issuance(candidate, monkeypatch):
     state_directory = candidate.root / "state"
     state = ds._empty_state()
     state.update(generation=candidate.target["generation"] - 1, deployed={"sha": candidate.permit["runtime_base"]})
     ds.save_state(state_directory, state)
-    monkeypatch.setattr(engine_module, "LightweightReleaseEngine", lambda: SimpleNamespace(state_dir=state_directory))
+    profile = b"synthetic fixed profile bytes"
+    monkeypatch.setattr(forge, "installed_source", lambda: (candidate.source, lambda: profile))
     permit_path = candidate.root / "permits" / f"{ATTEMPT}.json"
     permit_path.unlink()
-    facts = admin.relay_facts(candidate.target["pr"], binding_source=candidate.source)
+    engine = SimpleNamespace(state_dir=state_directory, profile_sha256=hashlib.sha256(profile).hexdigest())
+    facts = bridge.release_facts(engine, candidate.target["pr"])
     assert facts == {"source": candidate.target["source"], "runtime_base": candidate.permit["runtime_base"],
                      "generation": candidate.target["generation"]}
     write(permit_path, candidate.permit)
     assert candidate.source.verify(candidate.target)["source_sha256"] == facts["source"]
-    monkeypatch.setattr(admin, "intake_policy", lambda: {})
-    with pytest.raises(ValueError, match="fixed candidate binding source is unavailable"):
-        admin.installed_binding_port()
 
 
 def test_formal_registry_interoperates_with_both_legacy_source_locations(candidate):
@@ -404,7 +401,7 @@ def test_unauthorized_request_fields_and_phase_cannot_reach_shim(candidate):
             forge.issue(value, CONFIG, SimpleNamespace(check=denied), denied, clock=lambda: NOW)
 
 
-def test_source_admin_candidate_query_works_without_permit_and_has_exact_envelope(candidate):
+def test_protected_candidate_query_works_without_permit_and_has_exact_envelope(candidate):
     path = candidate.root / "permits" / f"{ATTEMPT}.json"
     path.unlink()
     pr = candidate.target["pr"]
