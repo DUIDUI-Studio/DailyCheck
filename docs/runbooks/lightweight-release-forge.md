@@ -7,7 +7,7 @@
 | 调用者 | 固定接口 |
 | --- | --- |
 | `LocalWorker.client(phase, role)` | 在 v13 profile 的 `auth`、`auth_sha256` 钉住 `/etc/dailycheck-relay/lightweight-release-forge-auth`，其字节须与已审核的 authority launcher 相同。启动器无命令行参数，stdin 为 `{phase,target}`。成功 stdout 为既有 `{phase,target,repo_id,installation_id,expires,token}`，失败非零退出且无 stdout。 |
-| `source_admin.relay_facts` | 让已有 `binding_source` 通过本地受保护 launcher 调 `lightweight-release-forge-source candidate-binding`。输入 `{repository_id:1448986421,pr:n}`，输出 `{repository_id:1448986421,pr:n,provider:"github",source_sha256}`。此读口无需 permit、票单资料、SHIM 或 GitHub grant。 |
+| 固定 Worker 会话的 `facts` | 会话以 `{pr:n}` 调 `lightweight_release_bridge.release_facts`。它通过 `lightweight_release_forge.installed_source()` 读取受保护的 PR 注册和固定 profile，返回 `{runtime_base,generation,source}`。本机管理核对可使用既有 `lightweight-release-forge-source candidate-binding`，输入 `{repository_id:1448986421,pr:n}`，返回仓、PR、provider 和来源摘要。候选绑定读口无需 permit、票单资料、SHIM 或 GitHub grant。 |
 | `LocalWorker.source()` 和固定入口的 `relay_vps.Server.source()` | 两处调用同一 `lightweight_release_forge.verify_release_source`，同时核对固定 profile 摘要。它通过本地正式许可固定完整目标，并用同一候选读口重新计算 `source_sha256`。调用方也可使用 `lightweight-release-forge-source permit-binding`，传 `{request_id}`，得到候选读口的四字段加本机计算的 `permit_sha256`。旧 SSH Worker 路径仍由旧调用者维护。 |
 
 原发布的 `release_automatic` 和 `release_selector` 都调用
@@ -21,7 +21,7 @@ PR 正文完全不参与来源判定。安装时一次指定现有正式注册�
 ### 已接入的调用顺序与现场依赖
 
 1. `Server._admit()` 在调用 `authorize` 时已持有独占 `.state.lock`，固定签发进程必须取得同一文件的共享锁。执行器在进入 `admit_local` 前取得新的只读 preflight grant。锁内沿用此客户端，复验 GitHub 证据和实时批准，并核对 grant 的时效。嵌套启动 auth 将拒绝。
-2. 固定入口的两个 `source()` 调用点和 `source_admin` 的 `binding_source` 需接上述读口。保留 VPS 私有 `worker_state` 用于原启动、结算及凭据摘要防重记录。若构造器仍要求 `worker_binding` 路径，可以保留现有私有目录，固定入口无需在该目录安装每次绑定。
+2. 固定 Worker 的 `facts` 与两个 `source()` 调用点共用 `installed_source()` 和同一份受保护的正式 PR 注册。保留 VPS 私有 `worker_state` 用于原启动、结算及凭据摘要防重记录。若构造器仍要求 `worker_binding` 路径，可以保留现有私有目录，固定入口无需在该目录安装每次绑定。
 3. 新签发每次均需有效且未暂停的批准。固定 `dailycheck-release-fixed evidence` 仅凭原启动声明、终态记录、已关联回执和实时路由提供证据，许可目录中的当前文件被撤回也可读取。仍为 `armed`、`settlement_pending` 或报告未关联时，终态端口返回未确认。已发写入或响应不明时保留持久意图和围栏，也不得重发。已明确未发写请求的回退，以及原合并意图对账，可使用固定公共读口核对仓库、精确 PR 和 main，无需新签发。评论写意图不明或仍缺关联报告的尝试继续等待安全对账。
 4. 两个 VPS launcher 从 `/opt/dailycheck-relay/fixed-authority` 导入。安装方按经审核的 authority 闭包取得并固定这些 launcher 的字节。
 

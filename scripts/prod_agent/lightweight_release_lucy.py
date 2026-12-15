@@ -434,14 +434,39 @@ class LucyReleaseBridge:
                 "original instruction ticket creation differs from the bound owner")
         event, item = progress[0]
         wait_event, wait = waits[0]
+        projection = None
+        decision_time = proof.verified_at
         if proof.resolution_event_sha256 is not None:
+            from scripts.prod_agent import lightweight_release_source as source
+
             resolutions = [entry for entry in events if entry["command"] == "human resolve"
                            and entry.get("actor") == "human"
-                           and first["event_seq"] < entry["event_seq"] < event["event_seq"]
+                           and first["event_seq"] < entry["event_seq"] < wait_event["event_seq"]
                            and instruction_event_digest(entry) == proof.resolution_event_sha256]
             if len(resolutions) != 1:
                 return False
-            if original_resolution(resolutions[0], first, binding.ticket_id, binding.goal_version) != (
+            resolution = resolutions[0]
+            original = resolution
+            projection = source.release_projection(resolution)
+            if projection is None:
+                if resolution["event_seq"] >= event["event_seq"]:
+                    return False
+            else:
+                target = permit["target"]
+                key = {"approval_ref": f"{binding.ticket_id}:{projection['source_event_seq']}",
+                       "head": target["head"]}
+                effective, _ = source.native_authority(key, snapshot)
+                originals = [entry for entry in events if entry["event_seq"] == projection["source_event_seq"]]
+                if (effective != resolution or len(originals) != 1
+                        or not projection["source_event_seq"] < event["event_seq"] < resolution["event_seq"]
+                        or event["event_seq"] != projection["acceptance_event_seq"]
+                        or proof.artifact_id != projection["acceptance_artifact"]
+                        or proof.artifact_sha256 != projection["acceptance_sha256"]
+                        or (target["base"], target["tree"]) != (projection["base"], projection["tree"])):
+                    return False
+                original = originals[0]
+                decision_time = int(source.epoch(original["at_utc"]))
+            if original_resolution(original, first, binding.ticket_id, binding.goal_version) != (
                 proof.source_ref, proof.source_sha256,
             ):
                 return False
@@ -450,17 +475,18 @@ class LucyReleaseBridge:
         if not isinstance(recorded_at, str) or not recorded_at.endswith("Z"):
             return False
         recorded_time = datetime.fromisoformat(recorded_at.replace("Z", "+00:00"))
-        for decision in decisions:
-            at = decision.get("at_utc") if isinstance(decision, dict) else None
-            if not (isinstance(at, str) and at.endswith("Z") and decision.get("ticket_id") == binding.ticket_id
-                    and datetime.fromisoformat(at.replace("Z", "+00:00")) <= recorded_time):
-                return False
+        if projection is None:
+            for decision in decisions:
+                at = decision.get("at_utc") if isinstance(decision, dict) else None
+                if not (isinstance(at, str) and at.endswith("Z") and decision.get("ticket_id") == binding.ticket_id
+                        and datetime.fromisoformat(at.replace("Z", "+00:00")) <= recorded_time):
+                    return False
         return (event.get("actor") == binding.owner and item.get("ticket_id") == binding.ticket_id
                 and item.get("step_id") == binding.step_id and positive(item.get("revision"))
                 and event.get("revision_after") == item["revision"] < binding.wait_revision
                 and first["event_seq"] < event["event_seq"] < wait_event["event_seq"]
                 and instruction_event_digest(event) == proof.progress_event_sha256
-                and proof.verified_at <= int(recorded_time.timestamp()) <= cutoff
+                and decision_time <= int(recorded_time.timestamp()) <= cutoff
                 and wait_event.get("actor") == binding.owner and wait_event.get("revision_after") == binding.wait_revision
                 and wait.get("ticket_id") == binding.ticket_id and wait.get("step_id") == binding.step_id
                 and wait.get("drive") == "at" and wait.get("revision") == binding.wait_revision

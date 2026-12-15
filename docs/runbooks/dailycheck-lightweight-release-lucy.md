@@ -34,7 +34,7 @@
 
 ## 可选的人工原指令证明
 
-管理员代建单的原流程维护可沿用原人工授权。原岗位读取的正式来源证明须确认原始指令确实来自有权人工主体，并核对指令确实批准了该许可的准确发布范围和候选。`human create` 只定位原单及原负责人，`progress` 只定位原负责人登记的来源制品。标题、建单正文和进度措辞都不参与批准判定。
+管理员代建单的原流程维护可沿用原人工授权。原岗位核对有权主体的原始指令及其范围。授权早于候选时，沿用原来源核实主体，在正式台账里绑定精确 H/B/tree 和唯一的工程接收制品。`human create` 只定位原单及原负责人，`progress` 只定位原负责人登记的来源制品。标题、建单正文和进度措辞都不参与批准判定。
 
 `instruction_proof_reader` 从原岗位的私有记录返回 `OriginalInstructionProof`。证明由已核实的正式事件及其原制品投影，保留在 Mac。运行时按同一原授权及当前等待复验。
 
@@ -43,10 +43,10 @@
 | `version=1, status=approved, action=dailycheck-release` | 正式来源记录精确发布动作获批。每次读回提供当前状态并反映撤销。 |
 | `source_ref, source_sha256, verified_by, verified_at` | 记录有权主体的原始指令定位符和原始内容摘要，以及原负责人和核验时间。定位符采用 `namespace:identifier`，不得用转述或进度文字充当原指令。原岗位须确认下述进度制品确实记录了对该原始来源的核实。 |
 | `artifact_id, artifact_sha256` | `artifact_id` 必须等于许可的 `approval`。`artifact show` 的原单、A-、`kind=checkpoint`、`producer=原负责人`、SHA-256 和固定 blob 路径均须相符。桥复核不可写 blob 的实际摘要。 |
-| `first_event_sha256, progress_event_sha256` | 对 `ticket show --decisions --events --checkpoints` 的原单首个 `actor=human, command=human create` 事件，以及同单同负责人登记该 A- 的 `progress` 事件，分别调用 `instruction_event_digest(event)`。`payload_json.progress_artifact`、step、ticket、revision 须对应，进度事件须发生在原结果等待登记前。 |
-| `goal_sha256, decisions_sha256` | 调用 `instruction_goal_digest(ticket, criteria)` 固定目标版本、目标内容和验收项定义。用 `relay_protocol.digest(decisions)` 固定核实当时完整的按序决定列表。新增决定和改派会使本次证明失效。 |
+| `first_event_sha256, progress_event_sha256` | 对 `ticket show --decisions --events --checkpoints` 的原单首个 `actor=human, command=human create` 事件，以及同单同负责人登记该 A- 的 `progress` 事件，分别调用 `instruction_event_digest(event)`。`payload_json.progress_artifact`、step、ticket、revision 须对应，进度事件及正式绑定均须发生在原结果等待登记前。对于后补绑定，顺序是原来源、工程接收进度、正式绑定、结果等待。 |
+| `goal_sha256, decisions_sha256` | 调用 `instruction_goal_digest(ticket, criteria)` 固定目标版本、目标内容和验收项定义。用 `relay_protocol.digest(decisions)` 固定核实当时完整的按序决定列表。绑定前的多条经核实决定可并存，绑定之后的权限变更、未核实决定和改派关闭新动作。 |
 | `binding_sha256, permit_sha256` | 对 `asdict(ResultWaitBinding)` 和完整 v1 许可分别调用 `relay_protocol.digest`。完整许可绑定准确 PR/H/B/tree/source、在服基线、CI 运行及尝试、批准的 PR 正文、触发者、尝试和期限。 |
-| `valid_from, expires_at` | UTC epoch 秒，须等于许可的 `issued_at` 和 `expires_at`。来源核实须早于或等于其进度登记，批准复查须在有效期内。已在有效期内启动的结果可沿用原尝试结算，前提是受保护证明仍获认可且原等待可用。 |
+| `valid_from, expires_at` | UTC epoch 秒，须等于许可的 `issued_at` 和 `expires_at`。后补绑定使用既有授权回查和接收之后的绑定时间作为许可起点，批准复查须在有效期内。已在有效期内启动的结果可沿用原尝试结算，前提是受保护证明仍获认可且原等待可用。 |
 
 桥在复核制品后重读原单决定、事件和授权状态。缺失任一链条、无法证明原负责人、原单改派、目标或决定变化、暂停、撤销和超期启动均拒绝。已经写入的回执仍沿原单作只读对账。
 

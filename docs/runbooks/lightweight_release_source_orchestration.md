@@ -4,12 +4,38 @@
 
 ## 核对原授权
 
-输入只传原单授权引用 `<W2-ticket>:<event_seq>` 和完整候选 H。工具直接向固定绝对路径的 `work-v2 --state` 读回原正式事件、制品、岗位、目标、决定、暂停和等待。两种已有来源可用：
+发布入口读取原单授权引用 `<W2-ticket>:<原授权 event_seq>` 和完整候选 H。固定 `work-v2 --state` 读回正式事件、制品、岗位、目标、决定、暂停和结果等待。已有精确授权可沿用正式答复制品 `dailycheck-production-release <完整 H>`，也可沿用原始来源记录中经核实的精确生产范围。草稿、测试、咨询和普通进度无法形成授权。
 
-- 已有用户正式答复由 `ticket record-reply` 关联到原答复制品。制品的完整答复 `dailycheck-production-release <完整 H>` 给出可机验的明确生产范围。咨询、试跑或不含明确范围的答复不能用于自动发布。
-- 已经核实的原始指令沿用 `human resolve(existing_authorization_source)`、原岗位进度制品及原结果等待。正式来源核实记录可直接投影既有授权为 `"dailycheck_release":{"action":"dailycheck-production-release","head":"<完整 H>"}`。投影须来自同一已授权的原文核实动作，并保留原文定位和摘要。只有原文已涵盖这个 H 时才可登记投影。原文为上述指令时直接使用。结构化投影可含原授权的 UTC epoch 秒 `expires_at`，实际期限取它与原等待截止中的较早值。该投影来自原有正式来源核实，无需单独签发或另行确认生产权限。
+### 已有授权早于候选
 
-原单结果等待的 `run_id` 为 `dailycheck-release:<attempt>`，`candidate` 须为同一个 H。候选、当前负责人、步骤、目标版本、等待修订和截止时间绑定本次尝试。原授权之后出现的新决定、后续正式答复或处置会使该引用失效。暂停或原等待关闭时禁止新动作。
+原流程维护和切换授权可能早于 H。用现有 Lucy 接口完成一次绑定，沿用原来源核实主体和管理权限。
+
+1. 在原岗位以现有 `work-v2 progress <ticket> --lease-id <租约> --file <接收回执>` 保存工程接收证据。回执应写明准确 H/B/tree、独立接收结论及证据。记录该条正式 `progress` 的事件序号和 `progress_artifact`，再用 `artifact show` 核对原单、原岗位、`kind=checkpoint` 和 SHA-256。后续普通进度可以继续存在。
+2. 原来源核实主体使用 `ticket show <ticket> --decisions --events --checkpoints` 核对原 `human create`、`human resolve(existing_authorization_source)`、已接收制品及当前目标。逐条核实原授权之后的正式决定和涉及权限的事件，确认既有授权仍有效，确实涵盖本次精确候选及拟执行动作。工程回执、精简决定或草稿评审各自保留原语义。遇到撤销、限制范围或待补决定时，按原权限处理。
+3. 由同一核实主体以原有有权身份，把下方 JSON 作为现有 `work-v2 human resolve <E-id> --note <JSON>` 的处理备注，沿用原单的 `ledger-system` 事项。原事件与其原文保留，用一次绑定记录核实结论。摘要采用发布器里的 `instruction_event_digest(original_event)` 和 `release_review_digest(events_after_original, decisions)`。后者传入上述读取中原授权之后的全部事件和 `decisions` 原数组。函数只纳入会改变权限的事件。保存前如有新决定或权限事件，须先核清再计算摘要。整个过程复用既有授权，无需重复请批。
+4. 读回该绑定事件及其指向的 A-。原岗位再为同一 H 创建原结果等待，`work-v2 checkpoint <ticket> --lease-id <租约> --file <交接快照> --then result dailycheck-release:<attempt> <H> <UTC 截止>`。固定入口仍接收原授权事件序号。绑定、暂停、撤销、改派、目标与等待变化均由正式记录复查。绑定后出现新的正式决定或权限事件时停止新动作，避免把含义未核实的回复当成继续授权。需要显式撤销来源时，沿用正式处置并在 `human resolve` 的备注登记 `{"kind":"dailycheck_release_revocation","source_event_seq":<原授权序号>}`。绑定不能恢复这条已撤销的来源。
+
+```json
+{
+  "version": 1,
+  "kind": "dailycheck_release_binding",
+  "verified_by": "JARVIS",
+  "ticket_id": "<W2-ticket>",
+  "goal_version": 1,
+  "action": "dailycheck-production-release",
+  "source_event_seq": 101,
+  "source_event_sha256": "<原来源事件摘要>",
+  "reviewed_history_sha256": "<已核对的事件与决定摘要>",
+  "head": "<完整 H>",
+  "base": "<完整 B>",
+  "tree": "<完整 tree>",
+  "acceptance_event_seq": 120,
+  "acceptance_artifact": "<A-id>",
+  "acceptance_sha256": "<工程接收制品摘要>"
+}
+```
+
+可加 `expires_at`（UTC epoch 秒）记录原授权的更早截止，实际许可仍受原结果等待截止约束。原来源只允许一条绑定记录，输入 H 或 GitHub B/tree 与记录不符时拒绝。发布器验证所选正式进度与不可变制品的身份和摘要。工程结论的原文范围由既有核实主体核对。
 
 ## 私有安装输入
 

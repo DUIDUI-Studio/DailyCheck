@@ -14,6 +14,7 @@ from scripts.prod_agent import lightweight_release_bridge as bridge
 from scripts.prod_agent import lightweight_release_lucy as lucy
 from scripts.prod_agent import lightweight_release_request as release
 from scripts.prod_agent import lightweight_release_source as source
+from scripts.prod_agent.lightweight_release_source import event_payload
 from scripts.prod_agent.relay_github import _github_preconditions
 from scripts.prod_agent.relay_protocol import (
     digest,
@@ -28,12 +29,6 @@ RESOLUTION_KIND = "existing_authorization_source"
 REPLY_FIELDS = {"kind", "event_sha256", "artifact_sha256"}
 INSTRUCTION_FIELDS = {"kind", "resolution_kind", "resolution_event_sha256", "artifact_sha256",
                       "source_ref", "source_sha256", "verified_by", "verified_at"}
-
-
-def event_payload(event):
-    payload = strict_json_loads(event["payload_json"])
-    require(isinstance(payload, dict), "native event payload is not an object")
-    return payload
 
 
 def select_event(events, command, fingerprint):
@@ -91,30 +86,37 @@ class NativeProducer:
             return aid, {"kind": "reply", "event_sha256": lucy.instruction_event_digest(event),
                          "artifact_sha256": hashlib.sha256(raw).hexdigest()}, None
 
-        ref, checksum = lucy.original_resolution(event, native["events"][0], ticket["ticket_id"], ticket["goal_version"])
+        projection = source.release_projection(event)
+        original = event
+        if projection is not None:
+            original = next(row for row in native["events"] if row["event_seq"] == projection["source_event_seq"])
+        ref, checksum = lucy.original_resolution(original, native["events"][0], ticket["ticket_id"], ticket["goal_version"])
         resolution = strict_json_loads(details["resolution"])
         scope = resolution.get("dailycheck_release")
         deadline = None
-        if scope is None:
+        if projection is not None:
+            deadline = projection.get("expires_at")
+        elif scope is None:
             release_scope(resolution["source"]["text"], head)
         else:
-            require(isinstance(scope, dict) and scope.keys() in ({"action", "head"}, {"action", "head", "expires_at"})
-                    and scope["action"] == source.SCOPE and scope["head"] == head,
-                    "original instruction scope differs")
-            deadline = scope.get("expires_at")
-            require("expires_at" not in scope or positive(deadline), "original authorization deadline is invalid")
+            deadline = source.exact_scope_deadline(scope, head)
+        evidence = {
+            "kind": source.INSTRUCTION, "resolution_kind": RESOLUTION_KIND,
+            "resolution_event_sha256": lucy.instruction_event_digest(event),
+            "source_ref": ref, "source_sha256": checksum, "verified_by": self.owner,
+            "verified_at": int(source.epoch(event["at_utc"])),
+        }
+        if projection is not None:
+            evidence["artifact_sha256"] = projection["acceptance_sha256"]
+            return projection["acceptance_artifact"], evidence, deadline
+
         progress = [event_payload(row).get("progress_artifact") for row in native["events"]
                     if row["command"] == "progress" and row["actor"] == self.owner
                     and event["event_seq"] < row["event_seq"]
                     and event_payload(row).get("step_id") == resume["step_id"]]
         require(len(progress) == 1 and isinstance(progress[0], str),
                 "original source must have a unique formal progress proof")
-        return progress[0], {
-            "kind": source.INSTRUCTION, "resolution_kind": RESOLUTION_KIND,
-            "resolution_event_sha256": lucy.instruction_event_digest(event),
-            "source_ref": ref, "source_sha256": checksum, "verified_by": self.owner,
-            "verified_at": int(source.epoch(event["at_utc"])),
-        }, deadline
+        return progress[0], evidence, deadline
 
     def build(self, key):
         ticket_id, _ = source.native_reference(key)
@@ -140,6 +142,9 @@ class NativeProducer:
                 and evidence.get("artifact_sha256", artifact["sha256"]) == artifact["sha256"],
                 "Lucy authorization artifact differs")
         evidence["artifact_sha256"] = artifact["sha256"]
+        projection = source.release_projection(event)
+        if projection is not None:
+            self.work.instruction_artifact(ticket_id, aid, producer=self.owner, sha256=artifact["sha256"])
 
         try:
             pr, base, tree, github = self.github(key["head"])
@@ -148,6 +153,8 @@ class NativeProducer:
                 raise AwaitingCI(expires) from error
             raise
         require(github["head"] == key["head"] and github["base"] == base, "GitHub facts drifted")
+        if projection is not None:
+            require((base, tree) == (projection["base"], projection["tree"]), "engineering acceptance H/B/tree differs")
         relay = source.exact(self.relay(pr), {"runtime_base", "generation", "source"}, "protected VPS baseline facts")
         permit = release.validate_permit({
             "version": 1, "ticket": ticket_id, "approval": aid, "actor_id": self.actor_id,
@@ -269,15 +276,20 @@ class Producer:
                 and artifact.get("kind") == "checkpoint" and artifact.get("producer") == binding.owner,
                 "reviewed original instruction is incomplete")
         resolution = select_event(events, "human resolve", evidence["resolution_event_sha256"])
-        require(lucy.original_resolution(resolution, events[0], binding.ticket_id, binding.goal_version)
+        projection = source.release_projection(resolution)
+        original = resolution
+        if projection is not None:
+            original = next(row for row in events if row["event_seq"] == projection["source_event_seq"])
+        require(lucy.original_resolution(original, events[0], binding.ticket_id, binding.goal_version)
                 == (evidence["source_ref"], evidence["source_sha256"]),
                 "reviewed original source differs from the native resolution")
-        progress = [event for event in events if event.get("command") == "progress"
-                    and event_payload(event).get("progress_artifact") == artifact_id]
+        progress = source.accepted_progress(events, artifact_id)
         require(len(progress) == 1 and positive(resolution.get("event_seq"))
                 and events[0].get("command") == "human create"
-                and events[0]["event_seq"] < resolution["event_seq"] < progress[0]["event_seq"],
-                "original instruction must resolve before the owner's progress proof")
+                and original["event_seq"] < progress[0]["event_seq"]
+                and ((progress[0]["event_seq"] < resolution["event_seq"]) if projection is not None
+                     else (resolution["event_seq"] < progress[0]["event_seq"])),
+                "original instruction and engineering acceptance are out of order")
         approval["approval_kind"] = source.INSTRUCTION
         return lucy.OriginalInstructionProof(
             version=1, status="approved", action="dailycheck-release", source_ref=evidence["source_ref"],

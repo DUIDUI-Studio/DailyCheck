@@ -1,7 +1,8 @@
 import hashlib
 import os
 import time
-from dataclasses import asdict
+from dataclasses import asdict, replace
+from datetime import datetime, timezone
 from io import BytesIO
 from types import SimpleNamespace
 
@@ -9,6 +10,7 @@ import pytest
 
 from scripts.hosting import HostingError, strict_json_loads
 from scripts.prod_agent import lightweight_release_issuer as issuer
+from scripts.prod_agent import lightweight_release_lucy as lucy
 from scripts.prod_agent import lightweight_release_source as source
 from scripts.prod_agent import lightweight_release_source_run as orchestration
 from scripts.prod_agent.lightweight_release_source_prepare import (
@@ -63,6 +65,61 @@ def endow(f, *, original):
     f.permit["expires_at"] = int(source.epoch(f.wait["fallback_at_utc"]))
     f.intent["permit_sha256"] = digest(f.permit)
     return {"approval_ref": TICKET + ":2", "head": f.target["head"]}
+
+
+def update_resolution(event, resolution):
+    payload = event_payload(event)
+    payload["resolution"] = canonical(resolution).decode() if isinstance(resolution, dict) else resolution
+    event["payload_json"] = canonical(payload).decode()
+
+
+def project_original(f):
+    original, receipt, wait = f.events[1:]
+    packet = strict_json_loads(event_payload(original)["resolution"])
+    del packet["dailycheck_release"]
+    packet["scope"] = "现有环境首次流程维护、切换及下线"
+    update_resolution(original, packet)
+    f.events.pop()
+    initial = f.permit["issued_at"]
+
+    def add(command, payload, *, actor=OWNER, revision=None):
+        f.event(command, payload, actor=actor, revision=revision)
+        row = f.events[-1]
+        row["at_utc"] = datetime.fromtimestamp(initial + len(f.events), timezone.utc).isoformat().replace("+00:00", "Z")
+        return row
+
+    for index in range(25):
+        add("progress", {"ticket_id": TICKET, "step_id": f.binding.step_id, "revision": index + 4,
+                         "progress_artifact": f"A-{index + 16:032x}"}, revision=index + 4)
+    for index in range(2):
+        add("human resolve", {"ticket_id": TICKET, "escalation_id": f"E-{index + 41:032x}",
+                              "resolution": "合成接口咨询已处理"}, actor="human", revision=30 + index)
+        reply = add("human reply", {"ticket_id": TICKET, "revision": 34 + index, "drive": "continue",
+                                    "answer_artifact": f"A-{index + 41:032x}",
+                                    "decision_ref": "codex:synthetic-thread:turn:item"}, actor="human", revision=34 + index)
+        f.decisions.append({"decision_seq": index + 1, "ticket_id": TICKET, "step_id": f.binding.step_id,
+                            "by_role": "human", "text": "合成说明，当前草稿不直接放行。", "at_utc": reply["at_utc"]})
+    projection = {
+        "version": 1, "kind": "dailycheck_release_binding", "verified_by": "JARVIS",
+        "ticket_id": TICKET, "goal_version": f.binding.goal_version, "action": source.SCOPE,
+        "source_event_seq": original["event_seq"], "source_event_sha256": lucy.instruction_event_digest(original),
+        "reviewed_history_sha256": source.release_review_digest(f.events[2:], f.decisions),
+        **{field: f.target[field] for field in ("head", "base", "tree")},
+        "acceptance_event_seq": receipt["event_seq"], "acceptance_artifact": f.artifact["artifact_id"],
+        "acceptance_sha256": f.artifact["sha256"],
+    }
+    bound = add("human resolve", {"ticket_id": TICKET, "escalation_id": "E-" + "7" * 32,
+                                  "resolution": canonical(projection).decode()}, actor="human", revision=37)
+    add("progress", {"ticket_id": TICKET, "step_id": f.binding.step_id, "revision": 38,
+                     "progress_artifact": "A-" + "f" * 32}, revision=38)
+    f.binding = replace(f.binding, wait_revision=39)
+    f.ticket["revision"] = f.wait["wait_revision"] = 39
+    wait_payload = event_payload(wait)
+    wait_payload.update(revision=39, result_wait=dict(f.wait))
+    add("checkpoint", wait_payload, revision=39)
+    f.permit["issued_at"] = int(source.epoch(bound["at_utc"]))
+    f.intent.update(permit_sha256=digest(f.permit), start_intent_at=f.permit["issued_at"] + 1)
+    return bound
 
 
 class Clock:
@@ -139,11 +196,12 @@ class Driver:
         return {"status": state}
 
 
-@pytest.fixture(params=["reply", "original_instruction"])
+@pytest.fixture(params=["reply", "original_instruction", "projected_instruction"])
 def flow(request):
-    original = request.param == "original_instruction"
+    original = request.param != "reply"
     f = request.getfixturevalue("human_instruction" if original else "fixture")
     key = endow(f, original=original)
+    projection = project_original(f) if request.param == "projected_instruction" else None
     for name in ("records", "permits", "bindings", "issuer", "plans"):
         (f.root / name).mkdir(mode=0o700)
     clock = Clock()
@@ -188,7 +246,7 @@ def flow(request):
     pipeline = Pipeline(owner, ManagedPublisher(records), None, operation, driver, workflow, f.root / "plans",
                         clock=clock, sleep=clock.sleep, anchor=f.root)
     return SimpleNamespace(f=f, key=key, owner=owner, native=native, driver=driver,
-                           pipeline=pipeline, forge=forge, operation=operation, clock=clock)
+                           pipeline=pipeline, forge=forge, operation=operation, clock=clock, projection=projection)
 
 
 def revoke(f):
@@ -420,3 +478,58 @@ def test_a_negated_or_quoted_reply_does_not_supply_positive_scope(fixture):
     producer = NativeProducer(f.work, None, None, f.permit["actor_id"], owner=OWNER)
     with pytest.raises(ValueError, match="lacks exact production scope"):
         producer.build(key)
+
+@pytest.mark.parametrize("flow", ["projected_instruction"], indirect=True)
+@pytest.mark.parametrize("fault", ["wrong_source", "wrong_sha", "wrong_base", "wrong_tree", "owner_bound",
+                                  "duplicate", "unreviewed_control", "revoked_before_binding", "missing", "ambiguous_receipt",
+                                  "new_decision", "original_wrong_head", "extend_original_deadline"])
+def test_binding_refuses_wrong_evidence_or_unreviewed_changes(flow, fault):
+    f = flow.f
+    row = flow.projection
+    packet = strict_json_loads(event_payload(row)["resolution"])
+    if fault == "wrong_source":
+        packet["source_event_sha256"] = "1" * 64
+    elif fault == "wrong_sha":
+        packet["acceptance_sha256"] = "2" * 64
+    elif fault in ("wrong_base", "wrong_tree"):
+        packet[fault.split("_")[1]] = "3" * 40
+    elif fault == "owner_bound":
+        row["actor"] = OWNER
+    elif fault == "duplicate":
+        f.event("human resolve", event_payload(row), actor="human")
+    elif fault == "unreviewed_control":
+        consult = next(e for e in f.events[2:] if e["command"] == "human resolve" and e != row)
+        update_resolution(consult, "合成变更，撤回刚才的授权。")
+    elif fault == "revoked_before_binding":
+        earlier = next(e for e in f.events[2:] if e["command"] == "human resolve" and e != row)
+        update_resolution(earlier, {"kind": "dailycheck_release_revocation",
+                                    "source_event_seq": packet["source_event_seq"]})
+        packet["reviewed_history_sha256"] = source.release_review_digest(f.events[2:f.events.index(row)], f.decisions)
+    elif fault == "missing":
+        f.events.remove(row)
+    elif fault == "ambiguous_receipt":
+        earlier = next(e for e in f.events if e["command"] == "progress"
+                       and event_payload(e).get("progress_artifact") != f.artifact["artifact_id"])
+        earlier["payload_json"] = canonical(event_payload(earlier) | {
+            "progress_artifact": f.artifact["artifact_id"],
+        }).decode()
+    elif fault in ("original_wrong_head", "extend_original_deadline"):
+        original = f.events[1]
+        original_packet = strict_json_loads(event_payload(original)["resolution"])
+        if fault == "original_wrong_head":
+            original_packet["dailycheck_release"] = {"action": source.SCOPE, "head": "4" * 40}
+        else:
+            original_packet["dailycheck_release"] = {
+                "action": source.SCOPE, "head": f.target["head"], "expires_at": f.permit["expires_at"] - 1,
+            }
+            packet["expires_at"] = f.permit["expires_at"]
+        update_resolution(original, original_packet)
+        packet["source_event_sha256"] = lucy.instruction_event_digest(original)
+    else:
+        f.decisions.append({**f.decisions[-1], "decision_seq": 3, "text": "暂停发布"})
+    update_resolution(row, packet)
+    flow.owner.relay = lambda _: pytest.fail("invalid binding must not open the Worker transport")
+    with pytest.raises(ValueError):
+        flow.pipeline.run(flow.key)
+    assert flow.forge.posts == f.record_calls == 0
+    assert not flow.driver.calls

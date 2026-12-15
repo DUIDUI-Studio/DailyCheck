@@ -9,6 +9,7 @@ import sys
 import time
 from dataclasses import asdict, fields
 from datetime import datetime
+from itertools import pairwise
 from pathlib import Path
 
 from scripts.hosting import strict_json_loads
@@ -67,21 +68,129 @@ def native_reference(key):
     return match[1], int(match[2])
 
 
+def event_payload(event):
+    payload = strict_json_loads(event["payload_json"])
+    require(isinstance(payload, dict), "native event payload is not an object")
+    return payload
+
+
+def resolution_packet(event):
+    if event["command"] != "human resolve":
+        return None
+    note = event_payload(event).get("resolution")
+    if not isinstance(note, str) or not note.lstrip().startswith("{"):
+        return None
+    try:
+        packet = strict_json_loads(note)
+    except ValueError:
+        return None
+    return packet if isinstance(packet, dict) else None
+
+
+def release_projection(event):
+    packet = resolution_packet(event)
+    return packet if packet is not None and packet.get("kind") == "dailycheck_release_binding" else None
+
+
+def exact_scope_deadline(scope, head):
+    require(isinstance(scope, dict) and set(scope) in ({"action", "head"}, {"action", "head", "expires_at"})
+            and scope["action"] == SCOPE and scope["head"] == head, "original instruction scope differs")
+    deadline = scope.get("expires_at")
+    require("expires_at" not in scope or positive(deadline), "original authorization deadline is invalid")
+    return deadline
+
+
+def authority_event(event):
+    command = event["command"]
+    return command.startswith("human ") or command in {
+        "ticket record-reply", "ticket edit", "handoff", "accept", "decline", "revoke", "advance", "finish",
+    }
+
+
+def release_review_digest(events, decisions):
+    """Commit to the control history after the original source and before its binding."""
+    return digest({"events": [lucy.instruction_event_digest(e) for e in events if authority_event(e)],
+                   "decisions": decisions})
+
+
+def accepted_progress(events, artifact_id):
+    return [event for event in events if event["command"] == "progress"
+            and event_payload(event).get("progress_artifact") == artifact_id]
+
+
+def check_release_projection(event, packet, original, earlier, decisions, ticket, head):
+    fields = {"version", "kind", "verified_by", "ticket_id", "goal_version", "action",
+              "source_event_seq", "source_event_sha256", "reviewed_history_sha256",
+              "head", "base", "tree", "acceptance_event_seq", "acceptance_artifact", "acceptance_sha256"}
+    details = event_payload(event)
+    escalation = details.get("escalation_id")
+    require(set(packet) in (fields, fields | {"expires_at"}) and version(packet["version"])
+            and event.get("actor") == "human" and event["actor"] == original["actor"]
+            and details.get("ticket_id") == ticket["ticket_id"] and isinstance(escalation, str)
+            and re.fullmatch(r"E-[0-9a-f]{32}", escalation)
+            and packet["verified_by"] == "JARVIS" and packet["action"] == SCOPE
+            and packet["ticket_id"] == ticket["ticket_id"] and positive(packet["goal_version"])
+            and packet["goal_version"] == ticket["goal_version"]
+            and positive(packet["source_event_seq"]) and packet["source_event_seq"] == original["event_seq"]
+            and packet["source_event_sha256"] == lucy.instruction_event_digest(original)
+            and ("expires_at" not in packet or positive(packet["expires_at"])),
+            "release binding does not attest the original formal authorization")
+    require(packet["head"] == head and all(hex_id(packet[field], 40) for field in ("head", "base", "tree")),
+            "release binding version differs")
+    require(packet["reviewed_history_sha256"] == release_review_digest(earlier, decisions),
+            "Lucy authority changed or was superseded since source review")
+    artifact = packet["acceptance_artifact"]
+    require(isinstance(artifact, str) and re.fullmatch(r"A-[0-9a-f]{32}", artifact)
+            and hex_id(packet["acceptance_sha256"], 64) and positive(packet["acceptance_event_seq"]),
+            "engineering acceptance identity is incomplete")
+    progress = accepted_progress(earlier, artifact)
+    require(len(progress) == 1 and progress[0]["event_seq"] == packet["acceptance_event_seq"]
+            and progress[0].get("actor") == ticket["assignee"]
+            and event_payload(progress[0]).get("ticket_id") == ticket["ticket_id"]
+            and event_payload(progress[0]).get("step_id") == ticket["current_step_id"],
+            "release binding requires one exact engineering acceptance")
+
+
 def native_authority(key, native):
-    """Resolve the exact formal event and fail closed on later authority changes."""
+    """Resolve one live binding, or the original exact-scope authority."""
     ticket_id, seq = native_reference(key)
     ticket, decisions, events = (native.get(field) for field in ("ticket", "decisions", "events"))
     require(isinstance(ticket, dict) and ticket.get("ticket_id") == ticket_id
             and isinstance(decisions, list) and isinstance(events, list), "formal Lucy authority is missing")
     require(all(isinstance(row, dict) and row.get("ticket_id") == ticket_id
-                and positive(row.get("event_seq")) for row in events), "invalid Lucy event history")
+                and positive(row.get("event_seq")) and isinstance(row.get("command"), str) for row in events)
+            and all(a["event_seq"] < b["event_seq"] for a, b in pairwise(events)),
+            "invalid Lucy event history")
     selected = [row for row in events if row["event_seq"] == seq]
     require(len(selected) == 1, "original Lucy authorization event is absent or ambiguous")
-    event = selected[0]
-    conflicting = {"human resolve", "ticket record-reply", "human reassign", "human abandon"}
-    require(not any(row["event_seq"] > seq and row.get("command") in conflicting for row in events)
-            and all(isinstance(row, dict) and row.get("ticket_id") == ticket_id
-                    and epoch(row["at_utc"]) <= epoch(event["at_utc"]) for row in decisions),
+    original = event = selected[0]
+    projections = [(row, packet) for row in events if row["event_seq"] > seq
+                   and (packet := release_projection(row)) is not None and packet.get("source_event_seq") == seq]
+    require(len(projections) <= 1, "original authorization already has a release binding")
+    require(all(isinstance(row, dict) and row.get("ticket_id") == ticket_id
+                and epoch(row["at_utc"]) > 0 for row in decisions), "invalid Lucy decisions")
+    if projections:
+        event, packet = projections[0]
+        lucy.original_resolution(original, events[0], ticket_id, ticket["goal_version"])
+        original_packet = strict_json_loads(event_payload(original)["resolution"])
+        if "dailycheck_release" in original_packet:
+            deadline = exact_scope_deadline(original_packet["dailycheck_release"], key["head"])
+            require(deadline is None or (positive(packet.get("expires_at")) and packet["expires_at"] <= deadline),
+                    "release binding extends the original authorization deadline")
+        else:
+            directive = re.fullmatch(r"dailycheck-production-release ([0-9a-f]{40})",
+                                     original_packet["source"]["text"].strip())
+            require(directive is None or directive[1] == key["head"], "original instruction scope differs")
+        earlier = [row for row in events if seq < row["event_seq"] < event["event_seq"]]
+        require(not any((resolved := resolution_packet(row)) is not None
+                        and resolved.get("kind") == "dailycheck_release_revocation"
+                        and resolved.get("source_event_seq") == seq for row in earlier),
+                "original Lucy authorization was revoked")
+        check_release_projection(event, packet, original, earlier, decisions, ticket, key["head"])
+    else:
+        require(all(epoch(row["at_utc"]) <= epoch(event["at_utc"]) for row in decisions),
+                "original Lucy authorization changed or was superseded")
+    require(not any(row["event_seq"] > event["event_seq"] and authority_event(row) for row in events),
             "original Lucy authorization changed or was superseded")
     return event, {
         **key, "event_sha256": lucy.instruction_event_digest(event),
