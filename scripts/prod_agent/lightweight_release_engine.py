@@ -38,6 +38,7 @@ from scripts.prod_agent.relay_protocol import (
     secure_profile,
     target,
 )
+from scripts.prod_agent.relay_publication import UNSENT
 from scripts.prod_agent.relay_vps import Server
 from scripts.prod_agent.relay_worker import Worker
 
@@ -63,6 +64,7 @@ class LocalWorker(Worker):
         self.fixture = fixture
         self.expected = target(expected)
         self.server = server
+        self.rollback_first_report = False
         self.directory = protected_path(Path(profile["worker_state"]), os.geteuid(),
                                         anchor=fixture, private=True)
         self.binding_dir = protected_path(Path(profile["worker_binding"]), os.geteuid(),
@@ -83,7 +85,10 @@ class LocalWorker(Worker):
             return super().source()
         from scripts.prod_agent.lightweight_release_forge import verify_release_source
 
-        verify_release_source(self.expected, profile_sha256=self.engine.profile_sha256)
+        if self.rollback_first_report:
+            verify_release_source(self.expected, profile_sha256=self.engine.profile_sha256, frozen=True)
+        else:
+            verify_release_source(self.expected, profile_sha256=self.engine.profile_sha256)
 
     def client(self, phase, role=AccessRole.READ):
         if not self.fixture and role == AccessRole.READ and phase in {"abort-read", "reject-read", "reconcile"}:
@@ -100,7 +105,11 @@ class LocalWorker(Worker):
         require(self.engine.current_approval(self.permit), "release approval or pause changed")
 
     def before_report_write(self):
-        if not self.fixture:
+        if self.rollback_first_report:
+            require(self.engine.started_claim(self.permit)[1] == self.run_id,
+                    "rollback report does not match the original started run")
+            require(self.engine.terminal_closeout(self.permit), "original rollback result wait inactive or paused")
+        elif not self.fixture:
             require(self.engine.current_approval(self.permit), "release approval or pause changed")
 
     def link_report(self, terminal, plan, comment_id, actor):
@@ -123,7 +132,7 @@ class LocalWorker(Worker):
             return self.server.publication(envelope, reconcile=not self.fixture)
         if operation.startswith("report_"):
             self.before_report_write()
-            return self.server.publication(envelope)
+            return self.server.publication(envelope, rollback_first=self.rollback_first_report)
         try:
             return self.server.action(envelope)
         finally:
@@ -421,9 +430,13 @@ class LightweightReleaseEngine:
                     with self._worker_locks(worker) as (guard, _):
                         reader, _ = worker.client("reconcile", AccessRole.READ)
                         row = worker.report(guard, reader=reader)
-                elif publication != "linked" and not terminal_only:
-                    with self._worker_locks(worker) as (guard, _):
-                        row = worker.report(guard)
+                elif publication != "linked":
+                    # Terminal recovery can exercise only the original failure-report permission.
+                    rollback_first = phase == "rolled_back" and publication in UNSENT and not self.fixture
+                    if rollback_first or not terminal_only:
+                        worker.rollback_first_report = rollback_first
+                        with self._worker_locks(worker) as (guard, _):
+                            row = worker.report(guard)
             if self.fixture:
                 require(row.get("fixture") is True, "fixture terminal identity changed")
                 return {"outcome": "fixture", "phase": phase, "target": worker.expected,

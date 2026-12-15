@@ -18,7 +18,7 @@
 | `github`、`report_actor_id` | 固定只读仓库客户端及正式回执发布身份。桥复验仓库、main、精确 PR 及与 relay 关联的评论。 |
 | `result_directory` | 岗位私有目录暂存四字段结果，并保存私有的每尝试登记日志。新登记前即时复查暂停及版本。原生 CLI 校验原负责人、版本、checkpoint、run 与 H。 |
 
-批准线协议与执行器 `current_approval` 一致。输入为 `version, nonce, attempt, ticket, approval, permit_sha256`。输出回显输入并追加 `active, paused, checked_at`。`checked_at` 是 UTC epoch 秒，执行器校验十秒请求窗口、随机数及精确许可。许可有效期为 `issued_at <= now < expires_at`。终态结算使用同一会话中的 `terminal-closeout` 挑战，检查原结果等待和暂停。此回包只供已确认的成功或回退结果使用。
+批准线协议与执行器 `current_approval` 一致。输入为 `version, nonce, attempt, ticket, approval, permit_sha256`。输出回显输入并追加 `active, paused, checked_at`。`checked_at` 是 UTC epoch 秒，执行器校验十秒请求窗口、随机数及精确许可。许可有效期为 `issued_at <= now < expires_at`。终态结算使用同一会话中的 `terminal-closeout` 挑战，检查原结果等待和暂停。此回包只供已确认的成功或回退结果使用。首次回退报告还须由 VPS 证明评论尚未发送、原 B 健康承流且 PR 未合并。
 
 结果通知为 `_publish_terminal` 输出的 `outcome, phase, target, receipt, publication, actual_main, result`。桥复验现场证据并重新生成四字段 `run_id, candidate, outcome, evidence`。成功要求实际 Web、MCP、GitHub main、PR 合并提交与发布观察一致并核对关联评论。回退要求恢复实际在服基线，并核对原 main、未合并 PR 及关联失败回执。预检拒绝要求 relay 证明未进入切流流程。批准撤销或超过期限后，已核验的成功和回退可继续登记原结果。原启动意图须在许可期内成立，原结果等待须仍有效且未暂停，并须读回真实关联评论。评论或终态未确认时维持原等待。
 

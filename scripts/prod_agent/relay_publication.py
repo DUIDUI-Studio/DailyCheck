@@ -5,6 +5,8 @@ from scripts.blue_green.deploy_report import PublicDeployFacts, _payload_digest,
 from scripts.blue_green.publication_authority import _validate_outcome, require_public_deployment
 from scripts.prod_agent.relay_protocol import digest, hex_id, positive, require
 
+UNSENT = {"ready", "prepared"}
+
 
 def freeze(outcome):
     success = outcome["result"] == "success"

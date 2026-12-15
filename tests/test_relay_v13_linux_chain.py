@@ -806,7 +806,7 @@ def reconcile_terminal_report(root, monkeypatch, permit, server, *, close):
                 offset = permit["expires_at"] - int(time.time()) + 2
                 assert not engine.current_approval(permit)
                 return
-            permit_file.unlink()
+            permit_file.unlink(missing_ok=True)
             raise HostingError("synthetic transport lost comment response")
 
     class AnonymousGitHub:
@@ -841,6 +841,8 @@ def reconcile_terminal_report(root, monkeypatch, permit, server, *, close):
         fixture.wait.update(run_id="dailycheck-release:" + expected["attempt"], candidate=expected["head"])
         event = fixture.events[-1]
         event["payload_json"] = canonical({**strict_json_loads(event["payload_json"]), "result_wait": fixture.wait}).decode()
+        if close == "already-revoked":
+            fixture.event("human resolve", {"resolution": "synthetic release revocation"}, actor="human")
 
         def work_call(*args):
             assert args[0] in {"ticket", "resume", "result", "artifact"}
@@ -850,6 +852,12 @@ def reconcile_terminal_report(root, monkeypatch, permit, server, *, close):
         ports.setattr(fixture.work, "call", work_call)
         protected_path, checked_file = bridge.protected_path, bridge.checked_file
         installed = installation(fixture, ports, report_actor=server.profile["report_actor_id"])
+        if close == "already-revoked":
+            def revoked_approval(attempt):
+                assert attempt == installed.attempt
+                raise ValueError("synthetic release authority inactive")
+
+            ports.setattr(installed.owner, "live_approval", revoked_approval)
         ports.setattr(bridge, "protected_path", lambda path, uid, **kwargs:
                       protected_path(path, uid, **({"anchor": root} | kwargs)))
         ports.setattr(bridge, "checked_file", lambda path, **kwargs:
@@ -863,6 +871,7 @@ def reconcile_terminal_report(root, monkeypatch, permit, server, *, close):
         def timed_bridge(evidence_reader=None):
             reader = owner_bridge(evidence_reader)
             reader.clock = clock.time
+            reader.instruction_proof_reader = lambda _: None
             return reader
 
         ports.setattr(installed.owner, "bridge", timed_bridge)
@@ -898,12 +907,23 @@ def reconcile_terminal_report(root, monkeypatch, permit, server, *, close):
 
         link_session(installed, ports, engine, evidence=evidence)
         if close == "already-revoked":
+            with pytest.raises(ValueError, match="inactive"):
+                installed.owner.run(installed.attempt)
+            fixture.paused = True
+            with pytest.raises(ValueError, match="inactive"):
+                installed.owner.run(installed.attempt, terminal_only=True)
+            fixture.paused = False
+            pr["merged"] = True
             assert installed.owner.run(installed.attempt, terminal_only=True) == {"status": "unknown"}
             assert server.status()["publication"] == {"state": "ready", "comment_id": 0}
             assert not scopes and not comments and fixture.record_calls == 0
-            return
+            pr["merged"] = False
+            assert not engine.current_approval(permit)
 
         if close == "expires-after-post":
+            assert installed.owner.run(installed.attempt, terminal_only=True) == {"status": "unknown"}
+            assert server.status()["publication"] == {"state": "ready", "comment_id": 0}
+            assert not scopes and not comments
             link_session(installed, ports, engine, evidence=evidence, drop_reply=True)
             with pytest.raises(BrokenPipeError):
                 installed.owner.run(installed.attempt)
@@ -922,18 +942,19 @@ def reconcile_terminal_report(root, monkeypatch, permit, server, *, close):
                     fixture.paused = True
                 return check(worker)
 
+            terminal_only = close == "already-revoked"
             with ports.context() as interrupted:
                 interrupted.setattr(fixed.LocalWorker, "before_report_write", interrupt_prepared)
                 for _ in range(2):
-                    assert installed.owner.run(installed.attempt) == {"status": "unknown"}
+                    assert installed.owner.run(installed.attempt, terminal_only=terminal_only) == {"status": "unknown"}
                     assert server.status()["publication"] == {"state": "prepared", "comment_id": 0}
                     assert not comments and fixture.record_calls == 0
             assert len(preparations) == 2 and preparations[0] == preparations[1]
             with pytest.raises(ValueError, match="inactive"):
-                installed.owner.run(installed.attempt)
+                installed.owner.run(installed.attempt, terminal_only=terminal_only)
             fixture.paused = False
 
-            assert installed.owner.run(installed.attempt) == {"status": "unknown"}
+            assert installed.owner.run(installed.attempt, terminal_only=terminal_only) == {"status": "unknown"}
             report = server.publication({"op": "report_status"}, reconcile=True)["publication"]
             assert report["state"] == "uncertain" and report["intent"] == preparations[0]["intent"]
             assert not engine.current_approval(permit)
@@ -963,6 +984,8 @@ def reconcile_terminal_report(root, monkeypatch, permit, server, *, close):
         assert server.status()["publication"] == {"state": "linked", "comment_id": 50}
         assert len(comments) == fixture.record_calls == 1
         assert fixture.wait["outcome"] == ("success" if settled else "failure")
+        if close == "already-revoked":
+            assert not permit_file.exists() and not engine.current_approval(permit)
         assert scopes == [{**forge.NARROW, "issues": "write"}] * (1 if settled else 3)
         with closing(engine._claims(read_only=True)) as connection:
             assert engine._pending_delivery(connection) == permit

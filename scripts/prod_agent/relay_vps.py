@@ -693,7 +693,7 @@ class Server:
                 public["process_fence"] = "unheld_reconcile"
         return public
 
-    def publication(self, envelope, *, frozen=False, reconcile=False, status_sha256=None):
+    def publication(self, envelope, *, frozen=False, reconcile=False, rollback_first=False, status_sha256=None):
         operation = envelope["op"]
         require(not frozen or (operation == "report_status" and self.release_data is not None and not reconcile),
                 "frozen publication evidence requires the fixed release read path")
@@ -702,6 +702,9 @@ class Server:
                 and (operation != "report_send" or fixed), "unsupported publication operation")
         require(not reconcile or (fixed and not self.fixture and operation in {"report_status", "report_link"}),
                 "report reconciliation requires the fixed local path")
+        require(not rollback_first or (fixed and not self.fixture and not reconcile and not frozen and
+                                       operation in {"report_intent", "report_send", "report_link"}),
+                "first rollback report requires the fixed local path")
         require((hex_id(status_sha256, 64) if reconcile and operation == "report_link" else status_sha256 is None),
                 "report reconciliation requires exact terminal evidence")
         with lock_file(self.directory, ds.ATTEMPT_LOCK_FILENAME) as owner:
@@ -720,9 +723,14 @@ class Server:
                 report = relay_publication.projection(state, self.expected, row)
                 if frozen:
                     require(report["state"] == "linked", "protected terminal comment must be linked")
-                elif reconcile:
+                elif reconcile or rollback_first:
                     from scripts.prod_agent.lightweight_release_forge import verify_release_source
 
+                    if rollback_first:
+                        runtime = row.get("rollback_runtime") or {}
+                        require(row["phase"] == "rolled_back" and report["state"] in relay_publication.UNSENT
+                                and runtime.get("sha") == self.runtime_base and runtime.get("route") == "blue",
+                                "first rollback report requires the restored base and an unsent report")
                     verify_release_source(self.expected, profile_sha256=self.profile_sha256, frozen=True)
                 else:
                     self.source()

@@ -222,6 +222,9 @@ def phase_state(site, phase, permit, state, claim):
         color = "green" if stage == "settled" else "blue"
         evidence_key = "observed" if color == "green" else "rollback_runtime"
         require(server.runtime(color) == row[evidence_key], "live terminal identity changed before report grant")
+        if stage == "rolled_back":
+            require(row[evidence_key]["route"] == "blue" and row[evidence_key]["sha"] == permit["runtime_base"],
+                    "live rollback report does not prove the original blue base")
     if stage not in TERMINAL:
         server.owned(state)
         if stage == "verified":
@@ -293,17 +296,31 @@ class Site:
             else:
                 with closing(connection):
                     claim = self.engine._prior_claim(connection, candidate["attempt"])
-            permit = self.engine._read_permit(candidate["attempt"])
-            require(permit["issued_at"] <= self.clock() < permit["expires_at"], "release permit is inactive or changed")
+            row = state.get("worker_relay") or {}
+            rollback_first = phase == "report" and row.get("phase") == "rolled_back"
+            if rollback_first:
+                require(claim is not None, "original rollback claim is missing")
+                permit = claim[0]
+            else:
+                permit = self.engine._read_permit(candidate["attempt"])
+                require(permit["issued_at"] <= self.clock() < permit["expires_at"], "release permit is inactive or changed")
             require(canonical(permit["target"]) == canonical(candidate), "release permit target changed")
             phase_state(self, phase, permit, state, claim)
             if phase == "report":
-                require(relay_publication.projection(state, candidate, state["worker_relay"])["state"]
-                        in {"ready", "prepared"}, "existing report send requires readback only")
+                require(relay_publication.projection(state, candidate, row)["state"]
+                        in relay_publication.UNSENT, "existing report send requires readback only")
             marker = self.read_marker() if self.marker_present() else None
-        binding = self.formal_source.verify(candidate)
-        require(self.engine.current_approval(permit), "current release approval is inactive")
-        require(self.engine._read_permit(candidate["attempt"]) == permit, "release permit changed during phase check")
+        if rollback_first:
+            from scripts.prod_agent.lightweight_release_bridge import PublicGitHubRead
+            from scripts.prod_agent.lightweight_release_engine import LocalWorker
+
+            binding = self.formal_source.verify_candidate(candidate)
+            LocalWorker(self.engine, permit, claim[1], None).remote(PublicGitHubRead(), merged=False)
+            require(self.engine.terminal_closeout(permit), "original rollback result wait inactive or paused")
+        else:
+            binding = self.formal_source.verify(candidate)
+            require(self.engine.current_approval(permit), "current release approval is inactive")
+            require(self.engine._read_permit(candidate["attempt"]) == permit, "release permit changed during phase check")
         self.verify_config()
         claim_fact = None
         if claim is not None:
