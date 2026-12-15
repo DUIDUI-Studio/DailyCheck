@@ -214,5 +214,7 @@ Web/MCP 和写入继续服务。待 `inspect` 通过，把批准的 `inspection_
 writer 共享锁，验证终态、回写、当前路由、物理库、停订投影和确切旧/新 Git 闭包。profile、
 helper pin 或启动器发生变化时拒绝此升级方式。用 `readback` 确认新包在原路径、旧包在同
 父目录下的 `.fixed-authority-<approved-new-sha256>`，并复验固定解释器、启动器和进程边界，
-然后恢复现有派发。过程中遇到断点先做 `readback`；原包仍在固定路径时重新核对
-`inspect`。交换需要同一文件系统支持 Linux `renameat2(RENAME_EXCHANGE)`。
+然后恢复现有派发。`apply` 的最后一次边界核验在回退保护内。核验失败时换回已验证的旧包。
+若命令中断或调用端未收到响应，先执行独立的 `readback` 确认交换结果。
+读回未确认新包时，执行 `inspect` 核对原包和暂存包，核验通过后才可按批准的摘要重试。
+交换需要同一文件系统支持 Linux `renameat2(RENAME_EXCHANGE)`。

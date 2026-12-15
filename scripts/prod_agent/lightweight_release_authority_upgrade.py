@@ -88,6 +88,32 @@ def install_upgrade(current, escrow, retained, installed, verify_boundary, verif
         raise
 
 
+def run_operation(operation, current, escrow, retained, installed, boundary, verify_runtime,
+                  *, inspection_sha256=None):
+    evidence = boundary()
+    if operation == "apply":
+        require(digest(evidence) == inspection_sha256, "approved upgrade inspection differs")
+
+        def approved_boundary():
+            observed = boundary()
+            require(observed == evidence, "release boundary changed during authority upgrade")
+            return observed
+
+        install_upgrade(current, escrow, retained, installed, approved_boundary, verify_runtime)
+        return evidence
+
+    if operation == "readback":
+        installed.readback()
+        retained.readback()
+        verify_runtime(installed.authority)
+    else:
+        current.readback()
+        if os.path.lexists(escrow.authority):
+            escrow.readback()
+    require(boundary() == evidence, "release boundary changed during authority readback")
+    return evidence
+
+
 def _require_idle_workers():
     root = os.fsencode(FIXED_AUTHORITY)
     entry = os.fsencode(ENTRY)
@@ -236,25 +262,10 @@ def main():
                 "ingress_receipt_sha256": args.ingress_receipt_sha256,
             }
 
-        evidence = boundary()
-        if args.operation == "readback":
-            new_current.readback()
-            old_sibling.readback()
-            verify_runtime(FIXED_AUTHORITY)
-        else:
-            old_current.readback()
-            if os.path.lexists(sibling):
-                new_sibling.readback()
-            if args.operation == "apply":
-                def approved_boundary():
-                    current = boundary()
-                    require(current == evidence and digest(current) == args.inspection_sha256,
-                            "approved upgrade inspection differs")
-                    return current
-
-                approved_boundary()
-                install_upgrade(old_current, new_sibling, old_sibling, new_current, approved_boundary, verify_runtime)
-        require(boundary() == evidence, "release boundary changed during authority readback")
+        evidence = run_operation(
+            args.operation, old_current, new_sibling, old_sibling, new_current, boundary, verify_runtime,
+            inspection_sha256=args.inspection_sha256,
+        )
         print(canonical({"operation": args.operation, "boundary": evidence,
                          "inspection_sha256": digest(evidence)}).decode())
 

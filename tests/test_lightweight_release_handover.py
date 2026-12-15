@@ -662,7 +662,8 @@ assert worker.origin == "reviewed"
         subprocess.run([sys.executable, "-I", "-B", "-c", code, str(root), str(foreign.parent)], check=True)
 
 
-@pytest.mark.parametrize("failure", [None, "foreign escrow", "readback drift", "runtime drift"])
+@pytest.mark.parametrize("failure", [None, "foreign escrow", "readback drift", "runtime drift",
+                                    "final boundary unavailable", "response lost"])
 def test_exact_authority_upgrade_exchange_preserves_profile_and_launcher(installation, failure):
     import sys
 
@@ -684,30 +685,71 @@ def test_exact_authority_upgrade_exchange_preserves_profile_and_launcher(install
         new_payload, b"fixture-profile", installation.authority, *common, anchor=installation.anchor)
     unchanged = {file: (file.stat().st_ino, file.read_bytes()) for file in common}
     reads = []
+    boundary = {"state": "idle"}
 
     def verify_boundary():
-        reads.append("checked")
-        return failure == "readback drift" and len(reads) > 1
+        reads.append((installation.authority / name).read_bytes())
+        if len(reads) > 3:
+            pytest.fail("apply rechecked the boundary after committing the exchange")
+        if len(reads) == 3:
+            assert reads[-1] == updated[1]
+            if failure == "final boundary unavailable":
+                raise OSError("boundary unavailable")
+            if failure == "readback drift":
+                return {"state": "changed"}
+        return boundary
 
     def verify_runtime(authority):
         assert (authority / name).read_bytes() == updated[1]
         if failure == "runtime drift" and authority == installation.authority:
             raise ValueError("changed runtime")
 
+    slots = (installation, updated_slot, old_escrow, updated_current)
+    observed = iter((boundary, boundary))
+    assert upgrade.run_operation("inspect", *slots, lambda: next(observed), verify_runtime) == boundary
+    assert not escrow.exists()
+
     if failure == "foreign escrow":
         updated_slot._publish_tree()
         (escrow / name).chmod(0o644)
         (escrow / name).write_text("unexpected")
-    args = (installation, updated_slot, old_escrow, updated_current, verify_boundary, verify_runtime)
-    if failure:
+
+    def apply():
+        return upgrade.run_operation(
+            "apply", *slots, verify_boundary, verify_runtime, inspection_sha256=digest(boundary),
+        )
+
+    if failure == "final boundary unavailable":
+        with pytest.raises(OSError, match="boundary unavailable"):
+            apply()
+    elif failure in {"foreign escrow", "readback drift", "runtime drift"}:
         with pytest.raises(ValueError, match="manifest differs|boundary changed|changed runtime"):
-            upgrade.install_upgrade(*args)
-        assert installation.readback()["authority"]
-        assert installation.authority.stat().st_ino == pin
+            apply()
+    elif failure == "response lost":
+        from unittest.mock import Mock
+
+        output = Mock()
+        output.write.side_effect = BrokenPipeError("reply lost")
+        with pytest.raises(BrokenPipeError, match="reply lost"):
+            print(apply(), file=output)
+        observed = iter((boundary, {"state": "changed"}))
+        with pytest.raises(ValueError, match="boundary changed during authority readback"):
+            upgrade.run_operation("readback", *slots, lambda: next(observed), verify_runtime)
+        observed = iter((boundary, boundary))
+        assert upgrade.run_operation("readback", *slots, lambda: next(observed), verify_runtime) == boundary
     else:
-        upgrade.install_upgrade(*args)
+        assert apply() == boundary
+
+    if failure in {None, "response lost", "readback drift", "final boundary unavailable"}:
+        assert reads == [old_payload[name][1], old_payload[name][1], updated[1]]
+    if failure in {None, "response lost"}:
         assert updated_current.readback()["authority"] and old_escrow.readback()["authority"]
         assert escrow.stat().st_ino == pin
+    else:
+        assert installation.readback()["authority"]
+        assert installation.authority.stat().st_ino == pin
+        if failure != "foreign escrow":
+            assert updated_slot.readback()["authority"]
     assert {file: (file.stat().st_ino, file.read_bytes()) for file in common} == unchanged
 
 
