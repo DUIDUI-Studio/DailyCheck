@@ -546,7 +546,11 @@ def test_binding_refuses_wrong_evidence_or_unreviewed_changes(flow, fault):
 def test_pipeline_reconnects_to_close_only_the_original_terminal(flow, stop, phase):
     flow.driver.statuses = ["unknown"]
     assert flow.pipeline.run(flow.key) == {"status": "run_unconfirmed"}
+    verdict = flow.f.bridge.approval_verdict(flow.f.query())
+    assert verdict["active"] is True
+    flow.f.intent.update(start_intent_at=verdict["checked_at"], approval_verdict=verdict)
     flow.f.terminal(phase)
+    flow.f.status["finished_at"] = flow.clock()
     flow.driver.terminal_available = True
     if stop == "expired":
         flow.clock.value = flow.f.permit["expires_at"] + 1

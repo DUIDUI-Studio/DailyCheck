@@ -598,6 +598,9 @@ def test_isolated_engine_methods_interoperate(fixture, monkeypatch, phase):
 @pytest.mark.parametrize("phase", ["rolled_back", "settled"])
 def test_closed_authority_records_an_independently_confirmed_report(human_instruction, closed_by, phase):
     f = human_instruction
+    verdict = f.bridge.approval_verdict(f.query())
+    assert verdict["active"] is True
+    f.intent.update(start_intent_at=verdict["checked_at"], approval_verdict=verdict)
     f.terminal(phase)
     if closed_by == "expired":
         f.bridge.clock = lambda: f.permit["expires_at"] + 1
@@ -605,8 +608,30 @@ def test_closed_authority_records_an_independently_confirmed_report(human_instru
         f.proof = replace(f.proof, status="revoked")
     assert f.bridge.approval_verdict(f.query())["active"] is False
     assert f.bridge.approval_verdict(f.query(), closeout=True)["active"] is True
+    f.bridge.instruction_proof_reader = None
     assert f.bridge.receive_result(f.notice)["outcome"] == ("failure" if phase == "rolled_back" else "success")
     assert f.record_calls == 1
+
+
+@pytest.mark.parametrize("tamper", ["different-permit", "checked-after-start", "paused", "closeout-verdict"])
+def test_terminal_cannot_substitute_a_different_start_approval(human_instruction, tamper):
+    f = human_instruction
+    verdict = f.bridge.approval_verdict(f.query())
+    assert verdict["active"] is True
+    started_at = verdict["checked_at"]
+    if tamper == "different-permit":
+        verdict["permit_sha256"] = "0" * 64
+    elif tamper == "checked-after-start":
+        verdict["checked_at"] += 1
+    elif tamper == "paused":
+        verdict["paused"] = True
+    else:
+        verdict["purpose"] = "terminal-closeout"
+    f.intent.update(start_intent_at=started_at, approval_verdict=verdict)
+    f.terminal("settled")
+    with pytest.raises(ValueError, match="protected start approval is unconfirmed"):
+        f.bridge.receive_result(f.notice)
+    assert f.record_calls == 0
 
 
 @pytest.mark.parametrize("fault", ["paused", "stale-wait", "unknown-terminal"])

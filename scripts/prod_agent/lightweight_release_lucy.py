@@ -533,7 +533,12 @@ class LucyReleaseBridge:
                 and positive(intent.get("request_run")) and positive(intent.get("start_intent_at"))
                 and permit["issued_at"] <= intent["start_intent_at"] < permit["expires_at"],
                 "protected start intent is unconfirmed")
-        return intent["start_intent_at"]
+        started_at = intent["start_intent_at"]
+        if "approval_verdict" in intent:
+            require(request.start_approval_matches(intent["approval_verdict"], permit, started_at),
+                    "protected start approval is unconfirmed")
+            return started_at, True
+        return started_at, False
 
     def _terminal(self, permit, notice, started_at):
         candidate = permit["target"]
@@ -679,7 +684,7 @@ class LucyReleaseBridge:
         ticket, resume, checkpoint, _, paused = self._ticket(binding)
         require(not paused, "Lucy release is paused")
         self._wait(permit, binding, ticket, resume, checkpoint)
-        started_at = self._started(permit)
+        started_at, approved_start = self._started(permit)
         result = self._terminal(permit, notice, started_at)
         expected = {"ticket_id": binding.ticket_id, "checkpoint_id": binding.checkpoint_id, **result}
         with NamedTemporaryFile(dir=journal.parent, prefix="dailycheck-result-", suffix=".json") as file:
@@ -687,7 +692,7 @@ class LucyReleaseBridge:
             file.flush()
             require(self._release(attempt) == (permit, binding), "protected release binding changed")
             receipt = self._receipt(permit, binding, started_at,
-                                    confirmed_report=notice["phase"] in {"settled", "rolled_back"})
+                                    confirmed_report=approved_start and notice["phase"] in {"settled", "rolled_back"})
             if receipt is not None:
                 require(receipt == expected, "Lucy result record conflicts")
                 return {**expected, "duplicate": True, "made_due": False}

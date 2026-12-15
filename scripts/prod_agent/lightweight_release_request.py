@@ -24,6 +24,10 @@ REPOSITORY_ID = 1448986421
 WORKFLOW = ".github/workflows/dailycheck-release-request.yml"
 TITLE = "DailyCheck release "
 API = f"/repos/{REPO}"
+START_APPROVAL_FIELDS = {
+    "version", "nonce", "attempt", "ticket", "approval", "permit_sha256",
+    "active", "paused", "checked_at",
+}
 
 
 def _epoch(value):
@@ -208,6 +212,31 @@ def admit(client, connection, permit, *, run_id, workflow_id, workflow_blob, act
     return "start", evidence
 
 
+def start_approval_matches(verdict, permit, started_at):
+    """Validate the normal approval verdict committed with this original start."""
+    return (isinstance(verdict, dict) and set(verdict) == START_APPROVAL_FIELDS
+            and type(verdict["version"]) is int and verdict["version"] == 1 and hex_id(verdict["nonce"], 32)
+            and verdict["attempt"] == permit["target"]["attempt"] and verdict["ticket"] == permit["ticket"]
+            and verdict["approval"] == permit["approval"] and verdict["permit_sha256"] == digest(permit)
+            and verdict["active"] is True and verdict["paused"] is False
+            and positive(verdict["checked_at"]) and positive(started_at)
+            and permit["issued_at"] <= verdict["checked_at"] <= started_at < permit["expires_at"]
+            and started_at - verdict["checked_at"] <= 10)
+
+
+def read_start_approval(connection, attempt):
+    """Older claims have no verdict and require independent historical approval."""
+    if connection.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' "
+                          "AND name = 'lightweight_release_start_approval'").fetchone():
+        row = connection.execute("SELECT verdict FROM lightweight_release_start_approval WHERE attempt = ?",
+                                 (attempt,)).fetchone()
+        if row is not None:
+            value = strict_json_loads(row[0])
+            require(isinstance(value, dict), "invalid recorded start approval")
+            return value
+    return None
+
+
 def authorize_start(client, connection, permit, *, workflow_id, workflow_blob, actor_id,
                     recheck_approval, expected_evidence=None, clock=time.time):
     """Record one start intent using the original run. Caller must hold the VPS fence
@@ -228,15 +257,23 @@ def authorize_start(client, connection, permit, *, workflow_id, workflow_blob, a
             "verified release facts changed before start")
     with connection:
         connection.execute("BEGIN IMMEDIATE")
-        require(recheck_approval(permit) is True, "release approval or pause changed")
+        verdict = recheck_approval(permit)
         now = int(clock())
         require(permit["issued_at"] <= now < permit["expires_at"], "release permit expired before start")
+        require(start_approval_matches(verdict, permit, now), "release approval or pause changed")
         update = connection.execute(
             "UPDATE lightweight_release_claim SET start_intent_at = ? "
             "WHERE attempt = ? AND start_intent_at IS NULL AND confirmed_failure IS NULL",
             (now, candidate["attempt"]),
         )
         require(update.rowcount == 1, "release start intent requires reconciliation")
+        connection.execute("""
+            CREATE TABLE IF NOT EXISTS lightweight_release_start_approval (
+                attempt TEXT PRIMARY KEY, verdict BLOB NOT NULL
+            )
+        """)
+        connection.execute("INSERT INTO lightweight_release_start_approval (attempt, verdict) VALUES (?, ?)",
+                           (candidate["attempt"], canonical(verdict)))
     return evidence
 
 

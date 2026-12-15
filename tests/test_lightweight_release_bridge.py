@@ -1,5 +1,6 @@
 import hashlib
 import os
+import sqlite3
 import subprocess
 import threading
 from contextlib import contextmanager
@@ -484,6 +485,7 @@ def test_with_original_engine_drive_approval_and_delivery(installed, monkeypatch
     terminal(fixture, "settled")
     engine = Engine(installed)
     implementation = fixed.LightweightReleaseEngine
+    engine._claims = lambda **_: sqlite3.connect(":memory:")
     engine._validate_delivery = implementation._validate_delivery
     engine._drive = implementation._drive.__get__(engine)
     engine._delivery = implementation._delivery.__get__(engine)

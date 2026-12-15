@@ -740,7 +740,7 @@ def record_started_release(permit, data, facts, monkeypatch):
                                 "verified_facts": facts, "release_data": data})
         request.authorize_start(None, connection, permit, workflow_id=engine.workflow_id,
                                 workflow_blob=engine.workflow_blob, actor_id=engine.release_actor_id,
-                                recheck_approval=engine.current_approval, expected_evidence=facts)
+                                recheck_approval=engine.start_approval, expected_evidence=facts)
 
 
 def reconcile_terminal_report(root, monkeypatch, permit, server, *, close):

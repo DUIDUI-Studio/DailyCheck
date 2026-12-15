@@ -12,7 +12,7 @@
 | `permit_reader(attempt)` | 用 `lightweight_release_request.read_permit` 读取正式批准入口维护的私有目录。签发方确认并绑定原单、用户答复制品 A-、PR/H/B/tree/source、代数与尝试、实际在服基线、CI run/attempt、批准的 PR 正文、触发者及期限。撤回或变更后，实时批准关闭，冻结许可仍可用于同尝试对账。 |
 | `binding_reader(attempt)` | 用正式 checkpoint 回执固定 `ResultWaitBinding(ticket_id, owner, step_id, goal_version, checkpoint_id, wait_revision, fallback_at_utc)`。原单先登记 `dailycheck-release:<attempt>` 和完整 H 的等待。回执由岗位环境保护，调用方无权替换。 |
 | `instruction_proof_reader(attempt)` | 原岗位保护目录读口。已有人工原指令证明时返回 `OriginalInstructionProof`，缺失时返回 `None`。当前撤回由原单实时检查处理。走正式答复链的许可不调用此读口。 |
-| `start_reader(attempt)` | 从认证后的执行器读取已持久化的同一启动意图，提供 `permit_sha256, request_run, start_intent_at`。时间为 UTC epoch 秒。未启动、未确认及仅领取时拒绝出具此证明。 |
+| `start_reader(attempt)` | 从认证后的执行器读取已持久化的同一启动意图，提供 `permit_sha256, request_run, start_intent_at`。时间为 UTC epoch 秒。新尝试还同时提交原启动瞬间经随机数和许可摘要绑定的批准回执 `approval_verdict`。未启动、未确认及仅领取时拒绝出具此证明。 |
 | `relay_reader(attempt)`、`report_reader(attempt)` | 分别刷新已安装的非夹具 relay `status` 和 `report_status`，绑定同一尝试。终态需有 receipt 和 `finished_at`；候选预检拒绝需有空 `journal` 与 `failed_stage=candidate`。 |
 | `runtime_reader()` | 独立读取当前 Web 和 MCP 的实际路由、健康和运行身份。返回 `web_sha, mcp_sha, healthy, identity`；两路 SHA 分别由现场证明。 |
 | `github`、`report_actor_id` | 固定只读仓库客户端及正式回执发布身份。桥复验仓库、main、精确 PR 及与 relay 关联的评论。 |
@@ -20,7 +20,7 @@
 
 批准线协议与执行器 `current_approval` 一致。输入为 `version, nonce, attempt, ticket, approval, permit_sha256`。输出回显输入并追加 `active, paused, checked_at`。`checked_at` 是 UTC epoch 秒，执行器校验十秒请求窗口、随机数及精确许可。许可有效期为 `issued_at <= now < expires_at`。终态结算使用同一会话中的 `terminal-closeout` 挑战，检查原结果等待和暂停。此回包只供已确认的成功或回退结果使用。首次回退报告还须由 VPS 证明评论尚未发送、原 B 健康承流且 PR 未合并。
 
-结果通知为 `_publish_terminal` 输出的 `outcome, phase, target, receipt, publication, actual_main, result`。桥复验现场证据并重新生成四字段 `run_id, candidate, outcome, evidence`。成功要求实际 Web、MCP、GitHub main、PR 合并提交与发布观察一致并核对关联评论。回退要求恢复实际在服基线，并核对原 main、未合并 PR 及关联失败回执。预检拒绝要求 relay 证明未进入切流流程。批准撤销或超过期限后，已核验的成功和回退可继续登记原结果。原启动意图须在许可期内成立，原结果等待须仍有效且未暂停，并须读回真实关联评论。评论或终态未确认时维持原等待。
+结果通知为 `_publish_terminal` 输出的 `outcome, phase, target, receipt, publication, actual_main, result`。桥复验现场证据并重新生成四字段 `run_id, candidate, outcome, evidence`。成功要求实际 Web、MCP、GitHub main、PR 合并提交与发布观察一致并核对关联评论。回退要求恢复实际在服基线，并核对原 main、未合并 PR 及关联失败回执。预检拒绝要求 relay 证明未进入切流流程。批准撤销或超过期限后，已核验的成功和回退可继续登记原结果。原启动意图须在许可期内成立，原结果等待须仍有效且未暂停，并须读回真实关联评论。首次登记须有随启动提交的有效批准回执。旧记录若没有此字段，则按原启动时间独立复核原批准来源。评论或终态未确认时维持原等待。
 
 结果通过 `result record <ticket> --file <private-json>` 写入，响应须包含原单、checkpoint、run、H、结果、证据和 `duplicate/made_due`。桥从正式记录独立读回；相同回件返回 `duplicate=true, made_due=false`。写入响应丢失时只对账。`read_recorded_result(attempt)` 通过 Lucy CLI 查询原 checkpoint 和原结果事件，含糊响应不会发出成功放行回执。待办恢复并生成新 checkpoint 后，仍可沿原事件读回。已经变化的现场状态会阻止重新接收旧执行器通知，原记录可以单独读回。
 

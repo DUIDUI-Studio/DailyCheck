@@ -237,9 +237,14 @@ def project_evidence(attempt, value):
     require(hex_id(attempt, 32) and isinstance(value, dict)
             and set(value) == {"start", "relay", "report", "runtime"}, "unexpected VPS evidence fields")
     start, relay, report, runtime = (value[k] for k in ("start", "relay", "report", "runtime"))
-    require(isinstance(start, dict) and set(start) == {"permit_sha256", "request_run", "start_intent_at"}
+    start_fields = {"permit_sha256", "request_run", "start_intent_at"}
+    require(isinstance(start, dict) and set(start) in (start_fields, start_fields | {"approval_verdict"})
             and hex_id(start["permit_sha256"], 64) and positive(start["request_run"])
             and positive(start["start_intent_at"]), "invalid VPS start evidence")
+    if "approval_verdict" in start:
+        approval = start["approval_verdict"]
+        require(isinstance(approval, dict) and set(approval) == request.START_APPROVAL_FIELDS,
+                "invalid VPS start approval evidence")
     require(isinstance(relay, dict) and relay.get("phase") in TERMINALS and relay.get("fixture") is False
             and target(relay.get("target"))["attempt"] == attempt and positive(relay.get("finished_at"))
             and isinstance(relay.get("receipt"), str)
@@ -348,6 +353,10 @@ class Evidence:
         projected = project_evidence(attempt, raw)
         require(raw == projected and raw["start"]["permit_sha256"] == digest(permit)
                 and raw["relay"]["target"] == permit["target"], "VPS evidence wire or local permit binding changed")
+        start = projected["start"]
+        if "approval_verdict" in start:
+            require(request.start_approval_matches(start["approval_verdict"], permit, start["start_intent_at"]),
+                    "VPS start approval differs from the original permit")
         forge = value["forge"]
         require(isinstance(forge, dict) and set(forge) == {"repo", "main", "pr", "comment"}
                 and all(isinstance(forge[key], dict) for key in ("repo", "main", "pr")),

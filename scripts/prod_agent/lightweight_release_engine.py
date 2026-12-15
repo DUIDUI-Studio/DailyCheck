@@ -201,6 +201,14 @@ class LightweightReleaseEngine:
                 and permit["issued_at"] <= int(time.time()) < permit["expires_at"]
                 and self._read_permit_if_present(permit))
 
+    def start_approval(self, permit):
+        """Return the fresh normal verdict for atomic persistence at admission."""
+        if self._read_permit_if_present(permit):
+            verdict = self._authority_verdict(permit, capture=True)
+            if self._read_permit_if_present(permit):
+                return verdict
+        return None
+
     def _read_permit_if_present(self, permit):
         try:
             return self._read_permit(permit["target"]["attempt"]) == permit
@@ -211,7 +219,7 @@ class LightweightReleaseEngine:
         """Check the unchanged original result wait. This cannot authorize a stage."""
         return self._authority_verdict(permit, closeout=True)
 
-    def _authority_verdict(self, permit, *, closeout=False):
+    def _authority_verdict(self, permit, *, closeout=False, capture=False):
         bridge = self.authority_program("release_approval_checker")
         query = {"version": 1, "nonce": secrets.token_hex(16), "attempt": permit["target"]["attempt"],
                  "ticket": permit["ticket"], "approval": permit["approval"],
@@ -232,7 +240,7 @@ class LightweightReleaseEngine:
                 and type(verdict["checked_at"]) is int
                 and sent_at <= verdict["checked_at"] <= now <= sent_at + 10,
                 "current approval readback is unconfirmed")
-        return verdict["active"] and not verdict["paused"]
+        return verdict if capture else verdict["active"] and not verdict["paused"]
 
     def _claims(self, *, read_only=False):
         path = self.state_dir / "lightweight-release-claims.sqlite3"
@@ -586,6 +594,7 @@ class LightweightReleaseEngine:
         require(hex_id(attempt, 32), "release evidence request ID")
         with closing(self._claims(read_only=True)) as connection:
             prior = self._prior_claim(connection, attempt)
+            approval = release_request.read_start_approval(connection, attempt)
         require(prior is not None and prior[2] is not None, "protected release start is unconfirmed")
         permit, run, started, _ = prior
         worker = LocalWorker(self, permit, run, None)
@@ -600,8 +609,12 @@ class LightweightReleaseEngine:
         if report:
             report["publication"] = {k: v for k, v in report["publication"].items()
                                      if k in {"state", "comment_id", "outcome", "facts"}}
-        return {"start": {"permit_sha256": digest(permit), "request_run": run,
-                          "start_intent_at": started},
+        start = {"permit_sha256": digest(permit), "request_run": run, "start_intent_at": started}
+        if approval is not None:
+            require(release_request.start_approval_matches(approval, permit, started),
+                    "protected start approval is unconfirmed")
+            start["approval_verdict"] = approval
+        return {"start": start,
                 "relay": {k: v for k, v in row.items() if k in TERMINAL_EVIDENCE},
                 "report": report,
                 "runtime": {"web_sha": live["sha"], "mcp_sha": live["sha"],
@@ -656,9 +669,9 @@ class LightweightReleaseEngine:
                     verify_client, expires = worker.client("preflight", AccessRole.READ)
 
                     def still_authorized(current):
-                        active = self.current_approval(current)
+                        approval = self.start_approval(current)
                         require(time.time() + 2 < expires, "preflight grant expired during admission recheck")
-                        return active
+                        return approval
 
                     def authorize():
                         require(time.time() + 2 < expires, "preflight grant expired before admission recheck")

@@ -84,23 +84,30 @@ def test_exact_request_claims_once_and_replay_resumes(release, monkeypatch, tmp_
         assert requests.admit(None, connection, release[0], run_id=43, workflow_id=61, actor_id=18,
                               workflow_blob="a" * 40, now=1797260400) == (
                                   "resume", {"request_run": 42, "start_intent_at": None})
-        forge = Forge(release[1], release[2], release[0]["target"])
+        permit = release[0]
+        forge = Forge(release[1], release[2], permit["target"])
+        verdict = {"version": 1, "nonce": "8" * 32, "attempt": permit["target"]["attempt"],
+                   "ticket": permit["ticket"], "approval": permit["approval"], "permit_sha256": requests.digest(permit),
+                   "active": True, "paused": False, "checked_at": 1797257400}
         with pytest.raises(ValueError, match="expired"):
             requests.authorize_start(forge, connection, release[0], workflow_id=61, actor_id=18,
-                                     workflow_blob="a" * 40, recheck_approval=lambda _: True,
+                                     workflow_blob="a" * 40, recheck_approval=lambda _: verdict,
                                      clock=iter([1797257400, 1797260400]).__next__)
         with pytest.raises(ValueError, match="pause"):
             requests.authorize_start(forge, connection, release[0], workflow_id=61, actor_id=18,
                                      workflow_blob="a" * 40, recheck_approval=lambda _: False,
                                      clock=lambda: 1797257400)
+        assert requests.read_start_approval(connection, permit["target"]["attempt"]) is None
+        assert connection.execute("SELECT start_intent_at FROM lightweight_release_claim").fetchone() == (None,)
         requests.authorize_start(forge, connection, release[0], workflow_id=61, actor_id=18,
-                                 workflow_blob="a" * 40, recheck_approval=lambda _: True,
+                                 workflow_blob="a" * 40, recheck_approval=lambda _: verdict,
                                  clock=lambda: 1797257400)
         with pytest.raises(ValueError, match="requires reconciliation"):
             requests.authorize_start(forge, connection, release[0], workflow_id=61, actor_id=18,
-                                     workflow_blob="a" * 40, recheck_approval=lambda _: True,
+                                     workflow_blob="a" * 40, recheck_approval=lambda _: verdict,
                                      clock=lambda: 1797257400)
         assert connection.execute("SELECT count(*) FROM lightweight_release_claim").fetchone() == (1,)
+        assert requests.read_start_approval(connection, permit["target"]["attempt"]) == verdict
 
 
 @pytest.mark.parametrize(("field", "value"), [
