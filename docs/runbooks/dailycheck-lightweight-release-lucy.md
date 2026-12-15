@@ -18,9 +18,9 @@
 | `github`、`report_actor_id` | 固定只读仓库客户端及正式回执发布身份。桥复验仓库、main、精确 PR 及与 relay 关联的评论。 |
 | `result_directory` | 岗位私有目录暂存四字段结果，并保存私有的每尝试登记日志。新登记前即时复查暂停及版本。原生 CLI 校验原负责人、版本、checkpoint、run 与 H。 |
 
-批准线协议与执行器 `current_approval` 一致。输入为 `version, nonce, attempt, ticket, approval, permit_sha256`。输出回显输入并追加 `active, paused, checked_at`。`checked_at` 是 UTC epoch 秒，执行器校验十秒请求窗口、随机数及精确许可。许可有效期为 `issued_at <= now < expires_at`。回退结算使用同一会话中的 `rollback-closeout` 挑战，检查原结果等待和暂停。此回包仅供已核验的蓝端回退报告使用。
+批准线协议与执行器 `current_approval` 一致。输入为 `version, nonce, attempt, ticket, approval, permit_sha256`。输出回显输入并追加 `active, paused, checked_at`。`checked_at` 是 UTC epoch 秒，执行器校验十秒请求窗口、随机数及精确许可。许可有效期为 `issued_at <= now < expires_at`。终态结算使用同一会话中的 `terminal-closeout` 挑战，检查原结果等待和暂停。此回包只供已确认的成功或回退结果使用。
 
-结果通知为 `_publish_terminal` 输出的 `outcome, phase, target, receipt, publication, actual_main, result`。桥复验现场证据并重新生成四字段 `run_id, candidate, outcome, evidence`。成功要求实际 Web、MCP、GitHub main、PR 合并提交与发布观察一致并核对关联评论。回退要求恢复实际在服基线，并核对原 main、未合并 PR 及关联失败回执。预检拒绝要求 relay 证明未进入切流流程。批准撤销或超过期限后，已核验的回退可继续登记失败。原启动意图须在许可期内成立，原结果等待须仍有效且未暂停，并须读回真实关联评论。未知状态维持原等待。
+结果通知为 `_publish_terminal` 输出的 `outcome, phase, target, receipt, publication, actual_main, result`。桥复验现场证据并重新生成四字段 `run_id, candidate, outcome, evidence`。成功要求实际 Web、MCP、GitHub main、PR 合并提交与发布观察一致并核对关联评论。回退要求恢复实际在服基线，并核对原 main、未合并 PR 及关联失败回执。预检拒绝要求 relay 证明未进入切流流程。批准撤销或超过期限后，已核验的成功和回退可继续登记原结果。原启动意图须在许可期内成立，原结果等待须仍有效且未暂停，并须读回真实关联评论。评论或终态未确认时维持原等待。
 
 结果通过 `result record <ticket> --file <private-json>` 写入，响应须包含原单、checkpoint、run、H、结果、证据和 `duplicate/made_due`。桥从正式记录独立读回；相同回件返回 `duplicate=true, made_due=false`。写入响应丢失时只对账。`read_recorded_result(attempt)` 通过 Lucy CLI 查询原 checkpoint 和原结果事件，含糊响应不会发出成功放行回执。待办恢复并生成新 checkpoint 后，仍可沿原事件读回。已经变化的现场状态会阻止重新接收旧执行器通知，原记录可以单独读回。
 
@@ -46,7 +46,7 @@
 | `first_event_sha256, progress_event_sha256` | 对 `ticket show --decisions --events --checkpoints` 的原单首个 `actor=human, command=human create` 事件，以及同单同负责人登记该 A- 的 `progress` 事件，分别调用 `instruction_event_digest(event)`。`payload_json.progress_artifact`、step、ticket、revision 须对应，进度事件及正式绑定均须发生在原结果等待登记前。对于后补绑定，顺序是原来源、工程接收进度、正式绑定、结果等待。 |
 | `goal_sha256, decisions_sha256` | 调用 `instruction_goal_digest(ticket, criteria)` 固定目标版本、目标内容和验收项定义。用 `relay_protocol.digest(decisions)` 固定核实当时完整的按序决定列表。绑定前的多条经核实决定可并存，绑定之后的权限变更、未核实决定和改派关闭新动作。 |
 | `binding_sha256, permit_sha256` | 对 `asdict(ResultWaitBinding)` 和完整 v1 许可分别调用 `relay_protocol.digest`。完整许可绑定准确 PR/H/B/tree/source、在服基线、CI 运行及尝试、批准的 PR 正文、触发者、尝试和期限。 |
-| `valid_from, expires_at` | UTC epoch 秒，须等于许可的 `issued_at` 和 `expires_at`。后补绑定使用既有授权回查和接收之后的绑定时间作为许可起点，批准复查须在有效期内。有效期内的持久起动声明保留作原尝试证据。撤销后的回退结果按上方终态与原等待条件处理。 |
+| `valid_from, expires_at` | UTC epoch 秒，须等于许可的 `issued_at` 和 `expires_at`。后补绑定使用既有授权回查和接收之后的绑定时间作为许可起点，批准复查须在有效期内。有效期内的持久起动声明保留作原尝试证据。撤销后的结果按上方终态与原等待条件处理。 |
 
 桥在复核制品后重读原单决定、事件和授权状态。缺失任一链条、无法证明原负责人、原单改派、目标或决定变化、暂停、撤销和超期启动均拒绝。已经写入的回执仍沿原单作只读对账。
 

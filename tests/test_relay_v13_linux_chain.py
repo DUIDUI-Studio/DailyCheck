@@ -414,7 +414,7 @@ exit 64
         candidate = data["target"]
         now = int(time.time())
         permit = {
-            "version": 1, "ticket": "W2-000000-00000000", "approval": "A-" + "a" * 32,
+            "version": 1, "ticket": "W2-000000-00000000", "approval": "A-" + "2" * 32,
             "target": candidate, "runtime_base": data["runtime_base"], "actor_id": 9,
             "ci_run": 10, "ci_attempt": 1, "approved_body_sha256": "b" * 64,
             "issued_at": now - 20, "expires_at": now + 300,
@@ -597,7 +597,7 @@ def test_linux_admission_switch_failure_and_rollback_restart(monkeypatch, baseli
         first, data, repo = serve_fixture(root, monkeypatch, baseline_color, installed_authority)
         (root / ("fail-observation" if failure == "http" else "wait-observation")).touch()
         manager = ProcessManager(root, first, monkeypatch)
-        if failure == "revoked":
+        if baseline_color == "blue":
             facts = {"offline": "verified CI facts"}
             data.update(ci=digest(facts), verified_receipt_sha256=digest(facts))
             previous = ds.load_state(manager.state)
@@ -668,7 +668,7 @@ def test_linux_admission_switch_failure_and_rollback_restart(monkeypatch, baseli
 
             def authorize():
                 competing_legacy_acquire()
-                if failure == "revoked":
+                if baseline_color == "blue":
                     record_started_release(permit, data, facts, monkeypatch)
 
             assert server.admit_local(repo, authorize=authorize)["phase"] == "accepted"
@@ -712,8 +712,9 @@ def test_linux_admission_switch_failure_and_rollback_restart(monkeypatch, baseli
             assert all("落点核验 OK" in log.read_text() for log in server.work.glob("v13-route-*.log"))
             assert Server(LIGHTWEIGHT_STATE_PATH, local=True, release_data=data).status()["receipt"] == terminal["receipt"]
             assert ds.load_state(manager.state)["generation"] == 2
-            if failure == "revoked":
-                reconcile_revoked_release(root, monkeypatch, permit, recovered)
+            if baseline_color == "blue":
+                reconcile_terminal_report(root, monkeypatch, permit, recovered,
+                                          close="already-revoked" if failure == "revoked" else "lost-post")
         finally:
             if stage_pid:
                 try:
@@ -742,7 +743,7 @@ def record_started_release(permit, data, facts, monkeypatch):
                                 recheck_approval=engine.current_approval, expected_evidence=facts)
 
 
-def reconcile_revoked_release(root, monkeypatch, permit, server):
+def reconcile_terminal_report(root, monkeypatch, permit, server, *, close):
     from io import BytesIO
     from types import SimpleNamespace
 
@@ -758,15 +759,22 @@ def reconcile_revoked_release(root, monkeypatch, permit, server):
     from tests.test_lightweight_release_lucy import Fixture
 
     expected = permit["target"]
+    settled = server.status()["phase"] == "settled"
+    offset = 0
+
+    clock = SimpleNamespace(time=lambda: time.time() + offset, monotonic=time.monotonic, sleep=time.sleep)
     issue = f"{request.API}/issues/{expected['pr']}"
     repo = {"id": request.REPOSITORY_ID, "full_name": request.REPO}
-    main = {"ref": "refs/heads/main", "object": {"sha": expected["base"]}}
+    main = {"ref": "refs/heads/main", "object": {"sha": expected["head"] if settled else expected["base"]}}
     pr = {"id": expected["pr_id"], "node_id": expected["pr_node"], "number": expected["pr"],
-          "state": "open", "merged": False, "draft": False,
+          "state": "closed" if settled else "open", "merged": settled, "draft": False,
+          "merge_commit_sha": expected["head"] if settled else None,
+          "merged_at": (server.status()["remote"] or {}).get("merged_at"),
           "head": {"sha": expected["head"], "ref": expected["ref"].removeprefix("refs/heads/"), "repo": repo},
           "base": {"sha": expected["base"], "ref": "main", "repo": repo}}
     comments = []
-    visible = False
+    visible = close == "expires-after-post"
+    anonymous_reads = []
 
     class GitHub:
         config = SimpleNamespace(api_url="https://api.github.com")
@@ -778,32 +786,51 @@ def reconcile_revoked_release(root, monkeypatch, permit, server):
         def get(self, path):
             return {request.API + "/git/ref/heads/main": main,
                     f"{request.API}/pulls/{expected['pr']}": pr,
-                    f"{request.API}/issues/comments/50": comments[0] if visible else None}[path]
+                    f"{request.API}/issues/comments/50": comments[0] if visible and comments else None}[path]
 
         def pages(self, path):
             assert path == issue + "/comments"
             return comments if visible else []
 
         def request(self, method, path, payload, *, guard_fd):
+            nonlocal offset
             assert method == "POST" and path == issue + "/comments" and not comments
-            report = server.publication({"op": "report_status"}, rollback=True)["publication"]
+            report = server.publication({"op": "report_status"}, reconcile=True)["publication"]
             assert report["state"] == "uncertain"
-            with pytest.raises(ValueError, match="absent or consumed"):
-                server.publication({"op": "report_send", "outcome": report["outcome"],
-                                    "intent": report["intent"]}, rollback=True)
+            with pytest.raises(ValueError, match="existing report send requires readback only"):
+                site.check("report", expected)
             assert os.fstat(guard_fd).st_ino == (Path(server.profile["worker_state"]) / ".guard.lock").stat().st_ino
             comments.append({"id": 50, "user": {"id": server.profile["report_actor_id"]},
                              "issue_url": self.config.api_url + issue, "body": payload["body"]})
+            if close == "expires-after-post":
+                offset = permit["expires_at"] - int(time.time()) + 2
+                assert not engine.current_approval(permit)
+                return
+            permit_file.unlink()
             raise HostingError("synthetic transport lost comment response")
+
+    class AnonymousGitHub:
+        config = GitHub.config
+
+        def get(self, path):
+            return github.get(path)
+
+        def pages(self, path):
+            anonymous_reads.append(path)
+            return github.pages(path)
+
+        def verify_repository(self):
+            return github.verify_repository()
 
     github = GitHub()
     owner_dir = root / "owner"
     owner_dir.mkdir(mode=0o700)
     engine = LightweightReleaseEngine(LIGHTWEIGHT_STATE_PATH)
     permit_file = engine.permit_dir / f"{expected['attempt']}.json"
-    permit_file.unlink()
+    if close == "already-revoked":
+        permit_file.unlink()
     source, verify = forge.installed_source()
-    site = forge.Site(engine, source, verify)
+    site = forge.Site(engine, source, verify, clock=clock.time)
     scopes = []
 
     with monkeypatch.context() as ports:
@@ -812,16 +839,33 @@ def reconcile_revoked_release(root, monkeypatch, permit, server):
         ports.setattr(subprocess, "run", real_run)
         fixture.permit, fixture.target = permit, expected
         fixture.wait.update(run_id="dailycheck-release:" + expected["attempt"], candidate=expected["head"])
+        event = fixture.events[-1]
+        event["payload_json"] = canonical({**strict_json_loads(event["payload_json"]), "result_wait": fixture.wait}).decode()
 
         def work_call(*args):
-            assert args[0] in {"ticket", "resume", "result"}
+            assert args[0] in {"ticket", "resume", "result", "artifact"}
             reply = fixture.command([str(fixture.work.executable), "--state", str(fixture.work.state), *args])
             return strict_json_loads(reply.stdout)["data"]
 
         ports.setattr(fixture.work, "call", work_call)
+        protected_path, checked_file = bridge.protected_path, bridge.checked_file
         installed = installation(fixture, ports, report_actor=server.profile["report_actor_id"])
+        ports.setattr(bridge, "protected_path", lambda path, uid, **kwargs:
+                      protected_path(path, uid, **({"anchor": root} | kwargs)))
+        ports.setattr(bridge, "checked_file", lambda path, **kwargs:
+                      checked_file(path, **(kwargs | {"anchor": kwargs.get("anchor") or root})))
         ports.setattr(engine, "authority_program", lambda key: f"/synthetic/{key}")
-        ports.setattr(bridge, "PublicGitHubRead", lambda: github)
+        ports.setattr(bridge, "PublicGitHubRead", AnonymousGitHub)
+        ports.setattr(bridge, "time", clock)
+        ports.setattr(fixed, "time", clock)
+        owner_bridge = installed.owner.bridge
+
+        def timed_bridge(evidence_reader=None):
+            reader = owner_bridge(evidence_reader)
+            reader.clock = clock.time
+            return reader
+
+        ports.setattr(installed.owner, "bridge", timed_bridge)
         ports.setattr(relay_worker, "HostingClient", lambda config: github)
 
         ports.setattr(bridge, "relay_profile", lambda: installed.vps)
@@ -836,7 +880,7 @@ def reconcile_revoked_release(root, monkeypatch, permit, server):
             return SimpleNamespace(stdout=response.getvalue())
 
         def signer_call(argv, *, input, **kwargs):
-            assert argv == ["/synthetic/auth"]
+            assert argv == ["/synthetic/auth"] and not comments
             payload = strict_json_loads(input)
             shim = Shim()
             shim.override.update(token=f"synthetic-rollback-{len(scopes)}",
@@ -852,71 +896,86 @@ def reconcile_revoked_release(root, monkeypatch, permit, server):
             projected = bridge.project_evidence(expected["attempt"], engine.terminal_evidence(expected["attempt"]))
             return {**projected, "forge": bridge.forge_evidence(projected, github)}
 
-        fixture.paused = True
-        attempted = []
-        link_session(installed, ports, engine, evidence=evidence, record=attempted)
-        with pytest.raises(ValueError, match="inactive"):
-            installed.owner.run(installed.attempt, rollback_only=True)
-        assert not attempted and not comments and not scopes and fixture.record_calls == 0
-        fixture.paused = False
-        check = fixed.LocalWorker.before_report_write
-        failures = iter(("timeout", "pause"))
-        preparations = []
+        link_session(installed, ports, engine, evidence=evidence)
+        if close == "already-revoked":
+            assert installed.owner.run(installed.attempt, terminal_only=True) == {"status": "unknown"}
+            assert server.status()["publication"] == {"state": "ready", "comment_id": 0}
+            assert not scopes and not comments and fixture.record_calls == 0
+            return
 
-        def interrupted_before_send(worker):
-            if server.status()["publication"]["state"] == "prepared":
-                report = server.publication({"op": "report_status"}, rollback=True)["publication"]
-                preparations.append(report)
-                failure = next(failures)
-                if failure == "timeout":
-                    raise TimeoutError("synthetic final approval check timeout")
-                fixture.paused = True
-            return check(worker)
+        if close == "expires-after-post":
+            link_session(installed, ports, engine, evidence=evidence, drop_reply=True)
+            with pytest.raises(BrokenPipeError):
+                installed.owner.run(installed.attempt)
+            assert offset > 0 and clock.time() >= permit["expires_at"]
+        else:
+            check = fixed.LocalWorker.before_report_write
+            failures = iter(("timeout", "pause"))
+            preparations = []
 
-        with ports.context() as interrupted:
-            interrupted.setattr(fixed.LocalWorker, "before_report_write", interrupted_before_send)
-            for _ in range(2):
-                assert installed.owner.run(installed.attempt, rollback_only=True) == {"status": "unknown"}
-                assert server.status()["publication"] == {"state": "prepared", "comment_id": 0}
-                assert not comments and fixture.record_calls == 0
-        assert len(preparations) == 2 and preparations[0] == preparations[1]
-        with pytest.raises(ValueError, match="inactive"):
-            installed.owner.run(installed.attempt, rollback_only=True)
-        fixture.paused = False
+            def interrupt_prepared(worker):
+                report = server.publication({"op": "report_status"}, reconcile=True)["publication"]
+                if report["state"] == "prepared":
+                    preparations.append(report)
+                    if next(failures) == "timeout":
+                        raise TimeoutError("synthetic final approval check timeout")
+                    fixture.paused = True
+                return check(worker)
 
-        assert installed.owner.run(installed.attempt, rollback_only=True) == {"status": "unknown"}
-        report = server.publication({"op": "report_status"}, rollback=True)["publication"]
-        assert report["state"] == "uncertain" and report["intent"] == preparations[0]["intent"]
-        assert len(comments) == 1 and fixture.record_calls == 0
-        assert not engine.current_approval(permit)
+            with ports.context() as interrupted:
+                interrupted.setattr(fixed.LocalWorker, "before_report_write", interrupt_prepared)
+                for _ in range(2):
+                    assert installed.owner.run(installed.attempt) == {"status": "unknown"}
+                    assert server.status()["publication"] == {"state": "prepared", "comment_id": 0}
+                    assert not comments and fixture.record_calls == 0
+            assert len(preparations) == 2 and preparations[0] == preparations[1]
+            with pytest.raises(ValueError, match="inactive"):
+                installed.owner.run(installed.attempt)
+            fixture.paused = False
 
-        assert installed.owner.run(installed.attempt, rollback_only=True) == {"status": "unknown"}
-        assert len(comments) == 1 and fixture.record_calls == 0
-        # Records from the historical one-step protocol carry no preparation timestamp.
-        with ds.state_transaction(server.directory):
-            state = ds.load_state(server.directory, strict=True)
-            state["publications"][expected["attempt"]].pop("prepared_at")
-            ds.save_state(server.directory, state)
-        assert installed.owner.run(installed.attempt, rollback_only=True) == {"status": "unknown"}
-        assert len(comments) == 1 and fixture.record_calls == 0
-
-        visible = True
-        link_session(installed, ports, engine, evidence=evidence, drop_reply=True)
-        with pytest.raises(BrokenPipeError):
-            installed.owner.run(installed.attempt, rollback_only=True)
+            assert installed.owner.run(installed.attempt) == {"status": "unknown"}
+            report = server.publication({"op": "report_status"}, reconcile=True)["publication"]
+            assert report["state"] == "uncertain" and report["intent"] == preparations[0]["intent"]
+            assert not engine.current_approval(permit)
+            assert installed.owner.run(installed.attempt, terminal_only=True) == {"status": "unknown"}
+            # Historical one-step reports have the same uncertain boundary.
+            with ds.state_transaction(server.directory):
+                state = ds.load_state(server.directory, strict=True)
+                state["publications"][expected["attempt"]].pop("prepared_at")
+                ds.save_state(server.directory, state)
+            assert installed.owner.run(installed.attempt, terminal_only=True) == {"status": "unknown"}
+            assert anonymous_reads == [issue + "/comments"] * 2
+            assert len(comments) == 1 and fixture.record_calls == 0
+            visible = True
+            fixture.paused = True
+            with pytest.raises(ValueError, match="inactive"):
+                installed.owner.run(installed.attempt, terminal_only=True)
+            assert server.status()["publication"]["state"] == "uncertain"
+            fixture.paused = False
+            author = comments[0]["user"]
+            comments[0]["user"] = {"id": author["id"] + 1}
+            assert installed.owner.run(installed.attempt, terminal_only=True) == {"status": "unknown"}
+            assert server.status()["publication"]["state"] == "uncertain" and fixture.record_calls == 0
+            comments[0]["user"] = author
+            link_session(installed, ports, engine, evidence=evidence, drop_reply=True)
+            with pytest.raises(BrokenPipeError):
+                installed.owner.run(installed.attempt, terminal_only=True)
         assert server.status()["publication"] == {"state": "linked", "comment_id": 50}
         assert len(comments) == fixture.record_calls == 1
-        assert scopes and all(scope == {**forge.NARROW, "issues": "write"} for scope in scopes)
+        assert fixture.wait["outcome"] == ("success" if settled else "failure")
+        assert scopes == [{**forge.NARROW, "issues": "write"}] * (1 if settled else 3)
         with closing(engine._claims(read_only=True)) as connection:
             assert engine._pending_delivery(connection) == permit
 
         next_target = {**expected, "generation": expected["generation"] + 1,
                        "attempt": "e" * 32, "head": "f" * 40}
-        next_permit = {**permit, "target": next_target}
+        next_permit = {**permit, "target": next_target,
+                       "runtime_base": main["object"]["sha"], "expires_at": int(clock.time()) + 300}
         save_file(engine.permit_dir / (next_target["attempt"] + ".json"), next_permit)
         with engine._engine_lock(), pytest.raises(ValueError, match="earlier release still requires"):
             engine._execute_locked(next_target["attempt"])
 
+        fixture.paused = True
         link_session(installed, ports, engine, evidence=evidence)
         assert installed.owner.run(installed.attempt, receipt_only=True) == {"status": "delivered"}
         assert len(comments) == fixture.record_calls == 1
@@ -935,6 +994,7 @@ def reconcile_revoked_release(root, monkeypatch, permit, server):
         ports.setattr(fixed.LocalWorker, "client", next_client)
         with engine._engine_lock(), pytest.raises(ReachedPreflight):
             engine._execute_locked(next_target["attempt"])
+        (engine.permit_dir / (next_target["attempt"] + ".json")).unlink()
 
 def link_result(server, *, success, comment_id):
     """Exercise the real relay arm/readback/link ports with a synthetic forge receipt."""
@@ -947,11 +1007,12 @@ def link_result(server, *, success, comment_id):
         common = {"observation": observed, "remote": remote, "intent": armed["intent"]}
         server.action({"op": "settle", **common})
         server.action({"op": "confirm", **common})
-    report = server.publication({"op": "report_status"})["publication"]
-    result = server.publication({"op": "report_intent", "outcome": report["outcome"]})["publication"]
-    server.publication({"op": "report_send", "outcome": result["outcome"], "intent": result["intent"]})
-    server.publication({"op": "report_link", "outcome": report["outcome"], "intent": result["intent"],
-                        "author": server.profile["report_actor_id"], "comment_id": comment_id})
+    if comment_id is not None:
+        report = server.publication({"op": "report_status"})["publication"]
+        result = server.publication({"op": "report_intent", "outcome": report["outcome"]})["publication"]
+        server.publication({"op": "report_send", "outcome": result["outcome"], "intent": result["intent"]})
+        server.publication({"op": "report_link", "outcome": report["outcome"], "intent": result["intent"],
+                            "author": server.profile["report_actor_id"], "comment_id": comment_id})
     for key in (ds.ATTEMPT_ENV, ds.ATTEMPT_FD_ENV, "DAILYCHECK_DEPLOY_STATE_DIR"):
         os.environ.pop(key, None)
     return server.status()
@@ -993,12 +1054,20 @@ def test_linux_consecutive_fixed_releases_use_the_settled_predecessor(
             relay_git.check_objects(store, expected)
             return True
 
-        def execute(data, *, failing=False):
+        def execute(data, *, failing=False, record=False):
             nonlocal child_pid
-            manager.permit(data)
+            facts = {"offline": "verified CI facts"}
+            if record:
+                data.update(ci=digest(facts), verified_receipt_sha256=digest(facts))
+            permit = manager.permit(data)
             server = Server(LIGHTWEIGHT_STATE_PATH, local=True, release_data=data)
+
+            def authorize():
+                if record:
+                    record_started_release(permit, data, facts, monkeypatch)
+
             with engine._fetch(server.expected, data["runtime_base"]) as fetched:
-                assert server.admit_local(fetched, authorize=lambda: None)["phase"] == "accepted"
+                assert server.admit_local(fetched, authorize=authorize)["phase"] == "accepted"
                 assert not fetched.exists()
             assert not list(manager.state.glob(".release-fetch-*"))
             if failing:
@@ -1027,7 +1096,7 @@ def test_linux_consecutive_fixed_releases_use_the_settled_predecessor(
                 fresh.recover_v13(lambda: pytest.fail("rollback cannot start a new release"))
             else:
                 assert result == 0
-            return fresh
+            return (fresh, permit) if record else fresh
 
         try:
             monkeypatch.setattr(Server, "_spawn_stage", spawned)
@@ -1038,8 +1107,18 @@ def test_linux_consecutive_fixed_releases_use_the_settled_predecessor(
             static_pin = sha(LIGHTWEIGHT_STATE_PATH)
             for unit in UNITS[baseline_color]:
                 manager.start(unit, approval["runtime_base"])
-            first = execute(approval)
-            first_receipt = link_result(first, success=True, comment_id=11)["receipt"]
+            if baseline_color == "green" and not second_fails:
+                first, permit = execute(approval, record=True)
+                # Reuse the actual stage samples, with synthetic elapsed time for the production observation floor.
+                with ds.state_transaction(first.directory):
+                    observed = first.state()
+                    observed["worker_relay"]["observation_seconds"] = 600
+                    ds.save_state(first.directory, observed)
+                first_receipt = link_result(first, success=True, comment_id=None)["receipt"]
+                reconcile_terminal_report(root, monkeypatch, permit, first, close="expires-after-post")
+            else:
+                first = execute(approval)
+                first_receipt = link_result(first, success=True, comment_id=11)["receipt"]
             h1 = first.expected["head"]
             green_before, green_stable = first.runtime("green", stable=True)
             manager.stop(*UNITS["green"])

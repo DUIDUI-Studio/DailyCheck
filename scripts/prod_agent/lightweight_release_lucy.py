@@ -495,8 +495,8 @@ class LucyReleaseBridge:
                 and result_wait.get("run_id") == f"dailycheck-release:{permit['target']['attempt']}"
                 and result_wait.get("candidate") == permit["target"]["head"])
 
-    def approval_verdict(self, query, *, rollback=False):
-        """Check either live release authorization or the original rollback result wait."""
+    def approval_verdict(self, query, *, closeout=False):
+        """Check either live release authorization or the original terminal result wait."""
         require(isinstance(query, dict) and set(query) == APPROVAL_QUERY
                 and type(query["version"]) is int and query["version"] == 1
                 and hex_id(query["nonce"], 32) and hex_id(query["permit_sha256"], 64),
@@ -508,13 +508,13 @@ class LucyReleaseBridge:
         ticket, resume, checkpoint, events, paused = self._ticket(binding)
         wait = self._wait(permit, binding, ticket, resume, checkpoint)
         approved = (not paused and wait["outcome"] is None
-                    and (rollback or self._approved(permit, binding, events, int(self.clock()))))
+                    and (closeout or self._approved(permit, binding, events, int(self.clock()))))
         if approved:
             require(self._release(query["attempt"]) == (permit, binding)
                     and self._ticket(binding) == (ticket, resume, checkpoint, events, paused),
                     "Lucy release changed during approval check")
         checked_at = int(self.clock())
-        active = approved and (rollback or permit["issued_at"] <= checked_at < permit["expires_at"])
+        active = approved and (closeout or permit["issued_at"] <= checked_at < permit["expires_at"])
         return {**query, "active": active, "paused": paused, "checked_at": checked_at}
 
     def serve_approval(self, stdin, stdout):
@@ -575,7 +575,7 @@ class LucyReleaseBridge:
                 and notice["result"] == result, "engine result differs from independent readback")
         return result
 
-    def _receipt(self, permit, binding, started_at, *, reconcile=False, confirmed_rollback=False):
+    def _receipt(self, permit, binding, started_at, *, reconcile=False, confirmed_report=False):
         ticket, resume, checkpoint, events, paused = self._ticket(binding)
         require(reconcile or not paused, "Lucy release is paused")
         key = {"ticket_id": binding.ticket_id, "checkpoint_id": binding.checkpoint_id,
@@ -594,7 +594,7 @@ class LucyReleaseBridge:
             wait = self._wait(permit, binding, ticket, resume, checkpoint)
             if recorded is None:
                 require(wait["outcome"] is None
-                        and (confirmed_rollback or self._approved(permit, binding, events, started_at)),
+                        and (confirmed_report or self._approved(permit, binding, events, started_at)),
                         "Lucy release approval or result record is unconfirmed")
                 return None
             require(wait["outcome"] == recorded.get("outcome") and wait["evidence"] == recorded.get("evidence")
@@ -687,7 +687,7 @@ class LucyReleaseBridge:
             file.flush()
             require(self._release(attempt) == (permit, binding), "protected release binding changed")
             receipt = self._receipt(permit, binding, started_at,
-                                    confirmed_rollback=notice["phase"] == "rolled_back")
+                                    confirmed_report=notice["phase"] in {"settled", "rolled_back"})
             if receipt is not None:
                 require(receipt == expected, "Lucy result record conflicts")
                 return {**expected, "duplicate": True, "made_due": False}

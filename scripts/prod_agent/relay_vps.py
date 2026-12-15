@@ -693,20 +693,24 @@ class Server:
                 public["process_fence"] = "unheld_reconcile"
         return public
 
-    def publication(self, envelope, *, frozen=False, rollback=False):
+    def publication(self, envelope, *, frozen=False, reconcile=False, status_sha256=None):
         operation = envelope["op"]
-        require(not frozen or (operation == "report_status" and self.release_data is not None and not rollback),
+        require(not frozen or (operation == "report_status" and self.release_data is not None and not reconcile),
                 "frozen publication evidence requires the fixed release read path")
         fixed = self.release_data is not None and self.local
         require(operation in {"report_status", "report_intent", "report_send", "report_link"}
                 and (operation != "report_send" or fixed), "unsupported publication operation")
-        require(not rollback or (fixed and not self.fixture),
-                "rollback publication requires the fixed local path")
+        require(not reconcile or (fixed and not self.fixture and operation in {"report_status", "report_link"}),
+                "report reconciliation requires the fixed local path")
+        require((hex_id(status_sha256, 64) if reconcile and operation == "report_link" else status_sha256 is None),
+                "report reconciliation requires exact terminal evidence")
         with lock_file(self.directory, ds.ATTEMPT_LOCK_FILENAME) as owner:
             fcntl.flock(owner.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
             status = self.status()
             require(status["phase"] in {"settled", "rolled_back"}
                     and status.get("live") is True, "terminal route evidence required")
+            require(status_sha256 is None or digest(status) == status_sha256,
+                    "terminal evidence changed before report linkage")
             with ds.state_transaction(self.directory):
                 state = self.state()
                 row = state["worker_relay"]
@@ -716,11 +720,10 @@ class Server:
                 report = relay_publication.projection(state, self.expected, row)
                 if frozen:
                     require(report["state"] == "linked", "protected terminal comment must be linked")
-                elif rollback:
+                elif reconcile:
                     from scripts.prod_agent.lightweight_release_forge import verify_release_source
 
-                    require(row["phase"] == "rolled_back", "blue rollback required")
-                    verify_release_source(self.expected, profile_sha256=self.profile_sha256, rollback=True)
+                    verify_release_source(self.expected, profile_sha256=self.profile_sha256, frozen=True)
                 else:
                     self.source()
                 marker = self.directory / MARKER
@@ -745,7 +748,7 @@ class Server:
                             "report send permission is absent or consumed")
                     publications[attempt].update(state="uncertain", intent_at=ds.now_epoch())
                 else:
-                    require((report["state"] == "uncertain" or fixed and report["state"] == "prepared")
+                    require((report["state"] == "uncertain" or fixed and not reconcile and report["state"] == "prepared")
                             and envelope["intent"] == report["intent"]
                             and positive(envelope["comment_id"])
                             and positive(envelope["author"])

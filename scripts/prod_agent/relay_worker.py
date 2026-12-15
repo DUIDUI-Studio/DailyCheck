@@ -346,13 +346,22 @@ class Worker:
     def before_report_write(self):
         """Optional fixed-lane check immediately before posting the original report."""
 
-    def report(self, guard):
-        self.source()
-        client, _ = self.client("report", AccessRole.REPORT)
+    def link_report(self, terminal, plan, comment_id, actor):
+        self.ssh("report_link", outcome=plan["outcome"], intent=plan["intent"],
+                 comment_id=comment_id, author=actor)
+
+    def report(self, guard, *, reader=None):
+        if reader is None:
+            self.source()
+            client, _ = self.client("report", AccessRole.REPORT)
+        else:
+            client = reader
         terminal = self.ssh("status")
         snapshot = self.ssh("report_status")
         phase = snapshot["phase"]
         plan = snapshot["publication"]
+        require(reader is None or plan["state"] == "uncertain",
+                "report readback requires an existing send intent")
         facts = PublicDeployFacts(**plan["facts"])
         require(phase == terminal["phase"] and phase in {"settled", "rolled_back"}
                 and terminal.get("live") is True and facts.pr == self.expected["pr"]
@@ -423,8 +432,7 @@ class Worker:
         if plan["state"] != "linked":
             require(self.remote(client, merged=phase == "settled") == remote,
                     "report source facts changed before linking")
-            self.ssh("report_link", outcome=plan["outcome"], intent=plan["intent"],
-                     comment_id=comment, author=actor)
+            self.link_report(terminal, plan, comment, actor)
         terminal = self.ssh("status")
         require(terminal["phase"] == phase and terminal.get("live") is True
                 and terminal["publication"] == {"state": "linked", "comment_id": comment}

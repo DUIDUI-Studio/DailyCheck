@@ -59,7 +59,7 @@ printf '{"approval_ref":"%s","head":"%s"}\n' "$LUCY_APPROVAL_REF" "$HEAD_SHA" | 
 
 工具按 H/B/tree 检查同一运行和有效尝试上的 `test`、`agent-framework-reports` 及实时 PR 保护。精确 CI run 仍活跃而必需 job 尚未齐时，在原截止内轮询并重查授权。歧义、失败、已完成运行缺 job、撤销和错版均阻止触发。VPS 核对许可、run 的 `actor.id` 和 `triggering_actor.id` 都与独立固定的 `release_actor_id` 一致。GitHub 的请求工作流只接收随机请求 ID，持久意图最多发送一次。VPS 随后按同一精确 run 独立复查，沿原锁、数据兼容、健康、观察、回退和回件门禁执行。GitHub 和 Lucy 响应不明时沿持久意图对账。成功和已核定的失败经同一连接回传，原单结果由 `work-v2 result record` 的原等待事务落账。
 
-撤销或过期后，用同一原始输入重入已启动的计划。固定会话只在 VPS 证实原尝试已经回退、Web/MCP 健康承流于原 B、GitHub main 和未合并 PR 对应原候选时办理回退结果。保留 Mac 的原许可快照与 checkpoint 绑定供对账；撤销由原单正式记录生效。原结果等待须仍可按当前负责人、原版本和原 checkpoint 写入，且未暂停。报告及原单回执完成后释放下一次固定发布；评论、落账结果或启动状态未知时保留原尝试与围栏。已经落账的回件只读确认。
+撤销或过期后，用同一原始输入重入已启动的计划。固定终态会话通过现有公共读口核对同一报告写入意图的精确评论、作者、PR/main，以及成功时的健康绿端 H 或回退时的健康蓝端原 B。保留 Mac 的原许可快照与 checkpoint 绑定供对账。原结果等待须仍匹配当前负责人、原版本和原 checkpoint，且未暂停。已关联评论及原单回执确认后释放下一次固定发布。评论未发出或未核实时保留围栏。已经落账的回件只读确认。
 
 ```sh
 printf '{"approval_ref":"%s","head":"%s"}\n' "$LUCY_APPROVAL_REF" "$HEAD_SHA" | "$SOURCE_RUN" readback

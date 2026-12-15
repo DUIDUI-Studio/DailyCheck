@@ -540,3 +540,47 @@ def test_vps_checks_dispatch_pin_before_admission(installed, monkeypatch):
     assert reply == {"status": "unknown"}
     assert [frame["kind"] for frame in trace] == ["open", "finish"]
     assert not list(engine.permit_dir.iterdir()) and engine.drive_calls == engine.acks == 0
+
+
+@pytest.mark.parametrize("wrong_destination", [False, True])
+def test_public_report_reader_paginates_without_credentials(monkeypatch, wrong_destination):
+    from scripts.hosting import HostingError
+
+    route = request.API + "/issues/99/comments"
+    seen = []
+
+    class Response(BytesIO):
+        status = 200
+
+        def getheader(self, name, default=None):
+            assert name == "Link"
+            host = "different.invalid" if wrong_destination else "api.github.com"
+            if len(seen) == 1:
+                return f'<https://{host}{route}?per_page=100&page=2>; rel="next"'
+            return default
+
+    class Connection:
+        def __init__(self, host, *, timeout):
+            assert host == "api.github.com" and timeout == 8
+
+        def request(self, method, path, *, headers):
+            assert method == "GET" and "Authorization" not in headers
+            assert path == f"{route}?per_page=100&page={len(seen) + 1}"
+            seen.append(path)
+
+        def getresponse(self):
+            return Response(canonical([{"id": len(seen)}]))
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(bridge.http.client, "HTTPSConnection", Connection)
+    reader = bridge.PublicGitHubRead()
+    with pytest.raises(ValueError, match="unexpected GitHub public read"):
+        reader.request("POST", route)
+    if wrong_destination:
+        with pytest.raises(HostingError, match="invalid_pagination_link"):
+            reader.pages(route)
+        assert len(seen) == 1
+    else:
+        assert reader.pages(route) == [{"id": 1}, {"id": 2}]

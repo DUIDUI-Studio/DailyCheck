@@ -148,13 +148,13 @@ class Pipeline:
         if journal is not None:
             return terminal_read_only(self.driver, plan)
         if self.clock() >= plan["deadline"]:
-            return self._close_rollback(plan, path, attempt, local)
+            return self._close_terminal(plan, path, attempt, local)
         try:
+            self.issue.approved(attempt)
             if self.issue.reconcile(attempt) != {"status": "dispatch_observed", "run_id": plan["run_id"]}:
                 return terminal_read_only(self.driver, plan)
-            self.issue.approved(attempt)
         except (OSError, ValueError, subprocess.SubprocessError, HostingError):
-            return self._close_rollback(plan, path, attempt, local)
+            return self._close_terminal(plan, path, attempt, local)
         try:
             # The VPS must independently prove the original durable start;
             # active authority never turns uncertain recovery into new start.
@@ -167,14 +167,14 @@ class Pipeline:
         save_file(path, {**plan, "state": "delivered"})
         return {"status": "delivered"}
 
-    def _close_rollback(self, plan, path, attempt, local):
+    def _close_terminal(self, plan, path, attempt, local):
         try:
-            result = self.driver.run(attempt, rollback_only=True)
+            result = self.driver.run(attempt, terminal_only=True)
         except (OSError, ValueError, subprocess.SubprocessError, HostingError):
             return terminal_read_only(self.driver, plan)
         if result.get("status") != "delivered":
             return terminal_read_only(self.driver, plan)
-        require(local.read_recorded_result(attempt) is not None, "original rollback result is unconfirmed")
+        require(local.read_recorded_result(attempt) is not None, "original terminal result is unconfirmed")
         save_file(path, {**plan, "state": "delivered"})
         return {"status": "delivered"}
 

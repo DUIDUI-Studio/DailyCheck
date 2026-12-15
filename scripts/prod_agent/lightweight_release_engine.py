@@ -63,7 +63,6 @@ class LocalWorker(Worker):
         self.fixture = fixture
         self.expected = target(expected)
         self.server = server
-        self.rollback_report = False
         self.directory = protected_path(Path(profile["worker_state"]), os.geteuid(),
                                         anchor=fixture, private=True)
         self.binding_dir = protected_path(Path(profile["worker_binding"]), os.geteuid(),
@@ -84,10 +83,7 @@ class LocalWorker(Worker):
             return super().source()
         from scripts.prod_agent.lightweight_release_forge import verify_release_source
 
-        if self.rollback_report:
-            verify_release_source(self.expected, profile_sha256=self.engine.profile_sha256, rollback=True)
-        else:
-            verify_release_source(self.expected, profile_sha256=self.engine.profile_sha256)
+        verify_release_source(self.expected, profile_sha256=self.engine.profile_sha256)
 
     def client(self, phase, role=AccessRole.READ):
         if not self.fixture and role == AccessRole.READ and phase in {"abort-read", "reject-read", "reconcile"}:
@@ -104,20 +100,30 @@ class LocalWorker(Worker):
         require(self.engine.current_approval(self.permit), "release approval or pause changed")
 
     def before_report_write(self):
-        if self.rollback_report:
-            require(self.engine.rollback_closeout(self.permit), "original rollback result wait inactive or paused")
-        elif not self.fixture:
+        if not self.fixture:
             require(self.engine.current_approval(self.permit), "release approval or pause changed")
+
+    def link_report(self, terminal, plan, comment_id, actor):
+        if self.fixture or plan["state"] != "uncertain":
+            return super().link_report(terminal, plan, comment_id, actor)
+        require(self.engine.started_claim(self.permit)[1] == self.run_id,
+                "report does not match the original started run")
+        require(self.engine.terminal_closeout(self.permit), "original terminal result wait inactive or paused")
+        expected = {**terminal, "publication": {"state": "uncertain", "comment_id": 0}}
+        return self.server.publication(
+            {"op": "report_link", "outcome": plan["outcome"], "intent": plan["intent"],
+             "comment_id": comment_id, "author": actor}, reconcile=True, status_sha256=digest(expected))
 
     def ssh(self, operation, raw=b"", **fields):
         require(not raw, "VPS-local control does not accept relay wire bytes")
         envelope = {"op": operation, **fields}
         if operation == "status":
             return self.server.status()
+        if operation == "report_status":
+            return self.server.publication(envelope, reconcile=not self.fixture)
         if operation.startswith("report_"):
-            if operation != "report_status":
-                self.before_report_write()
-            return self.server.publication(envelope, rollback=self.rollback_report)
+            self.before_report_write()
+            return self.server.publication(envelope)
         try:
             return self.server.action(envelope)
         finally:
@@ -192,17 +198,17 @@ class LightweightReleaseEngine:
         except FileNotFoundError:
             return False
 
-    def rollback_closeout(self, permit):
+    def terminal_closeout(self, permit):
         """Check the unchanged original result wait. This cannot authorize a stage."""
-        return self._authority_verdict(permit, rollback=True)
+        return self._authority_verdict(permit, closeout=True)
 
-    def _authority_verdict(self, permit, *, rollback=False):
+    def _authority_verdict(self, permit, *, closeout=False):
         bridge = self.authority_program("release_approval_checker")
         query = {"version": 1, "nonce": secrets.token_hex(16), "attempt": permit["target"]["attempt"],
                  "ticket": permit["ticket"], "approval": permit["approval"],
                  "permit_sha256": digest(permit)}
-        if rollback:
-            query["purpose"] = "rollback-closeout"
+        if closeout:
+            query["purpose"] = "terminal-closeout"
         sent_at = int(time.time())
         child = subprocess.run([str(bridge)], input=canonical(query), env=SYSTEM_ENV, cwd="/",
                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=10,
@@ -393,9 +399,11 @@ class LightweightReleaseEngine:
                 "receipt": row.get("receipt"), "publication": row.get("publication"),
                 "actual_main": actual_main, "result": result}
 
-    def _resume_lifecycle(self, worker, permit, server):
+    def _resume_lifecycle(self, worker, permit, server, *, terminal_only=False):
         row = server.status()
         phase = row["phase"]
+        if terminal_only and (phase not in REPORTABLE or row.get("live") is not True or row.get("fixture") is not False):
+            return {"outcome": "unknown", "phase": phase, "target": worker.expected}
         if phase in {"verified", "armed", "settlement_pending"} and not row.get("routing_block"):
             with self._worker_locks(worker) as (guard, attempt):
                 latest = worker.record()
@@ -407,13 +415,15 @@ class LightweightReleaseEngine:
                     row = worker.finalize(guard, attempt)
             phase = row["phase"]
         if phase in TERMINAL:
-            rollback_report = phase == "rolled_back" and not self.fixture
-            if rollback_report:
-                require(row.get("live") is True, "protected blue rollback is unconfirmed")
-                worker.rollback_report = True
-            if phase in REPORTABLE and not (rollback_report and row["publication"]["state"] == "linked"):
-                with self._worker_locks(worker) as (guard, _):
-                    row = worker.report(guard)
+            if phase in REPORTABLE:
+                publication = row["publication"]["state"]
+                if publication == "uncertain" and not self.fixture:
+                    with self._worker_locks(worker) as (guard, _):
+                        reader, _ = worker.client("reconcile", AccessRole.READ)
+                        row = worker.report(guard, reader=reader)
+                elif publication != "linked" and not terminal_only:
+                    with self._worker_locks(worker) as (guard, _):
+                        row = worker.report(guard)
             if self.fixture:
                 require(row.get("fixture") is True, "fixture terminal identity changed")
                 return {"outcome": "fixture", "phase": phase, "target": worker.expected,
@@ -485,18 +495,18 @@ class LightweightReleaseEngine:
         save_file(ack_file, ack)
         return ack
 
-    def _drive(self, permit, *, rollback_only=False):
+    def _drive(self, permit, *, terminal_only=False):
         attempt = permit["target"]["attempt"]
         path = self._driver_record(attempt, "notice")
         if path.exists():
             notice = self._read_delivery_file(path)
         else:
-            notice = (self._completed_rollback(permit) if rollback_only
+            notice = (self._completed_terminal(permit) if terminal_only
                       else self._execute_locked(attempt, discover=True))
             if notice["outcome"] not in {"success", "failure"}:
                 return notice
             save_file(path, notice)
-        require((not rollback_only or notice["phase"] == "rolled_back")
+        require((not terminal_only or notice["phase"] in REPORTABLE)
                 and notice["target"] == permit["target"]
                 and notice["result"]["run_id"] == "dailycheck-release:" + attempt
                 and notice["result"]["candidate"] == permit["target"]["head"]
@@ -504,19 +514,21 @@ class LightweightReleaseEngine:
                 "terminal delivery does not match the claimed release")
         return {"outcome": "delivered", "notice": notice, "lucy": self._delivery(permit, notice)}
 
-    def _completed_rollback(self, permit):
+    def started_claim(self, permit):
+        """Read the original immutable permit and intent committed during admission."""
         attempt = permit["target"]["attempt"]
         with closing(self._claims(read_only=True)) as connection:
             prior = self._prior_claim(connection, attempt)
         require(prior is not None and prior[0] == permit and positive(prior[1]) and positive(prior[2])
                 and permit["issued_at"] <= prior[2] < permit["expires_at"],
                 "original protected start is unconfirmed")
-        worker = LocalWorker(self, permit, prior[1], None)
+        return prior
+
+    def _completed_terminal(self, permit):
+        _, run, _, _ = self.started_claim(permit)
+        worker = LocalWorker(self, permit, run, None)
         server = self._server(worker, self._load_local_record(worker, permit))
-        row = server.status()
-        if row["phase"] != "rolled_back" or row.get("live") is not True or row.get("fixture") is not False:
-            return {"outcome": "unknown", "phase": row["phase"], "target": worker.expected}
-        return self._resume_lifecycle(worker, permit, server)
+        return self._resume_lifecycle(worker, permit, server, terminal_only=True)
 
     def drain(self):
         """Process one eligible request or resume one started attempt, then exit."""

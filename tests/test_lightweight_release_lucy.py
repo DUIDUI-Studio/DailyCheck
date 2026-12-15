@@ -435,6 +435,7 @@ def test_original_instruction_pause_and_changes_at_readback(human_instruction, m
 
     monkeypatch.setattr(f.work, "instruction_artifact", change_after_read)
     assert f.bridge.approval_verdict(f.query())["active"] is False
+    f.terminal("rejected")  # Unreported candidate rejection still requires historical authority.
     with pytest.raises(ValueError, match="approval or result record"):
         f.bridge.receive_result(f.notice)
     assert f.record_calls == 0
@@ -595,7 +596,7 @@ def test_isolated_engine_methods_interoperate(fixture, monkeypatch, phase):
 
 @pytest.mark.parametrize("closed_by", ["expired", "revoked"])
 @pytest.mark.parametrize("phase", ["rolled_back", "settled"])
-def test_closed_authority_can_only_record_confirmed_rollback(human_instruction, closed_by, phase):
+def test_closed_authority_records_an_independently_confirmed_report(human_instruction, closed_by, phase):
     f = human_instruction
     f.terminal(phase)
     if closed_by == "expired":
@@ -603,18 +604,9 @@ def test_closed_authority_can_only_record_confirmed_rollback(human_instruction, 
     else:
         f.proof = replace(f.proof, status="revoked")
     assert f.bridge.approval_verdict(f.query())["active"] is False
-    assert f.bridge.approval_verdict(f.query(), rollback=True)["active"] is True
-    if phase == "rolled_back":
-        assert f.bridge.receive_result(f.notice)["outcome"] == "failure"
-        assert f.record_calls == 1
-    elif closed_by == "revoked":
-        with pytest.raises(ValueError, match="approval or result"):
-            f.bridge.receive_result(f.notice)
-        assert f.record_calls == 0
-    else:
-        # Existing success completion after expiry still requires its valid historical approval.
-        assert f.bridge.receive_result(f.notice)["outcome"] == "success"
-        assert f.record_calls == 1
+    assert f.bridge.approval_verdict(f.query(), closeout=True)["active"] is True
+    assert f.bridge.receive_result(f.notice)["outcome"] == ("failure" if phase == "rolled_back" else "success")
+    assert f.record_calls == 1
 
 
 @pytest.mark.parametrize("fault", ["paused", "stale-wait", "unknown-terminal"])
@@ -624,7 +616,7 @@ def test_revoked_rollback_preserves_result_wait_and_evidence_gates(human_instruc
     f.proof = replace(f.proof, status="revoked")
     if fault == "paused":
         f.paused = True
-        assert f.bridge.approval_verdict(f.query(), rollback=True)["active"] is False
+        assert f.bridge.approval_verdict(f.query(), closeout=True)["active"] is False
     elif fault == "stale-wait":
         f.ticket["revision"] += 1
     else:

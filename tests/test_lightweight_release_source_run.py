@@ -181,10 +181,10 @@ class Driver:
             return {"status": "terminal_read_only", "phase": "settled", "outcome": "success"}
         return None
 
-    def run(self, attempt, *, receipt_only=False, started_only=False, rollback_only=False):
+    def run(self, attempt, *, receipt_only=False, started_only=False, terminal_only=False):
         assert attempt == self.f.target["attempt"]
-        if rollback_only:
-            if not getattr(self, "rollback_available", False) or not self.started:
+        if terminal_only:
+            if not getattr(self, "terminal_available", False) or not self.started:
                 return {"status": "unknown"}
             self.bridge().receive_result(self.f.notice)
             return {"status": "delivered"}
@@ -542,11 +542,12 @@ def test_binding_refuses_wrong_evidence_or_unreviewed_changes(flow, fault):
 
 
 @pytest.mark.parametrize("stop", ["expired", "revoked"])
-def test_pipeline_reconnects_to_close_only_the_original_rollback(flow, stop):
+@pytest.mark.parametrize("phase", ["rolled_back", "settled"])
+def test_pipeline_reconnects_to_close_only_the_original_terminal(flow, stop, phase):
     flow.driver.statuses = ["unknown"]
     assert flow.pipeline.run(flow.key) == {"status": "run_unconfirmed"}
-    flow.f.terminal("rolled_back")
-    flow.driver.rollback_available = True
+    flow.f.terminal(phase)
+    flow.driver.terminal_available = True
     if stop == "expired":
         flow.clock.value = flow.f.permit["expires_at"] + 1
     else:
