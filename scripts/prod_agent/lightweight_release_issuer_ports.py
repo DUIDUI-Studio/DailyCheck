@@ -288,6 +288,10 @@ class GitHubPort:
         return self._list(body, attempt, permit) if mode == "list" else self._read(body, attempt, permit)
 
 
+def release_reader(token):
+    return HostingClient(HostingConfig(Provider.GITHUB, API_URL, release.REPO, AccessRole.READ, token))
+
+
 def installed_github():
     policy = profile(lucy.owner_profile("issuer.json"), {
         "owner", "workspace", "permit_dir", "binding_dir", "journal_dir", "source",
@@ -298,7 +302,7 @@ def installed_github():
     require(positive(policy["workflow_id"]), "fixed workflow ID required")
     token = existing_gh_token(profile(lucy.owner_profile("issuer-github.json"), {"gh"})["gh"])
     actors = ActionsHTTPS(token, f"{release.API}/actions/workflows/{policy['workflow_id']}")
-    reader = HostingClient(HostingConfig(Provider.GITHUB, API_URL, release.REPO, AccessRole.OPS_READ, token))
+    reader = release_reader(token)
     return GitHubPort(actors=actors, reader=reader, policy=policy, permits=policy["permit_dir"],
                       bindings=policy["binding_dir"], journal=policy["journal_dir"],
                       source=issuer.InstalledPort(policy["source"]), work_v2=issuer.lucy.WorkV2(),

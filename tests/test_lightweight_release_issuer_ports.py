@@ -258,3 +258,11 @@ def test_existing_owner_session_uses_the_fixed_bridge():
     for command in ports.SSH_COMMANDS.values():
         with pytest.raises(ValueError, match="unrecognized"):
             ports.owner_session_ingress(command, stdin, stdout, bridge=bridge, engine_factory=lambda: None)
+
+
+def test_release_read_port_uses_the_existing_public_repository_identity():
+    from scripts.hosting import AccessRole
+
+    client = ports.release_reader("synthetic-credential")
+    assert client.config.role is AccessRole.READ
+    assert client.config.repo == release.REPO and client.config.repo_id == release.REPOSITORY_ID

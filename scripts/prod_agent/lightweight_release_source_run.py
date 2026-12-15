@@ -10,11 +10,7 @@ from dataclasses import asdict
 from functools import cache
 
 from scripts.hosting import (
-    AccessRole,
-    HostingClient,
-    HostingConfig,
     HostingError,
-    Provider,
     strict_json_loads,
 )
 from scripts.prod_agent import lightweight_release_bridge as bridge
@@ -251,7 +247,7 @@ def installed_pipeline():
         # The same existing identity and issuer's journalled POST. Delay
         # credential loading so completed local readback needs no GitHub access.
         token = ports.existing_gh_token(ports.profile(lucy.owner_profile("issuer-github.json"), {"gh"})["gh"])
-        reader = HostingClient(HostingConfig(Provider.GITHUB, ports.API_URL, release.REPO, AccessRole.OPS_READ, token))
+        reader = ports.release_reader(token)
         actor = ports.ActionsHTTPS(token, f"{release.API}/actions/workflows/{workflow['workflow_id']}")
         return ports.GitHubPort(
             actors=actor, reader=reader, policy=workflow, permits=workflow["permit_dir"], bindings=workflow["binding_dir"],
