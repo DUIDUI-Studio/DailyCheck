@@ -2111,12 +2111,57 @@ _DOCUMENT_WRITE_KEYS_SQL_V10 = """CREATE TABLE document_write_keys (
 )"""
 
 
-def _normalize_document_journal_sql(value: str) -> str:
-    return (
-        "".join(value.split())
-        .replace("IFNOTEXISTS", "")
-        .replace('"document_write_keys"', "document_write_keys")
-    )
+def _schema_tokens(value: str) -> list[str]:
+    """Split SQL into tokens without altering quoted literals or identifiers."""
+    tokens = []
+    index = 0
+    length = len(value)
+    while index < length:
+        char = value[index]
+        if char.isspace():
+            index += 1
+            continue
+        if char in ("'", '"', "`"):
+            quote = char
+            end = index + 1
+            while end < length:
+                if value[end] == quote:
+                    if end + 1 < length and value[end + 1] == quote:
+                        end += 2
+                        continue
+                    end += 1
+                    break
+                end += 1
+            tokens.append(value[index:end])
+            index = end
+            continue
+        if char == "[":
+            end = value.find("]", index + 1)
+            if end == -1:
+                tokens.append(value[index:])
+                break
+            tokens.append(value[index:end + 1])
+            index = end + 1
+            continue
+        if char.isalnum() or char in "_$":
+            end = index + 1
+            while end < length and (value[end].isalnum() or value[end] in "_$"):
+                end += 1
+            tokens.append(value[index:end])
+            index = end
+            continue
+        tokens.append(char)
+        index += 1
+    return tokens
+
+
+def _normalize_document_schema_sql(value: str) -> tuple[str, ...]:
+    tokens = _schema_tokens(value)
+    if tokens[:5] == ["CREATE", "TABLE", "IF", "NOT", "EXISTS"]:
+        tokens = tokens[:2] + tokens[5:]
+    if tokens[:3] == ["CREATE", "TABLE", '"document_write_keys"']:
+        tokens[2] = "document_write_keys"
+    return tuple(tokens)
 
 
 def migrate_warehouse_document_columns(conn: sqlite3.Connection) -> None:
@@ -2155,10 +2200,10 @@ def migrate_warehouse_document_columns(conn: sqlite3.Connection) -> None:
         "SELECT sql FROM sqlite_master WHERE type='table' AND name='document_write_keys'"
     ).fetchone()
     accepted = {
-        _normalize_document_journal_sql(_DOCUMENT_WRITE_KEYS_SQL_V7),
-        _normalize_document_journal_sql(_DOCUMENT_WRITE_KEYS_SQL_V10),
+        _normalize_document_schema_sql(_DOCUMENT_WRITE_KEYS_SQL_V7),
+        _normalize_document_schema_sql(_DOCUMENT_WRITE_KEYS_SQL_V10),
     }
-    if found is None or _normalize_document_journal_sql(found[0]) not in accepted:
+    if found is None or _normalize_document_schema_sql(found[0]) not in accepted:
         raise RuntimeError("incompatible document journal")
 
 
@@ -2169,7 +2214,7 @@ def migrate_warehouse_internal_receive_columns(conn: sqlite3.Connection) -> None
     v7/v8/v9 row, BINARY collation, primary key and request uniqueness guard.
     """
     def normalize(value):
-        return _normalize_document_journal_sql(value)
+        return _normalize_document_schema_sql(value)
 
     journal_sql = _DOCUMENT_WRITE_KEYS_SQL_V10
     found = conn.execute(
@@ -2180,7 +2225,13 @@ def migrate_warehouse_internal_receive_columns(conn: sqlite3.Connection) -> None
     if normalize(found[0]) != normalize(journal_sql):
         if normalize(found[0]) != normalize(_DOCUMENT_WRITE_KEYS_SQL_V7):
             raise RuntimeError("incompatible document journal")
-        conn.execute("DROP TABLE IF EXISTS document_write_keys_v10")
+        occupied = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE name='document_write_keys_v10' "
+            "UNION ALL SELECT 1 FROM sqlite_temp_master WHERE name='document_write_keys_v10' "
+            "LIMIT 1"
+        ).fetchone()
+        if occupied is not None:
+            raise RuntimeError("incompatible document journal")
         conn.execute(journal_sql.replace("document_write_keys (", "document_write_keys_v10 ("))
         conn.execute(
             """INSERT INTO document_write_keys_v10

@@ -2521,9 +2521,12 @@ master 从 v7 显式升级时，v8 送达回执表先落库，随后以包含该
 （integrity_check，backups/migrations）及两阶段升级：旧幂等baseline最多stamp6，再由注册项
 在 BEGIN IMMEDIATE 中添加doc_no/line_no/input_quantity/factor、部分唯一索引和永久journal，
 同事务stamp7。v7失败全回滚；旧baseline可能留部分DDL，可重试补齐。旧 v7 迁移重入只接受
-经严格核对的完整原版 v7 journal（`outbound`/`restock`）或完整 v10 journal（增加
-`internal_receive`），核对列、方向 CHECK、BINARY 排序、主键与请求唯一性并保留既有事实；
-其他畸形 schema 拒绝且不改表、不放宽约束。v7 down安全拒绝，
+经词法核对（保留引号内字面值与标识符边界，仅忽略引号外空白、可选 `IF NOT EXISTS` 及
+SQLite 重命名产生的表名引号）的完整原版 v7 journal（`outbound`/`restock`）或完整 v10
+journal（增加 `internal_receive`），核对列、方向 CHECK、BINARY 排序、主键与请求唯一性并
+保留既有事实；v10 其他结构校验共用同一严格比较，畸形字面量或结构拒绝且不改表、不放宽
+约束。v10 升级中间名 `document_write_keys_v10` 若已占用则无损拒绝，不删除或覆盖既有
+对象/数据，原结构、数据与版本保持不变。v7 down安全拒绝，
 首选保留schema/data的代码回退；备份恢复只在Prod协调停写与来源checkpoint后执行。
 仓库降版只允许单级 10→9→8→7 重标；跨级降版（如 10→8）继续拒绝。
 MCP warehouse_connection非只读路径在connect/yield前调wrapper，无需Web预热，mode=rw拒绝静默建空库；bot显式read_only路径不触发迁移，直接mode=ro打开已初始化仓库，保留查询零写入边界；
@@ -4414,7 +4417,8 @@ Issue #87 根目录 `test_mcp_document_writes.py` / `test_warehouse_document_mig
 覆盖旧位置调用、小数、HALF_EVEN与REAL精度边界、重放/冲突/删除后不复活、4写故障注入、
 提交后缓存故障、SQLite条件UPDATE、multiprocessing.Barrier+独立连接的create和Web/MCP撤销竞争；
 新库/旧v0/4/5/6/部分列/无Web预热首读首写、软链竞态、目标隔离、热备/恢复和down拒绝；
-旧 v7 迁移重入核对原版/新版完整 journal 相容、保留事实与方向/唯一性约束，并拒绝畸形 schema。
+旧 v7 迁移重入核对原版/新版完整 journal 相容、保留事实与方向/唯一性约束，并以合成反例
+拒绝引号内空白/伪 `IFNOTEXISTS` 字面量、畸形结构与已占用迁移中间名且保持原结构/数据/版本。
 8项临时变异分别杀死journal唯一性、锁前库存读取、data提前commit、重复factor、HALF_UP、
 跳过MCP预迁移、提前stamp以及删除清journal。MCP小夹具也走真实完整仓库迁移。
 

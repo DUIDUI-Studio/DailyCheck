@@ -44,6 +44,14 @@ def snapshot(path):
         )
 
 
+def full_snapshot(path):
+    with sqlite3.connect(path) as conn:
+        return (
+            conn.execute("PRAGMA user_version").fetchone()[0],
+            list(conn.iterdump()),
+        )
+
+
 @pytest.mark.parametrize("version", [0, 4, 5, 6])
 def test_migration_old_and_historical_defaults(tmp_path, version):
     path = legacy(tmp_path / "old.db", version)
@@ -371,6 +379,8 @@ def test_v7_reentry_accepts_verified_v7_and_v10_journals_and_preserves_facts(tmp
         ("doc_no TEXT COLLATE BINARY NOT NULL", "doc_no TEXT NOT NULL"),
         ("PRIMARY KEY(direction,doc_no,line_no)", "PRIMARY KEY(direction,doc_no)"),
         ("direction TEXT NOT NULL", "direction TEXT"),
+        ("'internal_receive'", "'internal_ receive'"),
+        ("'internal_receive'", "'internal_receiveIFNOTEXISTS'"),
     ],
 )
 def test_v7_reentry_rejects_malformed_document_journal_without_changes(
@@ -407,6 +417,61 @@ def test_v7_reentry_rejects_malformed_document_journal_without_changes(
             list(conn.execute("SELECT * FROM document_write_keys")),
         )
     assert after == before
+
+
+@pytest.mark.parametrize(
+    "replacement",
+    ["'internal_ receive'", "'internal_receiveIFNOTEXISTS'"],
+)
+def test_v10_rejects_malformed_journal_literal_without_changes(tmp_path, replacement):
+    path = tmp_path / "malformed-v10.db"
+    db.init_warehouse_db(path)
+    with sqlite3.connect(path) as conn:
+        valid_sql = conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type='table' AND name='document_write_keys'"
+        ).fetchone()[0]
+        assert "'internal_receive'" in valid_sql
+        conn.execute("DROP TABLE document_write_keys")
+        conn.execute(valid_sql.replace("'internal_receive'", replacement, 1))
+        conn.execute(
+            "INSERT INTO document_write_keys "
+            "(direction,doc_no,line_no,request_id,item_id,input_quantity,factor,"
+            "effective_quantity,reason,created_at) "
+            "VALUES ('restock','kept-doc','1',1,1,'1','1','1','keep','2026-10-30')"
+        )
+        conn.execute("PRAGMA user_version=9")
+        conn.commit()
+    before = full_snapshot(path)
+    with pytest.raises(RuntimeError, match="incompatible document journal"):
+        runner.upgrade(path)
+    assert full_snapshot(path) == before
+
+
+def test_v10_rejects_occupied_migration_table_without_losing_data(tmp_path):
+    path = tmp_path / "occupied-v10.db"
+    db.init_warehouse_db(path)
+    with sqlite3.connect(path) as conn:
+        conn.execute("DROP TABLE document_write_keys")
+        conn.execute(db._DOCUMENT_WRITE_KEYS_SQL_V7)
+        conn.execute(
+            "INSERT INTO document_write_keys "
+            "(direction,doc_no,line_no,request_id,item_id,input_quantity,factor,"
+            "effective_quantity,reason,created_at) "
+            "VALUES ('restock','old-doc','1',1,1,'1','1','1','legacy','2026-10-30')"
+        )
+        conn.execute(
+            "CREATE TABLE document_write_keys_v10 "
+            "(id INTEGER PRIMARY KEY, payload TEXT NOT NULL)"
+        )
+        conn.execute(
+            "INSERT INTO document_write_keys_v10 (id, payload) VALUES (7, 'unrelated-owner')"
+        )
+        conn.execute("PRAGMA user_version=9")
+        conn.commit()
+    before = full_snapshot(path)
+    with pytest.raises(RuntimeError, match="incompatible document journal"):
+        runner.upgrade(path)
+    assert full_snapshot(path) == before
 
 
 def test_migration_mcp_first_service_write(tmp_path, monkeypatch):
