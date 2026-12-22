@@ -267,6 +267,148 @@ def test_target_master_future_missing_schema_cli(tmp_path, monkeypatch):
     assert "doc_no" not in db.WAREHOUSE_SCHEMA and "document_write_keys" not in db.WAREHOUSE_SCHEMA
 
 
+def test_v7_reentry_accepts_verified_v7_and_v10_journals_and_preserves_facts(tmp_path):
+    old_path = legacy(tmp_path / "old-journal.db", 6)
+    old_row = (
+        "restock", "old-doc", "1", 1, 1, "1", "1", "1", "legacy", "2026-10-30",
+    )
+    with sqlite3.connect(old_path) as conn:
+        db.migrate_warehouse_document_columns(conn)
+        conn.execute(
+            "INSERT INTO document_write_keys "
+            "(direction,doc_no,line_no,request_id,item_id,input_quantity,factor,"
+            "effective_quantity,reason,created_at) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?)",
+            old_row,
+        )
+        conn.execute("PRAGMA user_version=7")
+        old_sql = conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type='table' AND name='document_write_keys'"
+        ).fetchone()[0]
+        conn.commit()
+        db.migrate_warehouse_document_columns(conn)
+        assert conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type='table' AND name='document_write_keys'"
+        ).fetchone()[0] == old_sql
+        assert conn.execute("SELECT * FROM document_write_keys").fetchall() == [old_row]
+    db.migrate_warehouse_db_columns(old_path)
+    with sqlite3.connect(old_path) as conn:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == db.WAREHOUSE_SCHEMA_VERSION
+        assert conn.execute("SELECT * FROM document_write_keys").fetchall() == [old_row]
+        conn.execute(
+            "INSERT INTO document_write_keys "
+            "(direction,doc_no,line_no,request_id,item_id,input_quantity,factor,"
+            "effective_quantity,reason,created_at) "
+            "VALUES ('internal_receive','new-doc','1',2,1,'1','1','1','new','2026-10-30')"
+        )
+        conn.commit()
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute(
+                "INSERT INTO document_write_keys "
+                "(direction,doc_no,line_no,request_id,item_id,input_quantity,factor,"
+                "effective_quantity,reason,created_at) "
+                "VALUES ('other','bad-direction','1',3,1,'1','1','1','bad','2026-10-30')"
+            )
+        conn.rollback()
+        assert conn.execute(
+            "SELECT direction FROM document_write_keys ORDER BY doc_no"
+        ).fetchall() == [("internal_receive",), ("restock",)]
+
+    new_path = tmp_path / "new-journal.db"
+    db.init_warehouse_db(new_path)
+    with sqlite3.connect(new_path) as conn:
+        conn.executemany(
+            "INSERT INTO document_write_keys "
+            "(direction,doc_no,line_no,request_id,item_id,input_quantity,factor,"
+            "effective_quantity,reason,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
+            [
+                ("restock", "new-restock", "1", 1, 1, "1", "1", "1", "legacy", "2026-10-30"),
+                ("internal_receive", "new-internal", "1", 2, 1, "1", "1", "1", "new", "2026-10-30"),
+            ],
+        )
+        new_sql = conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type='table' AND name='document_write_keys'"
+        ).fetchone()[0]
+        rows = conn.execute(
+            "SELECT * FROM document_write_keys ORDER BY direction,doc_no"
+        ).fetchall()
+        conn.execute("PRAGMA user_version=6")
+        conn.commit()
+    db.migrate_warehouse_db_columns(new_path)
+    with sqlite3.connect(new_path) as conn:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == db.WAREHOUSE_SCHEMA_VERSION
+        assert conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type='table' AND name='document_write_keys'"
+        ).fetchone()[0] == new_sql
+        assert conn.execute(
+            "SELECT * FROM document_write_keys ORDER BY direction,doc_no"
+        ).fetchall() == rows
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute(
+                "INSERT INTO document_write_keys "
+                "(direction,doc_no,line_no,request_id,item_id,input_quantity,factor,"
+                "effective_quantity,reason,created_at) "
+                "VALUES ('restock','new-restock','1',3,1,'1','1','1','dup','2026-10-30')"
+            )
+        conn.rollback()
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute(
+                "INSERT INTO document_write_keys "
+                "(direction,doc_no,line_no,request_id,item_id,input_quantity,factor,"
+                "effective_quantity,reason,created_at) "
+                "VALUES ('restock','other-doc','1',1,1,'1','1','1','dup-request','2026-10-30')"
+            )
+        conn.rollback()
+
+
+@pytest.mark.parametrize(
+    "source,replacement",
+    [
+        ("CHECK(direction IN ('outbound','restock','internal_receive'))",
+         "CHECK(direction IN ('outbound','restock','internal_receive','other'))"),
+        ("CHECK(direction IN ('outbound','restock','internal_receive'))", ""),
+        ("UNIQUE(direction,request_id)", "UNIQUE(direction,request_id,doc_no)"),
+        ("doc_no TEXT COLLATE BINARY NOT NULL", "doc_no TEXT NOT NULL"),
+        ("PRIMARY KEY(direction,doc_no,line_no)", "PRIMARY KEY(direction,doc_no)"),
+        ("direction TEXT NOT NULL", "direction TEXT"),
+    ],
+)
+def test_v7_reentry_rejects_malformed_document_journal_without_changes(
+    tmp_path, source, replacement,
+):
+    path = tmp_path / "malformed.db"
+    db.init_warehouse_db(path)
+    with sqlite3.connect(path) as conn:
+        valid_sql = conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type='table' AND name='document_write_keys'"
+        ).fetchone()[0]
+        assert source in valid_sql
+        conn.execute("DROP TABLE document_write_keys")
+        conn.execute(valid_sql.replace(source, replacement, 1))
+        conn.execute(
+            "INSERT INTO document_write_keys "
+            "(direction,doc_no,line_no,request_id,item_id,input_quantity,factor,"
+            "effective_quantity,reason,created_at) "
+            "VALUES ('restock','kept-doc','1',1,1,'1','1','1','keep','2026-10-30')"
+        )
+        conn.execute("PRAGMA user_version=6")
+        conn.commit()
+        before = (
+            conn.execute("PRAGMA user_version").fetchone()[0],
+            list(conn.execute("SELECT name,sql FROM sqlite_master ORDER BY name")),
+            list(conn.execute("SELECT * FROM document_write_keys")),
+        )
+    with pytest.raises(RuntimeError, match="incompatible document journal"):
+        db.migrate_warehouse_db_columns(path)
+    with sqlite3.connect(path) as conn:
+        after = (
+            conn.execute("PRAGMA user_version").fetchone()[0],
+            list(conn.execute("SELECT name,sql FROM sqlite_master ORDER BY name")),
+            list(conn.execute("SELECT * FROM document_write_keys")),
+        )
+    assert after == before
+
+
 def test_migration_mcp_first_service_write(tmp_path, monkeypatch):
     from mcp_server.service import inbound
     from mcp_server.service.auth import AuthContext

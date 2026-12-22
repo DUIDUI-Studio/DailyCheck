@@ -2081,6 +2081,44 @@ def migrate_warehouse_restock_receipt_columns(conn: sqlite3.Connection) -> None:
             raise RuntimeError(f"incompatible restock receipt column: restock_requests.{name}")
 
 
+_DOCUMENT_WRITE_KEYS_SQL_V7 = """CREATE TABLE document_write_keys (
+    direction TEXT NOT NULL CHECK(direction IN ('outbound','restock')),
+    doc_no TEXT COLLATE BINARY NOT NULL,
+    line_no TEXT COLLATE BINARY NOT NULL,
+    request_id INTEGER NOT NULL,
+    item_id INTEGER NOT NULL,
+    input_quantity TEXT NOT NULL,
+    factor TEXT NOT NULL,
+    effective_quantity TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY(direction,doc_no,line_no),
+    UNIQUE(direction,request_id)
+)"""
+_DOCUMENT_WRITE_KEYS_SQL_V10 = """CREATE TABLE document_write_keys (
+    direction TEXT NOT NULL CHECK(direction IN ('outbound','restock','internal_receive')),
+    doc_no TEXT COLLATE BINARY NOT NULL,
+    line_no TEXT COLLATE BINARY NOT NULL,
+    request_id INTEGER NOT NULL,
+    item_id INTEGER NOT NULL,
+    input_quantity TEXT NOT NULL,
+    factor TEXT NOT NULL,
+    effective_quantity TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY(direction,doc_no,line_no),
+    UNIQUE(direction,request_id)
+)"""
+
+
+def _normalize_document_journal_sql(value: str) -> str:
+    return (
+        "".join(value.split())
+        .replace("IFNOTEXISTS", "")
+        .replace('"document_write_keys"', "document_write_keys")
+    )
+
+
 def migrate_warehouse_document_columns(conn: sqlite3.Connection) -> None:
     """Registered v7 helper; caller owns transaction and version stamp."""
     columns = {
@@ -2110,23 +2148,17 @@ def migrate_warehouse_document_columns(conn: sqlite3.Connection) -> None:
             return "".join(value.split()).replace("IFNOTEXISTS", "")
         if not found or normalize(found[0]) != normalize(sql):
             raise RuntimeError(f"incompatible document index: {index}")
-    journal_sql = """CREATE TABLE document_write_keys (
-        direction TEXT NOT NULL CHECK(direction IN ('outbound','restock')),
-        doc_no TEXT COLLATE BINARY NOT NULL,
-        line_no TEXT COLLATE BINARY NOT NULL,
-        request_id INTEGER NOT NULL,
-        item_id INTEGER NOT NULL,
-        input_quantity TEXT NOT NULL,
-        factor TEXT NOT NULL,
-        effective_quantity TEXT NOT NULL,
-        reason TEXT NOT NULL,
-        created_at TEXT NOT NULL,
-        PRIMARY KEY(direction,doc_no,line_no),
-        UNIQUE(direction,request_id)
-    )"""
-    conn.execute(journal_sql.replace("CREATE TABLE", "CREATE TABLE IF NOT EXISTS"))
-    found = conn.execute("SELECT sql FROM sqlite_master WHERE name='document_write_keys'").fetchone()
-    if normalize(found[0]) != normalize(journal_sql):
+    conn.execute(_DOCUMENT_WRITE_KEYS_SQL_V7.replace(
+        "CREATE TABLE", "CREATE TABLE IF NOT EXISTS"
+    ))
+    found = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type='table' AND name='document_write_keys'"
+    ).fetchone()
+    accepted = {
+        _normalize_document_journal_sql(_DOCUMENT_WRITE_KEYS_SQL_V7),
+        _normalize_document_journal_sql(_DOCUMENT_WRITE_KEYS_SQL_V10),
+    }
+    if found is None or _normalize_document_journal_sql(found[0]) not in accepted:
         raise RuntimeError("incompatible document journal")
 
 
@@ -2137,34 +2169,16 @@ def migrate_warehouse_internal_receive_columns(conn: sqlite3.Connection) -> None
     v7/v8/v9 row, BINARY collation, primary key and request uniqueness guard.
     """
     def normalize(value):
-        return (
-            "".join(value.split())
-            .replace("IFNOTEXISTS", "")
-            .replace('"document_write_keys"', "document_write_keys")
-        )
+        return _normalize_document_journal_sql(value)
 
-    journal_sql = """CREATE TABLE document_write_keys (
-        direction TEXT NOT NULL CHECK(direction IN ('outbound','restock','internal_receive')),
-        doc_no TEXT COLLATE BINARY NOT NULL,
-        line_no TEXT COLLATE BINARY NOT NULL,
-        request_id INTEGER NOT NULL,
-        item_id INTEGER NOT NULL,
-        input_quantity TEXT NOT NULL,
-        factor TEXT NOT NULL,
-        effective_quantity TEXT NOT NULL,
-        reason TEXT NOT NULL,
-        created_at TEXT NOT NULL,
-        PRIMARY KEY(direction,doc_no,line_no),
-        UNIQUE(direction,request_id)
-    )"""
+    journal_sql = _DOCUMENT_WRITE_KEYS_SQL_V10
     found = conn.execute(
         "SELECT sql FROM sqlite_master WHERE type='table' AND name='document_write_keys'"
     ).fetchone()
     if found is None:
         raise RuntimeError("incompatible document journal")
     if normalize(found[0]) != normalize(journal_sql):
-        expected_old = journal_sql.replace(",'internal_receive'", "")
-        if normalize(found[0]) != normalize(expected_old):
+        if normalize(found[0]) != normalize(_DOCUMENT_WRITE_KEYS_SQL_V7):
             raise RuntimeError("incompatible document journal")
         conn.execute("DROP TABLE IF EXISTS document_write_keys_v10")
         conn.execute(journal_sql.replace("document_write_keys (", "document_write_keys_v10 ("))

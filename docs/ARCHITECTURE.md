@@ -2520,8 +2520,12 @@ master 从 v7 显式升级时，v8 送达回执表先落库，随后以包含该
 统一 wrapper 校验既有文件/warehouse表/future版，realpath相邻 flock 保护 SQLite API热备
 （integrity_check，backups/migrations）及两阶段升级：旧幂等baseline最多stamp6，再由注册项
 在 BEGIN IMMEDIATE 中添加doc_no/line_no/input_quantity/factor、部分唯一索引和永久journal，
-同事务stamp7。v7失败全回滚；旧baseline可能留部分DDL，可重试补齐。v7 down安全拒绝，
+同事务stamp7。v7失败全回滚；旧baseline可能留部分DDL，可重试补齐。旧 v7 迁移重入只接受
+经严格核对的完整原版 v7 journal（`outbound`/`restock`）或完整 v10 journal（增加
+`internal_receive`），核对列、方向 CHECK、BINARY 排序、主键与请求唯一性并保留既有事实；
+其他畸形 schema 拒绝且不改表、不放宽约束。v7 down安全拒绝，
 首选保留schema/data的代码回退；备份恢复只在Prod协调停写与来源checkpoint后执行。
+仓库降版只允许单级 10→9→8→7 重标；跨级降版（如 10→8）继续拒绝。
 MCP warehouse_connection非只读路径在connect/yield前调wrapper，无需Web预热，mode=rw拒绝静默建空库；bot显式read_only路径不触发迁移，直接mode=ro打开已初始化仓库，保留查询零写入边界；
 master_connection不迁移warehouse。软链共享真实路径锁，绿副本独立迁移；到当前版本后跳过备份和 ALTER。
 
@@ -4409,7 +4413,8 @@ app/lifespan、数据库 Bearer token 与 StreamableHTTP initialize/initialized/
 Issue #87 根目录 `test_mcp_document_writes.py` / `test_warehouse_document_migrations.py`
 覆盖旧位置调用、小数、HALF_EVEN与REAL精度边界、重放/冲突/删除后不复活、4写故障注入、
 提交后缓存故障、SQLite条件UPDATE、multiprocessing.Barrier+独立连接的create和Web/MCP撤销竞争；
-新库/旧v0/4/5/6/部分列/无Web预热首读首写、软链竞态、目标隔离、热备/恢复和down拒绝。
+新库/旧v0/4/5/6/部分列/无Web预热首读首写、软链竞态、目标隔离、热备/恢复和down拒绝；
+旧 v7 迁移重入核对原版/新版完整 journal 相容、保留事实与方向/唯一性约束，并拒绝畸形 schema。
 8项临时变异分别杀死journal唯一性、锁前库存读取、data提前commit、重复factor、HALF_UP、
 跳过MCP预迁移、提前stamp以及删除清journal。MCP小夹具也走真实完整仓库迁移。
 
@@ -4549,7 +4554,7 @@ flowchart TB
 `SHIPMENT_EXPORT_DOCKER_*` 导入时重绑独立端口/容器名，以及
 `docs/runbooks/shipment-export-web-mcp-parity.md` 正式配置口径。既有 `tests/test_store_ordering_dc_route.py` 发货导出用例仍覆盖 staff 阶梯与工作簿内容。
 
-**内部普通入库按仓按渠道（W2-261222-66B1CA5C）**：`tests/test_internal_receive.py` 覆盖独立权限默认关闭/不入内置包、Web 预览零副作用与辅/基础单位换算回读、跨渠道同键重放与异内容零增量、品项停用及换算/单位变更后按持久快照重放原回执且新单仍严查当前状态、授权 Web GET 与日常导航入口可见性（未授权/管理员不可见）、受管合成 token 经 `/api/mcp/` 路由级预览/提交/重放/冲突/撤权拒绝、warehouse v9↔v10 迁移往返保留去重事实并可重放、跨仓/跨租户/无权限/管理员/失效身份拒绝、输入校验、并发跨渠道单次入账、INTEGRITY 竞争对账与 busy 重试安全、事务异常整体回滚且无自动回填、旧通用补货键域隔离及状态/删除不影响内部单；`blueprints/internal_receive.py` + `templates/internal_receive.html`（`/internal-receive`、`/internal-receive/preview`、`/internal-receive/submit`）与 MCP `internal_receive` 共用 `mcp_server/service/internal_receive.py` 及 `document_writes.py`/`create_internal_receive` 单事务；warehouse schema v10 落 `internal_receive_requests` 与方向索引；工具登记/契约/架构图同步更新。
+**内部普通入库按仓按渠道（W2-261222-66B1CA5C）**：`tests/test_internal_receive.py` 覆盖独立权限默认关闭/不入内置包、Web 预览零副作用与辅/基础单位换算回读、跨渠道同键重放与异内容零增量、品项停用及换算/单位变更后按持久快照重放原回执且新单仍严查当前状态、授权 Web GET 与日常导航入口可见性（未授权/管理员不可见）、受管合成 token 经 `/api/mcp/` 路由级预览/提交/重放/冲突/撤权拒绝、warehouse v9↔v10 迁移往返保留去重事实并可重放、旧 v7 迁移重入兼容经严格核实的原版/新版完整 journal 且拒绝畸形 schema、降版按 10→9→8→7 单级重标并拒绝跨级、跨仓/跨租户/无权限/管理员/失效身份拒绝、输入校验、并发跨渠道单次入账、INTEGRITY 竞争对账与 busy 重试安全、事务异常整体回滚且无自动回填、旧通用补货键域隔离及状态/删除不影响内部单；`blueprints/internal_receive.py` + `templates/internal_receive.html`（`/internal-receive`、`/internal-receive/preview`、`/internal-receive/submit`）与 MCP `internal_receive` 共用 `mcp_server/service/internal_receive.py` 及 `document_writes.py`/`create_internal_receive` 单事务；warehouse schema v10 落 `internal_receive_requests` 与方向索引；工具登记/契约/架构图同步更新。
 
 **Gene 入库写工具矩阵（Issue #71）**：`tests/test_gene_inbound_mcp_writes.py` 覆盖 `purchase_receive`（来源登记核对、单位换算、源单行幂等、批次冲突、仓外/无权限/路径拒绝、`order_ops` 不得写）与 `store_order_receive`（部分收货、收齐、超量拒绝、同键重放、收货仓范围拒绝）；`order_ops` 保持 4 点，`gene_ops` 提供专属收货；warehouse schema v9 为 `restock_requests.created_by` / `batch_code`；master `inbound_source_lines` 为采购来源核对登记；正式 `external_mirror` 可由平台管理员经 `/admin/inbound-sources` 核实登记（含更正/跳过核验），亦可由持 `procurement.source.register` 的旁支（`gene_source` / `gene_procurement`）经 `/procurement/sources` 登记 `external_mirror` 与 `paper_voucher`（Gene 不得更正/跳过核验）；覆盖测试 `tests/test_inbound_sources_register.py`。内存单测夹具 `tests/mcp_server/test_data/test_warehouse.py` 的 `restock_requests` 须同步带齐单据列与 v9 回执列；`test_rbac_seed_idempotent` 的内置 `role_permissions` 合计为 102；同版隔离入口 `scripts/gene_inbound_isolate_up.py` 由 `tests/test_gene_inbound_isolate_up.py` 冒烟覆盖。对齐当前 main（#69/#70）后，因本单触碰 `app.py` 触发 `explicit_full`，须把仍按旧口径断言的订货用例改到现行行为：`test_B22` 对照项须先门店绑定；伪辅单位在 `add_cart_item` 即拒（`CartUnitError`）；企微拒绝提交通知用例接受「无法提交/未绑定」文案，不再只认「提交失败」。
 
