@@ -1168,7 +1168,7 @@ ctx-bar 的「反馈」原先是整页跳转，用户在填单途中点它，**�
 
 - 入口 `/admin/bot-agent`（GET）与 `/admin/bot-agent/save`（POST），均 `@require_platform_admin`；保留 Flask-WTF 默认 CSRF；审计复用 `blueprints/audit_pure.append_admin_audit`。
 - 配置落 `master.db.bot_agent_config(key TEXT PRIMARY KEY, value TEXT, updated_at, updated_by)`，键为 `tool.<name>` / `llm.reasoning_effort` / `write.allowed_userids`；迁移 v3 注册，`init_master_db()` 同步幂等建表（新库与存量库都覆盖）。
-- 展示集合 `D = get_tools()` 实时 51 项 + bot 五自有 = **56 主行**；四个旧名（`list_warehouses` / `list_warehouse_items` / `get_item_detail` / `get_item_consumption`）作为兼容子条目，`get_price` 单列诊断（D1=A / D6=A）。行集合**不复制静态清单**：新增注册项会自动出现并标「待确认」；已在 `MCP_TOOL_META` 登记的订单写、品项生命周期写与 Gene 入库写（`purchase_receive` / `store_order_receive`）展示为 Owner 排除（本轮禁止 Bot 执行）。
+- 展示集合 `D = get_tools()` 实时 51 项 + bot 五自有 = **56 主行**；四个旧名（`list_warehouses` / `list_warehouse_items` / `get_item_detail` / `get_item_consumption`）作为兼容子条目，`get_price` 单列诊断（D1=A / D6=A）。行集合**不复制静态清单**：新增注册项会自动出现并标「待确认」；已在 `MCP_TOOL_META` 登记的订单写、品项生命周期写与入库写（`purchase_receive` / `internal_receive` / `store_order_receive`）展示为 Owner 排除（本轮禁止 Bot 执行）。`internal_receive` 只登记管理页展示元数据，不进入 `MCP_NAMES`、Bot schema 或可开关池，不新增授权。
 - PR2 执行池为批准 MCP 22 + 旧九项；原 14 与旧九项正常配置默认 on，八读默认 off/逐项显式启用。四旧名须同时满足子/父开关；UI 保留独立子偏好和计数。PR1 保存的旧九项键继续生效；新键缺省遵循 PR2 默认，不迁移/覆盖旧配置。
 - `bot/agent.py:answer_stream()` **每条消息只调用一次** `load_effective_config()`；同一快照用于 `tools` 数组、`_run_tool` 过滤与 `reasoning_effort`。主答与数字校正辅助调用都在请求体**顶层**携带 `reasoning_effort`。
 - 回退：缺表 / 锁库 / 读取异常 / 非法配置值 → 现有 9 项全开 + `medium`；回退绝不启用新写能力。
@@ -1403,6 +1403,7 @@ Linux/root check1 还要求候选父目录及其祖先均由 root 持有、组�
 无可用隔离目录直接失败。
 `test_verify_pytest_boundary.py` 以真实父级持锁、受控 state 内 TMPDIR 和子进程验证路径隔离、
 安全守卫、权限/FD 隔离及目录清理，不通过跳过测试或放宽 shadow 路径检查消除新增失败。
+合成 repo 的 `scripts/` 只读链接到源 checkout 的常规 `scripts` 包，模拟真实仓库包解析并保持测试目录与状态隔离。
 
 compare 证明只使用 `ahead` 与精确 B/base/merge-base，测试记录完整查询，不能由分页归一化掩盖差异。
 请求固定 `?per_page=1&page=2` 以避开首分页 files/patch；缺失或无效 metadata 仍拒绝，无回退请求。
@@ -4578,7 +4579,7 @@ clamp、非法类型的结构化错误、外部 `tools.json` 与运行时的分�
 
 **Bot PR2（Issue #80）**：`tests/bot/test_mcp_integration.py` 覆盖 22 项 schema→dispatch→临时库真实调用、19 读路径 ACL、全局读显式授权、三写允许/拒绝/并发/回执/审计、只读 SQLite 拒绝误写、缺库不创建、旧消费口径与父子开关；`test_agent_requests.py` 捕获 restock 关闭及八读逐项启停的真实请求构造。隔离 bot venv 不装入主站；权限/只读及相对路径、缺库、参与仓范围变异均由定向测试检出。
 
-**Bot 管理配置台（Issue #79 PR1）**：`tests/test_bot_admin.py`（路由鉴权 / 默认 CSRF / 动态 54 主行 / 注入注册项 / 保存审计 / 7 天计数 / 非法值拒绝）、`tests/test_bot_admin_migration.py`（init 幂等 + v3 up/down）、`tests/bot/test_agent_config.py`（缺表/锁库/坏配置回退、五档校验、只收窄 9 项）、`tests/bot/test_agent_requests.py`（捕获真实请求体：顶层 `reasoning_effort`、tools 过滤、辅助调用、每消息只读一次）、`tests/bot/test_usage.py`（7 天边界/坏行/真实追加）。Issue #103 起 CI 全量收集这些文件与 MCP 目录。
+**Bot 管理配置台（Issue #79 PR1）**：`tests/test_bot_admin.py`（路由鉴权 / 默认 CSRF / 动态 54 主行 / 注入注册项 / `internal_receive` 写元数据登记且不进入 Bot 授权 / 保存审计 / 7 天计数 / 非法值拒绝）、`tests/test_bot_admin_migration.py`（init 幂等 + v3 up/down）、`tests/bot/test_agent_config.py`（缺表/锁库/坏配置回退、五档校验、只收窄 9 项）、`tests/bot/test_agent_requests.py`（捕获真实请求体：顶层 `reasoning_effort`、tools 过滤、辅助调用、每消息只读一次）、`tests/bot/test_usage.py`（7 天边界/坏行/真实追加）。Issue #103 起 CI 全量收集这些文件与 MCP 目录。
 
 ---
 

@@ -116,9 +116,9 @@ def _case(tmp_path, mode="representatives", dirty=True, *, tmp_in_state=False):
     base = tmp_path
     repo = base / "repo"
     (repo / "tests").mkdir(parents=True)
-    (repo / "scripts/ci").mkdir(parents=True)
-    for name in ("scripts/ci/pytest_evidence.py", "scripts/check_known_failures.py", "tests/known_failures.txt"):
-        shutil.copy2(ROOT / name, repo / name)
+    # Match repo's regular scripts package so child pytest imports source scripts, not a namespace copy.
+    (repo / "scripts").symlink_to(ROOT / "scripts")
+    shutil.copy2(ROOT / "tests/known_failures.txt", repo / "tests/known_failures.txt")
     for name in ("tmp", "clean-home", "parent-state"):
         (base / name).mkdir()
     caller_tmp = base / "parent-state/tmp" if tmp_in_state else base / "tmp"
@@ -131,9 +131,6 @@ def _case(tmp_path, mode="representatives", dirty=True, *, tmp_in_state=False):
         '#!/bin/bash\nset -uo pipefail\n'
         + f'REPO_ROOT={str(repo)!r}\nDC_PYTHON_BIN={sys.executable!r}\nVERIFY_TMP_DIR={str(base)!r}\n'
         + seam + '\n_verify_check1_pytest\n')
-    if (BG / "verify_pytest.py").exists():
-        (repo / "scripts/blue_green").mkdir()
-        shutil.copy2(BG / "verify_pytest.py", repo / "scripts/blue_green/verify_pytest.py")
     observations = f'''import json, os, shutil, time
 from pathlib import Path
 BASE=Path({str(base)!r})

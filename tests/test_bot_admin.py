@@ -88,6 +88,28 @@ def test_page_renders_live_registry_plus_own_tools(logged_client):
     assert "待确认" not in html, "当前工具都应有明确登记"
 
 
+def test_internal_receive_registered_as_excluded_write_without_bot_authority(
+    logged_client,
+):
+    client, _ = logged_client
+    from blueprints.bot_admin_pure import MCP_TOOL_META, switchable_tool_names
+    from bot.tool_contract import MCP_NAMES, mcp_schemas
+
+    html = client.get("/admin/bot-agent").get_data(as_text=True)
+    block = _row_block(html, "internal_receive")
+
+    assert MCP_TOOL_META["internal_receive"][1] is True
+    assert 'data-write="1"' in block
+    assert 'data-status-code="excluded"' in block
+    assert "Owner 排除：本轮禁止执行" in block
+    assert 'name="tool.internal_receive"' not in block
+    assert "internal_receive" not in MCP_NAMES
+    assert "internal_receive" not in switchable_tool_names()
+    assert "internal_receive" not in {
+        item["function"]["name"] for item in mcp_schemas()
+    }
+
+
 def test_injected_registry_tool_appears_without_static_list_change(
     logged_client, monkeypatch
 ):

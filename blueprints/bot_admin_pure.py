@@ -55,6 +55,10 @@ MCP_TOOL_META: dict[str, tuple[str, bool]] = {
     "store_order_change_detail": ("读取订单变更方案状态与逐行操作（只读）。", False),
     "store_order_change_withdraw": ("撤回尚未决定的订单变更方案（写）。", True),
     "purchase_receive": ("采购到货专属入账（写；stock.purchase_receive；核对 inbound_source）。", True),
+    "internal_receive": (
+        "内部普通入库（写；独立 stock.internal_receive；按仓/渠道与绑定非管理员操作者；同键同内容重放不重复入账）。",
+        True,
+    ),
     "item_lifecycle_list": ("品项生命周期列表（Gene 专属；只读）。", False),
     "item_lifecycle_detail": ("品项生命周期详情与范围内绑定（只读）。", False),
     "item_lifecycle_create": ("品项生命周期新建主数据（无价格；写）。", True),
