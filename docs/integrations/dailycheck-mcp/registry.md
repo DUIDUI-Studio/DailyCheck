@@ -2,7 +2,7 @@
 
 Source: `mcp_server/protocol/registry.py`. Regenerate with `python -m scripts.mcp_contracts --write`; verify in CI with `python -m scripts.mcp_contracts --check`.
 
-Runtime: **55** tools; external integration subset: **19**; Bot approved: **22**; business writes: **25**.
+Runtime: **56** tools; external integration subset: **19**; Bot approved: **22**; business writes: **26**.
 
 `registry.json` contains every input declaration, handler, minimum output JSON shape, ACL enforcement/scope, test reference and compatibility status. `tools.json` intentionally publishes only the external integration subset. Neither file grants permissions.
 
@@ -17,6 +17,7 @@ Read/write classifies business intent; legacy HTTP/stdio reads may run migration
 | `restock_create` | inbound | write | `POST /api/v1/restock` | handler | warehouse_code checked in handler/service | yes | yes |
 | `restock_list` | inbound | read | `GET /api/v1/restock` | handler | warehouse_code checked in handler/service | yes | yes |
 | `purchase_receive` | inbound | write | `POST /api/v1/restock/receive` | handler | warehouse must be in token scope; bound actor holds stock.purchase_receive; source line registered | no | no |
+| `internal_receive` | inbound | write | `POST /api/v1/internal-receive` | handler | warehouse in token scope; bound non-admin actor holds stock.internal_receive; exact path | no | no |
 | `item_forecast` | forecast | read | `GET /api/v1/forecast/item/<id>` | handler | warehouse_code checked in handler/service | yes | yes |
 | `procurement_store` | procurement | read | `GET /api/v1/procurement/store` | handler | warehouse_code checked in handler/service | yes | yes |
 | `procurement_hub` | procurement | read | `GET /api/v1/procurement/hub` | handler | filter authorized warehouses before aggregation | yes | yes |

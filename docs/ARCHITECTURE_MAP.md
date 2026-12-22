@@ -12,9 +12,9 @@
 
 ## 0. 一览
 
-- 蓝图 29 个（已装配 27 / 未装配 2）
-- 路由 **233** 条（按鉴权强度：平台超管 70 · 登录 58 · 权限点 55 · 角色 29 · 配送中心 11 · 公开 6 · Agent 令牌 3 · 任一权限 1）
-- 数据表 **77** 张，`WAREHOUSE_SCHEMA_VERSION = 9`
+- 蓝图 30 个（已装配 28 / 未装配 2）
+- 路由 **236** 条（按鉴权强度：平台超管 70 · 权限点 58 · 登录 58 · 角色 29 · 配送中心 11 · 公开 6 · Agent 令牌 3 · 任一权限 1）
+- 数据表 **78** 张，`WAREHOUSE_SCHEMA_VERSION = 10`
 - MCP 工具域 12 个
 - ⚠️ 静态解析到但矩阵未登记的路由 5 条（见 §5）
 
@@ -44,6 +44,7 @@
 | `procurement` | `procurement.py` | 4 | 在役 |
 | `admin_suppliers` | `admin_suppliers.py` | 3 | 在役 |
 | `agent_tokens` | `agent_tokens.py` | 3 | 在役 |
+| `internal_receive` | `internal_receive.py` | 3 | 在役 |
 | `notifications` | `notifications.py` | 3 | 在役 |
 | `bot_admin` | `bot_admin.py` | 2 | 在役 |
 | `dc_transfer` | `dc_transfer.py` | 2 | 在役 |
@@ -199,6 +200,14 @@
 |---|---|---|---|---|
 | `inbound_sources.index` | GET | `/admin/inbound-sources` | 平台超管 |  |
 | `inbound_sources.register` | POST | `/admin/inbound-sources/register` | 平台超管 |  |
+
+### `internal_receive`
+
+| endpoint | 方法 | 规则 | 鉴权 | 明细 |
+|---|---|---|---|---|
+| `internal_receive.form` | GET | `/internal-receive` | 权限点 | stock.internal_receive |
+| `internal_receive.preview` | POST | `/internal-receive/preview` | 权限点 | stock.internal_receive |
+| `internal_receive.submit` | POST | `/internal-receive/submit` | 权限点 | stock.internal_receive |
 
 ### `item_routing`
 
@@ -444,29 +453,29 @@
 
 ## 3. 数据层
 
-- `WAREHOUSE_SCHEMA_VERSION = 9`（改 ALTER 块须 bump，见 ARCHITECTURE.md §4）
-- 表 77 张：
+- `WAREHOUSE_SCHEMA_VERSION = 10`（改 ALTER 块须 bump，见 ARCHITECTURE.md §4）
+- 表 78 张：
 
 - `adjustment_requests` · `agent_tokens` · `approval_policies` · `audit_log`
 - `bot_agent_config` · `canonical_categories` · `canonical_claim_requests` · `canonical_conflicts`
 - `canonical_item_aliases` · `canonical_items` · `canonical_publish_event_items` · `canonical_publish_event_warehouses`
 - `canonical_publish_events` · `categories` · `daily_revenue` · `document_write_keys`
 - `feedback_comments` · `feedback_delivery_receipts` · `feedback_tickets` · `forecast_runs`
-- `ic_recipe_items` · `ic_recipes` · `inbound_source_lines` · `item_loss_ledger`
-- `item_publish_event_items` · `item_publish_event_warehouses` · `item_publish_events` · `items`
-- `login_throttle` · `mcp_policy_bindings` · `mcp_policy_presets` · `notification_prefs`
-- `notifications` · `outbound_requests` · `owner_approvals` · `permission_routes`
-- `permissions` · `procurement_cache` · `procurement_config` · `product_bom`
-- `production_run_items` · `production_runs` · `products` · `purchase_order_lines`
-- `purchase_orders` · `recipe_items` · `recipe_publish_event_warehouses` · `recipe_publish_events`
-- `recipe_sop_bindings` · `recipe_trial_batches` · `recipe_versions` · `recipe_versions_new`
-- `recipes` · `replenishment_config` · `restock_requests` · `role_permissions`
-- `roles` · `shipping_rules` · `stock_movements` · `stocktake_batches`
-- `stocktakes` · `store_inspection_feedback` · `store_order_cart_items` · `store_order_carts`
-- `store_order_deliveries` · `store_order_items` · `store_order_payment_proofs` · `store_order_receipts`
-- `store_order_status_history` · `store_orders` · `store_recipe_adoptions` · `suppliers`
-- `suppliers__wh` · `tenants` · `users` · `warehouse_users`
-- `warehouses`
+- `ic_recipe_items` · `ic_recipes` · `inbound_source_lines` · `internal_receive_requests`
+- `item_loss_ledger` · `item_publish_event_items` · `item_publish_event_warehouses` · `item_publish_events`
+- `items` · `login_throttle` · `mcp_policy_bindings` · `mcp_policy_presets`
+- `notification_prefs` · `notifications` · `outbound_requests` · `owner_approvals`
+- `permission_routes` · `permissions` · `procurement_cache` · `procurement_config`
+- `product_bom` · `production_run_items` · `production_runs` · `products`
+- `purchase_order_lines` · `purchase_orders` · `recipe_items` · `recipe_publish_event_warehouses`
+- `recipe_publish_events` · `recipe_sop_bindings` · `recipe_trial_batches` · `recipe_versions`
+- `recipe_versions_new` · `recipes` · `replenishment_config` · `restock_requests`
+- `role_permissions` · `roles` · `shipping_rules` · `stock_movements`
+- `stocktake_batches` · `stocktakes` · `store_inspection_feedback` · `store_order_cart_items`
+- `store_order_carts` · `store_order_deliveries` · `store_order_items` · `store_order_payment_proofs`
+- `store_order_receipts` · `store_order_status_history` · `store_orders` · `store_recipe_adoptions`
+- `suppliers` · `suppliers__wh` · `tenants` · `users`
+- `warehouse_users` · `warehouses`
 
 ## 4. MCP 工具域
 
@@ -475,7 +484,7 @@
 | `canonical` | 13 |
 | `consumption` | 2 |
 | `forecast` | 1 |
-| `inbound` | 3 |
+| `inbound` | 4 |
 | `inventory` | 4 |
 | `item_lifecycle` | 8 |
 | `outbound` | 3 |

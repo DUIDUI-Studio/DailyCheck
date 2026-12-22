@@ -3,8 +3,8 @@
     "bot_approved": 22,
     "canonical": 13,
     "external_subset": 19,
-    "runtime": 55,
-    "writes": 25
+    "runtime": 56,
+    "writes": 26
   },
   "generated_from": "mcp_server/protocol/registry.py",
   "notes": [
@@ -630,6 +630,213 @@
         "tests/test_mcp_registry.py::test_registered_tool_real_serialized_shape[purchase_receive]"
       ],
       "title": "Receive Purchase Arrival"
+    },
+    {
+      "access": {
+        "method": "POST",
+        "path": "/api/v1/internal-receive",
+        "path_enforcement": "handler",
+        "warehouse_scope": "warehouse in token scope; bound non-admin actor holds stock.internal_receive; exact path"
+      },
+      "bot_approved": false,
+      "compatibility": "preserved-input-description-and-TextContent-JSON",
+      "description": "Internal ordinary warehouse receipt on an independent path, permission and business-key domain. Requires a bound non-admin operator with stock.internal_receive on the target warehouse, explicit unit, mandatory internal doc_no/line_no, batch_code and purpose. Same key with identical content replays the original receipt across Web/MCP without another stock increment; conflicting content rejects. preview=true is side-effect-free.",
+      "domain": "inbound",
+      "external_subset": false,
+      "handler": "mcp_server.protocol.tools.inbound:internal_receive_impl",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "batch_code": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "doc_no": {
+            "description": "Stable internal document identity",
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "item_id": {
+            "type": "integer"
+          },
+          "line_no": {
+            "description": "Stable internal line identity",
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "manufacturer_lot": {
+            "description": "Only when evidenced; omitted/blank records unknown",
+            "maxLength": 128,
+            "type": "string"
+          },
+          "preview": {
+            "default": false,
+            "type": "boolean"
+          },
+          "purpose": {
+            "maxLength": 255,
+            "minLength": 1,
+            "type": "string"
+          },
+          "quantity": {
+            "exclusiveMinimum": 0,
+            "type": "number"
+          },
+          "unit": {
+            "description": "Base unit or item aux_unit; server verifies conversion",
+            "maxLength": 32,
+            "minLength": 1,
+            "type": "string"
+          },
+          "warehouse_code": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "warehouse_code",
+          "item_id",
+          "quantity",
+          "unit",
+          "doc_no",
+          "line_no",
+          "batch_code",
+          "purpose"
+        ],
+        "type": "object"
+      },
+      "mode": "write",
+      "name": "internal_receive",
+      "output_contract": {
+        "kind": "minimum-json-shape",
+        "schema": {
+          "properties": {
+            "after_quantity": {
+              "type": "number"
+            },
+            "applied": {
+              "type": "boolean"
+            },
+            "base_unit": {
+              "type": "string"
+            },
+            "batch_code": {
+              "type": "string"
+            },
+            "before_quantity": {
+              "type": "number"
+            },
+            "channel": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "created_at": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "created_by": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "doc_no": {
+              "type": "string"
+            },
+            "factor": {
+              "type": "number"
+            },
+            "id": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "input_quantity": {
+              "type": "number"
+            },
+            "item_id": {
+              "type": "integer"
+            },
+            "line_no": {
+              "type": "string"
+            },
+            "manufacturer_lot": {
+              "type": "string"
+            },
+            "movement_id": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "preview": {
+              "type": "boolean"
+            },
+            "purpose": {
+              "type": "string"
+            },
+            "quantity": {
+              "type": "number"
+            },
+            "replayed": {
+              "type": "boolean"
+            },
+            "rolled_back": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "status": {
+              "type": "string"
+            },
+            "unit": {
+              "type": "string"
+            },
+            "warehouse_code": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "item_id",
+            "quantity",
+            "warehouse_code",
+            "doc_no",
+            "line_no",
+            "input_quantity",
+            "factor",
+            "unit",
+            "base_unit",
+            "batch_code",
+            "manufacturer_lot",
+            "purpose",
+            "channel",
+            "created_by",
+            "movement_id",
+            "before_quantity",
+            "after_quantity",
+            "created_at",
+            "status",
+            "rolled_back",
+            "replayed",
+            "applied",
+            "preview"
+          ],
+          "type": "object"
+        }
+      },
+      "tests": [
+        "tests/test_mcp_registry.py::test_registered_tool_real_serialized_shape[internal_receive]"
+      ],
+      "title": "Receive Internal Ordinary Inbound"
     },
     {
       "access": {

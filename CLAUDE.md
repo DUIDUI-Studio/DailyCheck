@@ -134,11 +134,11 @@ docs/
   superpowers/             # 开发计划文档
 ```
 
-## MCP 服务器（55 个工具）
+## MCP 服务器（56 个工具）
 
 权威登记：`mcp_server/protocol/registry.py`；完整生成台账与实调输出契约见
 [`registry.md`](docs/integrations/dailycheck-mcp/registry.md) / `registry.json`。
-`python -m scripts.mcp_contracts --check` 校验55项与实现/生成文档，外部 `tools.json`
+`python -m scripts.mcp_contracts --check` 校验56项与实现/生成文档，外部 `tools.json`
 明确仅19项；Bot批准池仍22项，七项canonical写、品项生命周期写与 Gene 入库写禁止Bot执行。
 
 通过 Model Context Protocol 提供 AI Agent 数据访问能力。支持两种传输模式：
@@ -154,6 +154,7 @@ docs/
 | `restock_create` | 创建入库记录 |
 | `restock_list` | 列出入库记录 |
 | `purchase_receive` | 采购到货入账（源单行/批次/绑定操作者；同事务入账） |
+| `internal_receive` | 按仓按渠道内部普通入库（独立权限/键域；预览无副作用；同事务幂等） |
 | `outbound_create` | 创建出库申请（扣减库存） |
 | `outbound_list` | 列出出库申请 |
 | `outbound_rollback` | 回滚出库申请 |

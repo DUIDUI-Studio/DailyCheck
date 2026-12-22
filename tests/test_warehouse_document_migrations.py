@@ -65,8 +65,8 @@ def test_migration_old_and_historical_defaults(tmp_path, version):
             assert "WHERE doc_no IS NOT NULL AND line_no IS NOT NULL" in sql
             assert "COLLATE BINARY" in sql
     backups = list((tmp_path / "backups/migrations").glob("*.db"))
-    # v6→7, v7→8, v8→9 (+ baseline jump when version < 6)
-    assert len(backups) == (4 if version < 6 else 3)
+    # v6→7, v7→8, v8→9, v9→10 (+ baseline jump when version < 6)
+    assert len(backups) == (5 if version < 6 else 4)
     for backup in backups:
         with sqlite3.connect(backup) as conn:
             assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
@@ -131,7 +131,7 @@ def test_migration_race_symlink_and_target_isolation(tmp_path):
     ]
     for worker in workers:
         worker.start()
-    assert [queue.get(timeout=25) for _ in workers] == [9, 9]
+    assert [queue.get(timeout=25) for _ in workers] == [10, 10]
     for worker in workers:
         worker.join(timeout=10)
         assert worker.exitcode == 0
@@ -231,7 +231,7 @@ def test_target_master_future_missing_schema_cli(tmp_path, monkeypatch):
     wrong = tmp_path / "wrong.db"
     with sqlite3.connect(wrong) as conn:
         conn.execute("CREATE TABLE arbitrary(x)")
-    future = legacy(tmp_path / "future.db", 10)
+    future = legacy(tmp_path / "future.db", 11)
     for path in (master, missing, wrong, future):
         for command in ("status", "up"):
             result = subprocess.run(
@@ -244,7 +244,7 @@ def test_target_master_future_missing_schema_cli(tmp_path, monkeypatch):
     with sqlite3.connect(master) as conn:
         assert list(conn.iterdump()) == original
         assert conn.execute("PRAGMA user_version").fetchone()[0] == 7
-    assert snapshot(future)[0] == 10
+    assert snapshot(future)[0] == 11
     from migrations.feedback_receipts import registered_up as master_feedback_receipts_up
     from migrations.inulin_fulfillment_correction import registered_up as master_correction_up
     from migrations.mcp_policy_presets import registered_up as master_mcp_policy_presets_up
@@ -261,9 +261,9 @@ def test_target_master_future_missing_schema_cli(tmp_path, monkeypatch):
     assert all(m[2] is not up_document_lines for m in MIGRATIONS)
     assert all(m[2] is not master_order_changes_up for m in WAREHOUSE_MIGRATIONS)
     assert all(m[2] not in (master_mcp_policy_presets_up, master_routing_stockout_up, master_correction_up) for m in WAREHOUSE_MIGRATIONS)
-    assert db.WAREHOUSE_SCHEMA_VERSION == 9
+    assert db.WAREHOUSE_SCHEMA_VERSION == 10
     assert WAREHOUSE_MIGRATIONS[0][0] == 7
-    assert WAREHOUSE_MIGRATIONS[-1][0] == 9
+    assert WAREHOUSE_MIGRATIONS[-1][0] == 10
     assert "doc_no" not in db.WAREHOUSE_SCHEMA and "document_write_keys" not in db.WAREHOUSE_SCHEMA
 
 

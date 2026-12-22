@@ -1867,7 +1867,8 @@ def init_warehouse_db(db_path: Path, seed_categories=None) -> None:
 #   v7 → document line identity/conversion and permanent write journal (#87)
 #   v8 → production run and ingredient measurement snapshots (#53)
 #   v9 → restock receipt operator/batch for Gene purchase receive (#71)
-WAREHOUSE_SCHEMA_VERSION = 9
+#   v10 → isolated internal ordinary receive table and journal direction (issue #109)
+WAREHOUSE_SCHEMA_VERSION = 10
 
 
 def migrate_warehouse_db_columns(db_path: Path) -> None:
@@ -2127,3 +2128,103 @@ def migrate_warehouse_document_columns(conn: sqlite3.Connection) -> None:
     found = conn.execute("SELECT sql FROM sqlite_master WHERE name='document_write_keys'").fetchone()
     if normalize(found[0]) != normalize(journal_sql):
         raise RuntimeError("incompatible document journal")
+
+
+def migrate_warehouse_internal_receive_columns(conn: sqlite3.Connection) -> None:
+    """Registered v10 helper; caller owns transaction and version stamp.
+
+    Rebuilds the journal only to widen its direction CHECK, preserving every
+    v7/v8/v9 row, BINARY collation, primary key and request uniqueness guard.
+    """
+    def normalize(value):
+        return (
+            "".join(value.split())
+            .replace("IFNOTEXISTS", "")
+            .replace('"document_write_keys"', "document_write_keys")
+        )
+
+    journal_sql = """CREATE TABLE document_write_keys (
+        direction TEXT NOT NULL CHECK(direction IN ('outbound','restock','internal_receive')),
+        doc_no TEXT COLLATE BINARY NOT NULL,
+        line_no TEXT COLLATE BINARY NOT NULL,
+        request_id INTEGER NOT NULL,
+        item_id INTEGER NOT NULL,
+        input_quantity TEXT NOT NULL,
+        factor TEXT NOT NULL,
+        effective_quantity TEXT NOT NULL,
+        reason TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        PRIMARY KEY(direction,doc_no,line_no),
+        UNIQUE(direction,request_id)
+    )"""
+    found = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type='table' AND name='document_write_keys'"
+    ).fetchone()
+    if found is None:
+        raise RuntimeError("incompatible document journal")
+    if normalize(found[0]) != normalize(journal_sql):
+        expected_old = journal_sql.replace(",'internal_receive'", "")
+        if normalize(found[0]) != normalize(expected_old):
+            raise RuntimeError("incompatible document journal")
+        conn.execute("DROP TABLE IF EXISTS document_write_keys_v10")
+        conn.execute(journal_sql.replace("document_write_keys (", "document_write_keys_v10 ("))
+        conn.execute(
+            """INSERT INTO document_write_keys_v10
+               (direction,doc_no,line_no,request_id,item_id,input_quantity,factor,
+                effective_quantity,reason,created_at)
+               SELECT direction,doc_no,line_no,request_id,item_id,input_quantity,factor,
+                      effective_quantity,reason,created_at FROM document_write_keys"""
+        )
+        conn.execute("DROP TABLE document_write_keys")
+        conn.execute("ALTER TABLE document_write_keys_v10 RENAME TO document_write_keys")
+    after = conn.execute(
+        "SELECT sql FROM sqlite_schema WHERE type='table' AND name='document_write_keys'"
+    ).fetchone()
+    if after is None or normalize(after[0]) != normalize(journal_sql):
+        raise RuntimeError("incompatible document journal")
+
+    table_sql = """CREATE TABLE internal_receive_requests (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        item_id INTEGER NOT NULL,
+        requested_quantity REAL NOT NULL,
+        reason TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT '入库',
+        created_at TEXT NOT NULL,
+        doc_no TEXT COLLATE BINARY NOT NULL,
+        line_no TEXT COLLATE BINARY NOT NULL,
+        input_quantity TEXT NOT NULL,
+        factor TEXT NOT NULL DEFAULT '1',
+        batch_code TEXT NOT NULL,
+        manufacturer_lot TEXT NOT NULL,
+        created_by INTEGER NOT NULL,
+        channel TEXT NOT NULL CHECK(channel IN ('web','mcp')),
+        unit TEXT NOT NULL,
+        base_unit TEXT NOT NULL,
+        movement_id INTEGER NOT NULL,
+        before_quantity REAL NOT NULL,
+        after_quantity REAL NOT NULL,
+        FOREIGN KEY (item_id) REFERENCES items(id)
+    )"""
+    table = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type='table' AND name='internal_receive_requests'"
+    ).fetchone()
+    if table is None:
+        conn.execute(table_sql)
+    elif normalize(table[0]) != normalize(table_sql):
+        raise RuntimeError("incompatible internal receive table")
+    index_sql = (
+        "CREATE UNIQUE INDEX uq_internal_receive_document_line "
+        "ON internal_receive_requests (doc_no COLLATE BINARY,line_no COLLATE BINARY)"
+    )
+    index = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type='index' AND name='uq_internal_receive_document_line'"
+    ).fetchone()
+    if index is None:
+        conn.execute(index_sql)
+    elif normalize(index[0]) != normalize(index_sql):
+        raise RuntimeError("incompatible internal receive index")
+    found = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type='index' AND name='uq_internal_receive_document_line'"
+    ).fetchone()
+    if normalize(found[0]) != normalize(index_sql):
+        raise RuntimeError("incompatible internal receive index")

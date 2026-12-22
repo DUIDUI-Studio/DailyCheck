@@ -108,7 +108,7 @@ def downgrade(path: Path, target: int) -> None:
         if target == 6 and version >= 7:
             with closing(connect_existing(path)) as conn:
                 WAREHOUSE_MIGRATIONS[0][3](conn)
-        allowed = {(8, 7), (9, 8)}
+        allowed = {(8, 7), (9, 8), (10, 9)}
         if (version, target) not in allowed:
             raise RuntimeError("unsupported warehouse downgrade")
         backup(path, version, target)
@@ -116,8 +116,8 @@ def downgrade(path: Path, target: int) -> None:
             conn.execute("BEGIN IMMEDIATE")
             if conn.execute("PRAGMA user_version").fetchone()[0] != version:
                 raise RuntimeError("warehouse version changed during migration")
-            # v9→8 uses restock receipt down; v8→7 uses production snapshot down.
-            stage = 2 if version == 9 else 1
+            # Each downgrade runs only its own additive/restamp-safe down step.
+            stage = {10: 3, 9: 2, 8: 1}[version]
             WAREHOUSE_MIGRATIONS[stage][3](conn)
             conn.execute(f"PRAGMA user_version={target}")
 

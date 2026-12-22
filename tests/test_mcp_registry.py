@@ -44,9 +44,9 @@ ORDER_CHANGE_NEW_TOOLS = ORDER_CHANGE_READS | {"store_order_change_withdraw"}
 def test_registry_matches_every_implementation_and_dispatch():
     mcp_contracts.validate_implementation_set()
     names = {entry.name for entry in registry.REGISTRY}
-    assert len(names) == len(registry.REGISTRY) == 55
+    assert len(names) == len(registry.REGISTRY) == 56
     assert {tool.name for tool in get_tools()} == set(server._tool_map) == set(LEGACY_NAMES)
-    assert len(LEGACY_NAMES) == 50
+    assert len(LEGACY_NAMES) == 51
     assert names - set(LEGACY_NAMES) == ROUTING | {"wms_document_lines", "production_consumption"}
     assert server._tool_map == registry.get_handlers()
     order_writes = {
@@ -63,7 +63,7 @@ def test_registry_matches_every_implementation_and_dispatch():
     lifecycle_writes = lifecycle_tools - {
         "item_lifecycle_list", "item_lifecycle_detail",
     }
-    inbound_gene_writes = {"purchase_receive"}
+    inbound_gene_writes = {"purchase_receive", "internal_receive"}
     assert {e.name for e in registry.REGISTRY if not e.bot_approved} == (
         CANONICAL_WRITES | WMS_READS | ROUTING | order_writes | ORDER_CHANGE_READS
         | order_shipment_export | lifecycle_tools
@@ -359,6 +359,11 @@ def test_registered_tool_real_serialized_shape(contract_env, name, monkeypatch):
             'warehouse_code': 'wh_a', 'item_id': 1, 'quantity': 2,
             'doc_no': 'po:SYN-1', 'line_no': '1', 'batch_code': 'B1', 'actor_id': 1,
         },
+        'internal_receive': {
+            'warehouse_code': 'wh_a', 'item_id': 1, 'quantity': 2, 'unit': '件',
+            'doc_no': 'internal:SYN-1', 'line_no': '1', 'batch_code': 'B1',
+            'purpose': '内部调拨前整理',
+        },
     }
     lifecycle_payloads = {
         'item_lifecycle_list': {
@@ -430,6 +435,16 @@ def test_registered_tool_real_serialized_shape(contract_env, name, monkeypatch):
         'factor': 1, 'status': '入库', 'rolled_back': None,
         'replayed': False, 'applied': True, 'batch_code': 'B1', 'created_by': 1,
     }
+    internal_payload = {
+        'id': 1, 'item_id': 1, 'quantity': 2.0, 'warehouse_code': 'wh_a',
+        'doc_no': 'internal:SYN-1', 'line_no': '1', 'input_quantity': 2,
+        'factor': 1, 'unit': '件', 'base_unit': '件', 'batch_code': 'B1',
+        'manufacturer_lot': 'unknown', 'purpose': '内部调拨前整理',
+        'channel': 'mcp', 'created_by': 1, 'movement_id': 1,
+        'before_quantity': 100.0, 'after_quantity': 102.0,
+        'created_at': '2026-12-22 10:00:00', 'status': '入库', 'rolled_back': None,
+        'replayed': False, 'applied': True, 'preview': False,
+    }
     if name == 'store_order_shipment_export':
         import mcp_server.protocol.tools.store_order as store_order_tools
         export_payload = {
@@ -485,6 +500,18 @@ def test_registered_tool_real_serialized_shape(contract_env, name, monkeypatch):
             lambda args, ctx=None: purchase_payload,
         )
         monkeypatch.setitem(server._tool_map, name, lambda args: purchase_payload)
+    if name == 'internal_receive':
+        import mcp_server.protocol.tools.inbound as inbound_tools
+        import mcp_server.service.internal_receive as internal_svc
+        monkeypatch.setattr(
+            internal_svc, 'receive_internal',
+            lambda *a, **k: internal_payload,
+        )
+        monkeypatch.setattr(
+            inbound_tools, 'internal_receive_impl',
+            lambda args, ctx=None: internal_payload,
+        )
+        monkeypatch.setitem(server._tool_map, name, lambda args: internal_payload)
     if name == 'canonical_claim':
         with sqlite3.connect(path / 'wh_a.db') as conn:
             conn.execute('UPDATE items SET canonical_id=NULL WHERE id=1')
@@ -589,7 +616,7 @@ def test_documented_health_auth_and_db_status_use_actual_app(registry_db, monkey
 
 
 @pytest.mark.parametrize('old,new', [
-    ('实时 55 项', '合计 27 项'),
+    ('实时 56 项', '合计 27 项'),
     ('`store_order_list` / `store_order_detail`', '未说明订单范围'),
     ('[完整工具台账](./registry.md)', '没有权威台账链接'),
 ])

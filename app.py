@@ -113,6 +113,7 @@ def create_app() -> Flask:
     from blueprints.item_routing import bp as item_routing_bp
     from blueprints.items import bp as items_bp
     from blueprints.notifications import bp as notifications_bp
+    from blueprints.internal_receive import bp as internal_receive_bp
     from blueprints.ops import bp as ops_bp
     from blueprints.outbound import bp as outbound_bp
     from blueprints.owner_approvals import bp as owner_approvals_bp
@@ -147,6 +148,7 @@ def create_app() -> Flask:
     app.register_blueprint(inbound_sources_bp)
     app.register_blueprint(admin_suppliers_bp)
     app.register_blueprint(gene_procurement_bp)
+    app.register_blueprint(internal_receive_bp)
     app.register_blueprint(bot_admin_bp)
     app.register_blueprint(canonical_bp)
     app.register_blueprint(store_ordering_bp)

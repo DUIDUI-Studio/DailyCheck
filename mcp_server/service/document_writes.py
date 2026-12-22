@@ -56,7 +56,7 @@ def identity(value, name, limit, byte_limit):
 
 
 def positive_number(value, name):
-    if type(value) not in (int, float):
+    if type(value) not in (int, float, Decimal):
         raise ValidationError(f"invalid_{name}")
     try:
         number = Decimal(str(value))
@@ -149,7 +149,7 @@ def journal(conn, direction, payload):
     ).fetchone()
 
 
-def replay(conn, direction, payload, key):
+def replay(conn, direction, payload, key, *, extra_check=None):
     snapshot = (key["item_id"], key["input_quantity"], key["factor"], key["effective_quantity"])
     if snapshot != payload.snapshot:
         raise WriteError("document_conflict", "document_line_payload_mismatch")
@@ -182,6 +182,8 @@ def replay(conn, direction, payload, key):
         if payload.created_by is not None:
             if row_by is None or int(row_by) != int(payload.created_by):
                 raise WriteError("document_conflict", "document_line_payload_mismatch")
+    if extra_check is not None:
+        extra_check(row)
     return row
 
 
@@ -190,7 +192,7 @@ def json_number(canonical_text):
     return float(canonical_text) if "." in canonical_text else int(canonical_text)
 
 
-def result(row, direction, warehouse_code, replayed):
+def result(row, direction, warehouse_code, replayed, *, extra_fields=None):
     keys = set(row.keys())
     out = {
         "id": row["id"],
@@ -210,10 +212,15 @@ def result(row, direction, warehouse_code, replayed):
         out["batch_code"] = row["batch_code"]
     if "created_by" in keys:
         out["created_by"] = row["created_by"]
+    if extra_fields is not None:
+        out.update(extra_fields(row, direction, warehouse_code, replayed))
     return out
 
 
-def create(direction, payload, warehouse_code, wh, reason, connection, writer):
+def create(
+    direction, payload, warehouse_code, wh, reason, connection, writer,
+    *, extra_check=None, extra_fields=None,
+):
     """Acquire SQLite's cross-process lock before reading any mutable state."""
     try:
         with connection(wh["db_path"]) as conn:
@@ -222,7 +229,7 @@ def create(direction, payload, warehouse_code, wh, reason, connection, writer):
                 conn.execute("BEGIN IMMEDIATE")
                 key = journal(conn, direction, payload)
                 if key is not None:
-                    row = replay(conn, direction, payload, key)
+                    row = replay(conn, direction, payload, key, extra_check=extra_check)
                     replayed = True
                 else:
                     stock = conn.execute(
@@ -265,7 +272,7 @@ def create(direction, payload, warehouse_code, wh, reason, connection, writer):
                     key = journal(conn, direction, payload)
                     if key is None:
                         raise exc
-                    row = replay(conn, direction, payload, key)
+                    row = replay(conn, direction, payload, key, extra_check=extra_check)
                     replayed = True
                     conn.commit()
                 except BaseException:
@@ -279,7 +286,9 @@ def create(direction, payload, warehouse_code, wh, reason, connection, writer):
             except BaseException:
                 conn.rollback()
                 raise
-            return result(row, direction, warehouse_code, replayed)
+            return result(
+                row, direction, warehouse_code, replayed, extra_fields=extra_fields,
+            )
     except sqlite3.OperationalError as exc:
         if "locked" in str(exc) or "busy" in str(exc):
             raise WriteError(
