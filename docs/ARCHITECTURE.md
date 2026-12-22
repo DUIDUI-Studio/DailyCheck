@@ -1403,7 +1403,7 @@ Linux/root check1 还要求候选父目录及其祖先均由 root 持有、组�
 无可用隔离目录直接失败。
 `test_verify_pytest_boundary.py` 以真实父级持锁、受控 state 内 TMPDIR 和子进程验证路径隔离、
 安全守卫、权限/FD 隔离及目录清理，不通过跳过测试或放宽 shadow 路径检查消除新增失败。
-合成 repo 的 `scripts/` 只读链接到源 checkout 的常规 `scripts` 包，模拟真实仓库包解析并保持测试目录与状态隔离。
+合成 repo 的 `scripts/` 是排除缓存与产物的独立实体副本（保留与源树一致的常规 `scripts` 包完整导入行为，不链接源树）；合成子进程先由该副本加载 pytest 插件，代表源用例在插入 `SOURCE_ROOT` 前清除 `scripts` 包缓存，使其按固定 authority 从源 checkout 解析 `scripts`。
 
 compare 证明只使用 `ahead` 与精确 B/base/merge-base，测试记录完整查询，不能由分页归一化掩盖差异。
 请求固定 `?per_page=1&page=2` 以避开首分页 files/patch；缺失或无效 metadata 仍拒绝，无回退请求。

@@ -116,8 +116,15 @@ def _case(tmp_path, mode="representatives", dirty=True, *, tmp_in_state=False):
     base = tmp_path
     repo = base / "repo"
     (repo / "tests").mkdir(parents=True)
-    # Match repo's regular scripts package so child pytest imports source scripts, not a namespace copy.
-    (repo / "scripts").symlink_to(ROOT / "scripts")
+    shutil.copytree(
+        ROOT / "scripts",
+        repo / "scripts",
+        ignore=shutil.ignore_patterns(
+            "__pycache__", "*.py[cod]", ".pytest_cache", ".ruff_cache", ".mypy_cache",
+            ".coverage", "htmlcov", "*.log", "*.tmp",
+        ),
+        symlinks=False,
+    )
     shutil.copy2(ROOT / "tests/known_failures.txt", repo / "tests/known_failures.txt")
     for name in ("tmp", "clean-home", "parent-state"):
         (base / name).mkdir()
@@ -131,8 +138,11 @@ def _case(tmp_path, mode="representatives", dirty=True, *, tmp_in_state=False):
         '#!/bin/bash\nset -uo pipefail\n'
         + f'REPO_ROOT={str(repo)!r}\nDC_PYTHON_BIN={sys.executable!r}\nVERIFY_TMP_DIR={str(base)!r}\n'
         + seam + '\n_verify_check1_pytest\n')
-    observations = f'''import json, os, shutil, time
+    observations = f'''import json, os, shutil, sys, time
 from pathlib import Path
+# Representative source tests import from SOURCE_ROOT; drop the synthetic repo's package cache first.
+for _name in [n for n in sys.modules if n == 'scripts' or n.startswith('scripts.')]:
+    sys.modules.pop(_name, None)
 BASE=Path({str(base)!r})
 def test_observed_child():
     identities=json.loads((BASE/'authority.json').read_text())
