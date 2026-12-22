@@ -219,7 +219,7 @@ def result(row, direction, warehouse_code, replayed, *, extra_fields=None):
 
 def create(
     direction, payload, warehouse_code, wh, reason, connection, writer,
-    *, extra_check=None, extra_fields=None,
+    *, extra_check=None, extra_fields=None, resolver=None, retry_safe_key=None,
 ):
     """Acquire SQLite's cross-process lock before reading any mutable state."""
     try:
@@ -227,6 +227,8 @@ def create(
             conn.execute("PRAGMA busy_timeout=5000")
             try:
                 conn.execute("BEGIN IMMEDIATE")
+                if resolver is not None:
+                    payload = resolver(conn)
                 key = journal(conn, direction, payload)
                 if key is not None:
                     row = replay(conn, direction, payload, key, extra_check=extra_check)
@@ -264,7 +266,11 @@ def create(
                 conn.commit()
             except sqlite3.IntegrityError as exc:
                 conn.rollback()
-                if "UNIQUE constraint failed" not in str(exc) or payload.doc_no is None:
+                if (
+                    "UNIQUE constraint failed" not in str(exc)
+                    or payload is None
+                    or payload.doc_no is None
+                ):
                     raise
                 # A uniqueness race must be reconciled in a NEW transaction.
                 try:
@@ -291,8 +297,12 @@ def create(
             )
     except sqlite3.OperationalError as exc:
         if "locked" in str(exc) or "busy" in str(exc):
+            retry_safe = (
+                bool(retry_safe_key) if retry_safe_key is not None
+                else payload is not None and payload.doc_no is not None
+            )
             raise WriteError(
-                "database_busy", "database_busy", 503, retry_safe=payload.doc_no is not None
+                "database_busy", "database_busy", 503, retry_safe=retry_safe
             ) from None
         raise
 

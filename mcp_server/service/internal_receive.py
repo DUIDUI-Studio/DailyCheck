@@ -8,6 +8,7 @@ from __future__ import annotations
 from decimal import Decimal, InvalidOperation, localcontext
 from functools import partial
 from pathlib import Path
+from types import SimpleNamespace
 
 from access_packages import user_codes
 from blueprints import order_changes_pure as ocp
@@ -74,18 +75,31 @@ def _item_metadata(conn, item_id: int) -> dict:
     }
 
 
-def _payload(
+def _raw_request(
     *, item_id, quantity, unit, doc_no, line_no, batch_code, purpose,
-    manufacturer_lot, meta,
+    manufacturer_lot,
 ):
-    iid = item_id
-    if type(iid) is not int or iid <= 0:
+    if type(item_id) is not int or item_id <= 0:
         raise ValidationError("invalid_item_id")
     qty = _positive_decimal(quantity, "quantity")
-    source_unit = _text(unit, "unit", 32, 128)
-    batch = _text(batch_code, "batch_code", 128, 512)
-    purpose_text = _text(purpose, "purpose", 255, 1024)
-    lot = _text(manufacturer_lot, "manufacturer_lot", 128, 512, required=False, optional="unknown")
+    return {
+        "item_id": item_id,
+        "quantity": qty,
+        "input_quantity": documents.canonical(qty),
+        "unit": _text(unit, "unit", 32, 128),
+        "doc_no": documents.identity(doc_no, "doc_no", 128, 512),
+        "line_no": documents.identity(line_no, "line_no", 64, 256),
+        "batch_code": _text(batch_code, "batch_code", 128, 512),
+        "purpose": _text(purpose, "purpose", 255, 1024),
+        "manufacturer_lot": _text(
+            manufacturer_lot, "manufacturer_lot", 128, 512,
+            required=False, optional="unknown",
+        ),
+    }
+
+
+def _payload(raw, meta):
+    source_unit = raw["unit"]
     base_unit = meta["base_unit"]
     aux_rate_snapshot = None
     if source_unit == base_unit:
@@ -106,16 +120,59 @@ def _payload(
             context.prec = 34
             factor = Decimal(1) / rate_decimal
     payload = documents.validate(
-        iid, qty, purpose_text, doc_no, line_no, factor,
-        batch_code=batch, created_by=documents.OMITTED,
+        raw["item_id"], raw["quantity"], raw["purpose"], raw["doc_no"], raw["line_no"],
+        factor, batch_code=raw["batch_code"], created_by=documents.OMITTED,
     )
     return payload, {
         "unit": source_unit,
         "base_unit": base_unit,
-        "manufacturer_lot": lot,
-        "purpose": purpose_text,
+        "manufacturer_lot": raw["manufacturer_lot"],
+        "purpose": raw["purpose"],
+        "batch_code": raw["batch_code"],
         "aux_rate_snapshot": aux_rate_snapshot,
     }
+
+
+def _journal_key(conn, raw):
+    return documents.journal(
+        conn, DIRECTION,
+        SimpleNamespace(doc_no=raw["doc_no"], line_no=raw["line_no"]),
+    )
+
+
+def _replay_payload(conn, raw, key):
+    row = conn.execute(
+        "SELECT * FROM internal_receive_requests WHERE id=?", (key["request_id"],),
+    ).fetchone()
+    if row is None:
+        raise WriteError(
+            "document_line_deleted", "document_line_deleted",
+            request_id=key["request_id"], committed=True,
+        )
+    if (
+        key["item_id"] != raw["item_id"]
+        or key["input_quantity"] != raw["input_quantity"]
+        or key["reason"] != raw["purpose"]
+        or row["item_id"] != raw["item_id"]
+        or row["input_quantity"] != raw["input_quantity"]
+        or row["unit"] != raw["unit"]
+        or row["reason"] != raw["purpose"]
+        or row["batch_code"] != raw["batch_code"]
+        or row["manufacturer_lot"] != raw["manufacturer_lot"]
+    ):
+        raise WriteError("document_conflict", "document_line_payload_mismatch")
+    try:
+        factor = Decimal(row["factor"])
+    except InvalidOperation:
+        raise WriteError(
+            "document_line_state_conflict", "document_line_state_conflict",
+        ) from None
+    payload = documents.validate(
+        raw["item_id"], raw["quantity"], raw["purpose"], raw["doc_no"], raw["line_no"],
+        factor, batch_code=raw["batch_code"], created_by=documents.OMITTED,
+    )
+    documents.replay(conn, DIRECTION, payload, key)
+    return payload, row
 
 
 def _extra_check(expected):
@@ -125,6 +182,21 @@ def _extra_check(expected):
             or row["base_unit"] != expected["base_unit"]
             or row["manufacturer_lot"] != expected["manufacturer_lot"]
             or row["reason"] != expected["purpose"]
+            or row["batch_code"] != expected["batch_code"]
+        ):
+            raise WriteError("document_conflict", "document_line_payload_mismatch")
+
+    return check
+
+
+def _raw_extra_check(raw):
+    def check(row):
+        if (
+            row["item_id"] != raw["item_id"]
+            or row["unit"] != raw["unit"]
+            or row["reason"] != raw["purpose"]
+            or row["batch_code"] != raw["batch_code"]
+            or row["manufacturer_lot"] != raw["manufacturer_lot"]
         ):
             raise WriteError("document_conflict", "document_line_payload_mismatch")
 
@@ -179,18 +251,21 @@ def _preview(
     wh, code, *, item_id, quantity, unit, doc_no, line_no, batch_code, purpose,
     manufacturer_lot, base_dir,
 ):
+    raw = _raw_request(
+        item_id=item_id, quantity=quantity, unit=unit, doc_no=doc_no,
+        line_no=line_no, batch_code=batch_code, purpose=purpose,
+        manufacturer_lot=manufacturer_lot,
+    )
     with warehouse_connection(wh["db_path"], read_only=True, base_dir=base_dir) as conn:
-        meta = _item_metadata(conn, item_id)
-        payload, expected = _payload(
-            item_id=item_id, quantity=quantity, unit=unit, doc_no=doc_no,
-            line_no=line_no, batch_code=batch_code, purpose=purpose,
-            manufacturer_lot=manufacturer_lot, meta=meta,
-        )
+        key = _journal_key(conn, raw)
+        if key is not None:
+            _, row = _replay_payload(conn, raw, key)
+            return _shape_row(row, code, replayed=True, preview=True)
+        meta = _item_metadata(conn, raw["item_id"])
+        payload, expected = _payload(raw, meta)
         key = documents.journal(conn, DIRECTION, payload)
         if key is not None:
-            row = documents.replay(
-                conn, DIRECTION, payload, key, extra_check=_extra_check(expected),
-            )
+            _, row = _replay_payload(conn, raw, key)
             return _shape_row(row, code, replayed=True, preview=True)
         after = meta["quantity"] + payload.quantity
         return {
@@ -225,15 +300,15 @@ def _write(
     connection, wh, code, *, channel, actor_id, actor_username, item_id, quantity,
     unit, doc_no, line_no, batch_code, purpose, manufacturer_lot, base_dir,
 ):
-    with warehouse_connection(wh["db_path"], read_only=True, base_dir=base_dir) as conn:
-        meta = _item_metadata(conn, item_id)
-    payload, expected = _payload(
+    raw = _raw_request(
         item_id=item_id, quantity=quantity, unit=unit, doc_no=doc_no,
         line_no=line_no, batch_code=batch_code, purpose=purpose,
-        manufacturer_lot=manufacturer_lot, meta=meta,
+        manufacturer_lot=manufacturer_lot,
     )
+    state: dict = {}
 
     def writer(conn, item_id, quantity, reason, **kwargs):
+        expected = state["expected"]
         return _create_internal(
             conn, item_id, quantity, reason,
             doc_no=kwargs["doc_no"],
@@ -250,9 +325,26 @@ def _write(
             aux_rate_snapshot=expected["aux_rate_snapshot"],
         )
 
+    def resolver(conn):
+        key = _journal_key(conn, raw)
+        if key is not None:
+            payload, _ = _replay_payload(conn, raw, key)
+            return payload
+        meta = _item_metadata(conn, raw["item_id"])
+        payload, expected = _payload(raw, meta)
+        state["expected"] = expected
+        return payload
+
+    def extra_check(row):
+        if "expected" in state:
+            _extra_check(state["expected"])(row)
+        else:
+            _raw_extra_check(raw)(row)
+
     return documents.create(
-        DIRECTION, payload, code, wh, expected["purpose"], connection, writer,
-        extra_check=_extra_check(expected), extra_fields=_extra_fields,
+        DIRECTION, None, code, wh, raw["purpose"], connection, writer,
+        extra_check=extra_check, extra_fields=_extra_fields,
+        resolver=resolver, retry_safe_key=True,
     )
 
 

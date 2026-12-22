@@ -1,11 +1,12 @@
 """按仓按渠道内部普通入库：权限、身份、换算、幂等、冲突、回滚和旧流程隔离。"""
 from __future__ import annotations
 
+import asyncio
 import json
 import sqlite3
 import threading
 from concurrent.futures import ThreadPoolExecutor
-from decimal import Decimal
+from decimal import Decimal, localcontext
 from pathlib import Path
 
 import pytest
@@ -713,3 +714,384 @@ def test_old_generic_restock_key_isolation_status_delete_and_history(env):
     assert replay["replayed"] is True and replay["id"] == 1
     assert _state(path) == settled
     assert after_old_routes["internal_receive_requests"][0] == settled["internal_receive_requests"][0]
+
+
+def test_authorized_web_get_and_daily_navigation_visibility(env):
+    conn = _db(env["master_path"])
+    conn.execute(
+        "INSERT INTO warehouse_users (user_id, warehouse_id, role) VALUES (2, 1, 'staff')"
+    )
+    conn.commit()
+    conn.close()
+    client = env["client"]
+    _login(client, 2, 1)
+    page = client.get("/internal-receive")
+    assert page.status_code == 200
+    body = page.get_data(as_text=True)
+    assert "内部普通入库" in body
+    assert 'action="/internal-receive/submit"' in body or "/internal-receive" in body
+
+    for route in ("/dashboard", "/land"):
+        response = client.get(route)
+        assert response.status_code == 200
+        html = response.get_data(as_text=True)
+        assert 'href="/internal-receive"' in html, route
+        assert "内部普通入库" in html
+
+    _login(client, 5, 1)
+    assert client.get("/internal-receive").status_code == 403
+    for route in ("/dashboard", "/land"):
+        html = client.get(route).get_data(as_text=True)
+        assert 'href="/internal-receive"' not in html, route
+        assert "内部普通入库" not in html
+    assert client.post(
+        "/internal-receive/preview", data=_form(doc_no="internal:NOAUTH"),
+    ).status_code == 403
+    assert client.post(
+        "/internal-receive/submit", data=_form(doc_no="internal:NOAUTH"),
+    ).status_code == 403
+
+    _login(client, 1, 1)
+    assert client.get("/internal-receive").status_code == 403
+    for route in ("/dashboard", "/land"):
+        html = client.get(route).get_data(as_text=True)
+        assert 'href="/internal-receive"' not in html, route
+        assert "内部普通入库" not in html
+    assert client.post(
+        "/internal-receive/submit", data=_form(doc_no="internal:ADMIN-NO"),
+    ).status_code == 403
+
+
+def test_replay_uses_original_snapshot_when_item_inactive_or_conversion_changes(env):
+    path = env["paths"][WH_A]
+    client = env["client"]
+    _login(client, 2, 1)
+    form = _form(
+        doc_no="internal:REPLAY-1", line_no="1", quantity="24", unit="个",
+        batch_code="BATCH-R1", purpose="重放原始快照",
+    )
+    submitted = client.post("/internal-receive/submit", data=form)
+    assert submitted.status_code == 200
+    conn = _db(path)
+    receipt = conn.execute("SELECT * FROM internal_receive_requests").fetchone()
+    original_factor = receipt["factor"]
+    assert original_factor == "0.08333333333333333333333333333333333"
+    conn.execute("UPDATE items SET is_active=0 WHERE id=1")
+    conn.commit()
+    conn.close()
+
+    settled = _state(path)
+    args = _mcp_args(
+        doc_no="internal:REPLAY-1", line_no="1", quantity=24, unit="个",
+        batch_code="BATCH-R1", purpose="重放原始快照",
+    )
+
+    for route in ("/internal-receive/preview", "/internal-receive/submit"):
+        response = client.post(route, data=form)
+        assert response.status_code == 200, route
+        body = response.get_data(as_text=True)
+        assert "replayed=True" in body
+        assert "applied=False" in body
+        assert _state(path) == settled
+
+    replay = internal_receive_impl(dict(args), ctx=_ctx())
+    assert replay["replayed"] is True and replay["applied"] is False
+    assert replay["id"] == 1 and replay["movement_id"] == 1
+    assert replay["factor"] == pytest.approx(float(original_factor))
+    assert replay["before_quantity"] == 10.0 and replay["after_quantity"] == 12.0
+    assert replay["manufacturer_lot"] == "unknown"
+    assert _state(path) == settled
+
+    preview = internal_receive_impl({**args, "preview": True}, ctx=_ctx())
+    assert preview["preview"] is True and preview["replayed"] is True
+    assert preview["applied"] is False and preview["id"] == 1
+    assert _state(path) == settled
+
+    conflict_args = {**args, "quantity": 12}
+    with pytest.raises(WriteError) as exc:
+        internal_receive_impl(conflict_args, ctx=_ctx())
+    assert exc.value.code == "document_conflict"
+    with pytest.raises(WriteError) as exc:
+        internal_receive_impl({**conflict_args, "preview": True}, ctx=_ctx())
+    assert exc.value.code == "document_conflict"
+    for route in ("/internal-receive/preview", "/internal-receive/submit"):
+        response = client.post(route, data={**form, "quantity": "12"})
+        assert response.status_code == 409
+    assert _state(path) == settled
+
+    for ctx, message in (
+        (_ctx(actor=5), "forbidden_actor_permission"),
+        (_ctx(actor=1), "forbidden_admin_actor"),
+        (_ctx(warehouses=(WH_ISO,)), "forbidden_warehouse"),
+    ):
+        with pytest.raises(ForbiddenError) as exc:
+            internal_receive_impl(dict(args), ctx=ctx)
+        assert exc.value.message == message
+        with pytest.raises(ForbiddenError) as exc:
+            internal_receive_impl({**args, "preview": True}, ctx=ctx)
+        assert exc.value.message == message
+    assert _state(path) == settled
+
+    new_key = {**args, "doc_no": "internal:REPLAY-INACTIVE-NEW"}
+    with pytest.raises(ValidationError) as exc:
+        internal_receive_impl(new_key, ctx=_ctx())
+    assert exc.value.message == "item_inactive"
+    with pytest.raises(ValidationError) as exc:
+        internal_receive_impl({**new_key, "preview": True}, ctx=_ctx())
+    assert exc.value.message == "item_inactive"
+    response = client.post("/internal-receive/preview", data={**form, "doc_no": "internal:REPLAY-INACTIVE-NEW"})
+    assert response.status_code == 400
+    assert _state(path) == settled
+
+    conn = _db(path)
+    conn.execute("UPDATE items SET is_active=1, aux_rate=24 WHERE id=1")
+    conn.commit()
+    conn.close()
+    repriced_settled = _state(path)
+    replay_rate = internal_receive_impl(dict(args), ctx=_ctx())
+    assert replay_rate["replayed"] is True and replay_rate["id"] == 1
+    assert replay_rate["factor"] == pytest.approx(float(original_factor))
+    assert replay_rate["after_quantity"] == 12.0
+    assert _state(path) == repriced_settled
+
+    rate_form = {
+        **form, "doc_no": "internal:REPLAY-RATE-NEW", "line_no": "1",
+    }
+    assert client.post("/internal-receive/submit", data=rate_form).status_code == 200
+    conn = _db(path)
+    assert conn.execute("SELECT quantity FROM items WHERE id=1").fetchone()[0] == 13.0
+    rate_receipt = conn.execute(
+        "SELECT * FROM internal_receive_requests ORDER BY id DESC LIMIT 1"
+    ).fetchone()
+    assert rate_receipt["doc_no"] == "internal:REPLAY-RATE-NEW"
+    with localcontext() as context:
+        context.prec = 34
+        assert Decimal(rate_receipt["factor"]) == Decimal(1) / Decimal(24)
+    assert rate_receipt["after_quantity"] == 13.0
+    conn.execute("UPDATE items SET aux_unit='袋' WHERE id=1")
+    conn.commit()
+    conn.close()
+
+    unit_changed_settled = _state(path)
+    replay_unit = internal_receive_impl(dict(args), ctx=_ctx())
+    assert replay_unit["replayed"] is True and replay_unit["id"] == 1
+    assert replay_unit["factor"] == pytest.approx(float(original_factor))
+    assert replay_unit["after_quantity"] == 12.0
+    assert _state(path) == unit_changed_settled
+
+    bad_unit = _mcp_args(
+        doc_no="internal:REPLAY-BAD-UNIT", line_no="1", quantity=24, unit="个",
+        batch_code="BATCH-R1", purpose="新单严查当前单位",
+    )
+    with pytest.raises(ValidationError) as exc:
+        internal_receive_impl(bad_unit, ctx=_ctx())
+    assert exc.value.message == "invalid_unit"
+    response = client.post(
+        "/internal-receive/submit",
+        data={**form, "doc_no": "internal:REPLAY-BAD-UNIT"},
+    )
+    assert response.status_code == 400
+    assert _state(path) == unit_changed_settled
+
+
+def test_managed_token_route_level_internal_receive(env, monkeypatch):
+    asyncio.run(_exercise_managed_internal_receive(env, monkeypatch))
+
+
+async def _exercise_managed_internal_receive(env, monkeypatch):
+    import httpx
+
+    import access_packages as access
+    from mcp_server import main
+    from mcp_server.infra import access_log
+    from mcp_server.service.auth import authenticate
+
+    path = env["paths"][WH_A]
+    master = env["master"]
+    monkeypatch.setattr(
+        access_log, "_ACCESS_LOG_PATH", env["master_path"].parent / "access.log",
+    )
+    monkeypatch.delenv("DAILYCHECK_MCP_TOKEN", raising=False)
+    role_id = master.execute(
+        "SELECT id FROM roles WHERE code='custom_internal_receive' AND tenant_id=1"
+    ).fetchone()[0]
+
+    def configure(action, payload, request_id):
+        return access.change(
+            master, issuer=1, request_id=request_id, action=action, payload=payload,
+            expected=access.preview(master, 1, action, payload),
+        )
+
+    receipt, raw = configure(
+        "issue", {"actor_id": 4, "name": "synthetic internal token"}, "issue-internal-token",
+    )
+    scope = {
+        "role_id": role_id, "version": 1, "warehouse_id": 1,
+        "starts_at": "2025-01-01T00:00:00Z", "expires_at": "2039-01-01T00:00:00Z",
+    }
+    credential, _ = configure(
+        "bind",
+        {**scope, "kind": "agent", "subject_id": receipt["token_id"], "channel": "mcp"},
+        "bind-internal-credential",
+    )
+    ctx = authenticate(f"Bearer {raw}")
+    assert ctx is not None and ctx.managed_access
+    assert ctx.allowed_warehouses == [WH_A]
+    assert "stock.internal_receive" in ctx.permission_codes
+
+    args = {
+        "warehouse_code": WH_A, "item_id": 1, "quantity": 24, "unit": "个",
+        "doc_no": "internal:TOKEN-1", "line_no": "1", "batch_code": "BATCH-T1",
+        "purpose": "受管凭证内部入库",
+    }
+    initial = _state(path)
+    app = main._build_app()
+    headers = {
+        "Authorization": f"Bearer {raw}",
+        "Accept": "application/json, text/event-stream",
+    }
+    async with app.router.lifespan_context(app), httpx.AsyncClient(
+        base_url="http://127.0.0.1", transport=httpx.ASGITransport(app=app), headers=headers,
+    ) as client:
+        async def rpc(method, params, request_id):
+            response = await client.post("/api/mcp/", json={
+                "jsonrpc": "2.0", "id": request_id, "method": method, "params": params,
+            })
+            assert response.status_code == 200
+            return response.json()
+
+        tools = (await rpc("tools/list", {}, 1))["result"]["tools"]
+        assert "internal_receive" in {tool["name"] for tool in tools}
+        preview = await rpc("tools/call", {
+            "name": "internal_receive", "arguments": {**args, "preview": True},
+        }, 2)
+        preview_body = json.loads(preview["result"]["content"][0]["text"])
+        assert preview_body["preview"] is True
+        assert preview_body["applied"] is False and preview_body["replayed"] is False
+        assert _state(path) == initial
+
+        submitted = await rpc("tools/call", {
+            "name": "internal_receive", "arguments": args,
+        }, 3)
+        body = json.loads(submitted["result"]["content"][0]["text"])
+        assert body["applied"] is True and body["replayed"] is False
+        assert body["id"] == 1 and body["movement_id"] == 1
+        assert body["channel"] == "mcp" and body["created_by"] == 4
+        assert body["before_quantity"] == 10.0 and body["after_quantity"] == 12.0
+        settled = _state(path)
+        assert settled != initial
+
+        for i, extra in enumerate(({}, {"preview": True}), start=4):
+            replay = await rpc("tools/call", {
+                "name": "internal_receive", "arguments": {**args, **extra},
+            }, i)
+            replay_body = json.loads(replay["result"]["content"][0]["text"])
+            assert replay_body["replayed"] is True and replay_body["applied"] is False
+            assert replay_body["id"] == 1 and replay_body["movement_id"] == 1
+            assert replay_body["after_quantity"] == 12.0
+            assert _state(path) == settled
+
+        conflict = await rpc("tools/call", {
+            "name": "internal_receive", "arguments": {**args, "quantity": 12},
+        }, 6)
+        conflict_body = json.loads(conflict["result"]["content"][0]["text"])
+        assert conflict_body.get("error") == "document_conflict"
+        assert _state(path) == settled
+
+        spoof = await rpc("tools/call", {
+            "name": "internal_receive", "arguments": {**args, "actor_id": 2},
+        }, 7)
+        spoof_body = json.loads(spoof["result"]["content"][0]["text"])
+        assert spoof_body.get("message") == "forbidden_operator"
+        assert _state(path) == settled
+
+        actor_binding = master.execute(
+            """SELECT id, version FROM access_bindings
+               WHERE subject_kind='user' AND subject_id=4 AND warehouse_id=1
+                 AND channel='actor' AND withdrawn_at IS NULL"""
+        ).fetchone()
+        assert actor_binding is not None
+        withdraw = {"binding_id": actor_binding[0], "version": actor_binding[1]}
+        access.change(
+            master, issuer=1, request_id="withdraw-internal-actor", action="withdraw",
+            payload=withdraw, expected=access.preview(master, 1, "withdraw", withdraw),
+        )
+        denied = await rpc("tools/call", {
+            "name": "internal_receive", "arguments": args,
+        }, 8)
+        denied_body = json.loads(denied["result"]["content"][0]["text"])
+        assert denied_body.get("message") == "forbidden_actor_permission"
+        assert _state(path) == settled
+
+        withdraw_cred = {"binding_id": credential["binding_id"], "version": 1}
+        access.change(
+            master, issuer=1, request_id="withdraw-internal-credential", action="withdraw",
+            payload=withdraw_cred,
+            expected=access.preview(master, 1, "withdraw", withdraw_cred),
+        )
+        revoked = await client.post("/api/mcp/", json={
+            "jsonrpc": "2.0", "id": 9, "method": "tools/list", "params": {},
+        })
+        assert revoked.status_code == 401
+        assert _state(path) == settled
+    assert raw not in " ".join(
+        row[0] for row in master.execute("SELECT payload FROM access_changes")
+    )
+
+
+def test_warehouse_v9_v10_roundtrip_preserves_dedup_facts_and_replay(env):
+    from db import warehouse_migrate as runner
+
+    path = env["paths"][WH_A]
+    args = _mcp_args(
+        doc_no="internal:MIGRATE-1", line_no="1", quantity=2, unit="箱",
+        batch_code="BATCH-MIG", purpose="迁移保留去重事实",
+    )
+    first = internal_receive_impl(dict(args), ctx=_ctx())
+    assert first["applied"] is True and first["id"] == 1
+    facts = _state(path)
+
+    def version():
+        conn = _db(path)
+        try:
+            return conn.execute("PRAGMA user_version").fetchone()[0]
+        finally:
+            conn.close()
+
+    assert version() == 10
+    runner.downgrade(path, 9)
+    assert version() == 9
+    assert _state(path) == facts
+    conn = _db(path)
+    assert conn.execute("SELECT * FROM internal_receive_requests").fetchone()["id"] == 1
+    assert conn.execute(
+        "SELECT direction FROM document_write_keys"
+    ).fetchone()[0] == "internal_receive"
+    conn.close()
+    replay_v9 = internal_receive_impl(dict(args), ctx=_ctx())
+    assert replay_v9["replayed"] is True and replay_v9["after_quantity"] == 12.0
+    assert _state(path) == facts
+
+    runner.upgrade(path)
+    assert version() == 10
+    assert _state(path) == facts
+    replay_v10 = internal_receive_impl(dict(args), ctx=_ctx())
+    assert replay_v10["replayed"] is True and replay_v10["id"] == 1
+    assert _state(path) == facts
+
+    runner.downgrade(path, 9)
+    assert version() == 9
+    assert _state(path) == facts
+    runner.upgrade(path)
+    assert version() == 10
+    assert _state(path) == facts
+    replay_final = internal_receive_impl(dict(args), ctx=_ctx())
+    assert replay_final["replayed"] is True and replay_final["applied"] is False
+    assert replay_final["movement_id"] == 1 and replay_final["after_quantity"] == 12.0
+    assert _state(path) == facts
+
+    with pytest.raises(WriteError) as exc:
+        internal_receive_impl({**args, "batch_code": "BATCH-OTHER"}, ctx=_ctx())
+    assert exc.value.code == "document_conflict"
+    assert _state(path) == facts
+    assert first["factor"] == replay_final["factor"] == 1
