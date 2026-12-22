@@ -110,10 +110,10 @@ def create_app() -> Flask:
     from blueprints.gene_procurement import bp as gene_procurement_bp
     from blueprints.import_items import bp as import_items_bp
     from blueprints.inbound_sources import bp as inbound_sources_bp
+    from blueprints.internal_receive import bp as internal_receive_bp
     from blueprints.item_routing import bp as item_routing_bp
     from blueprints.items import bp as items_bp
     from blueprints.notifications import bp as notifications_bp
-    from blueprints.internal_receive import bp as internal_receive_bp
     from blueprints.ops import bp as ops_bp
     from blueprints.outbound import bp as outbound_bp
     from blueprints.owner_approvals import bp as owner_approvals_bp
