@@ -23,8 +23,8 @@ VERSION = 1
 # assignable through the dynamic package editor.
 WEB_CODES = frozenset({
     "procurement.po.manage", "procurement.source.register",
-    "procurement.cost.view", "stock.purchase_receive", "recipe.rd.edit",
-    "recipe.rd.approve",
+    "procurement.cost.view", "stock.purchase_receive", "stock.internal_receive",
+    "recipe.rd.edit", "recipe.rd.approve",
 })
 RD_READ_ENDPOINTS = frozenset({
     "recipe_cost.landing", "recipe_cost.ic_recipes_list", "recipe_cost.recipes_list",
@@ -41,13 +41,13 @@ RD_SCOPED_ACTIONS = {
 }
 
 MCP_CODES = frozenset({
-    "stock.purchase_receive", "stock.restock.view", "item.lifecycle.view", "item.lifecycle.create",
+    "stock.purchase_receive", "stock.internal_receive", "stock.restock.view", "item.lifecycle.view", "item.lifecycle.create",
     "item.lifecycle.update", "item.lifecycle.publish", "item.lifecycle.orderable",
     "item.lifecycle.cost.view", "item.lifecycle.cost.edit",
     "item.lifecycle.store_supply.view", "item.lifecycle.store_supply.edit",
 })
 ACTOR_CODES = frozenset({
-    "stock.purchase_receive", "item.lifecycle.view",
+    "stock.purchase_receive", "stock.internal_receive", "item.lifecycle.view",
     "item.lifecycle.cost.view", "item.lifecycle.cost.edit",
     "item.lifecycle.store_supply.view", "item.lifecycle.store_supply.edit",
     "item.lifecycle.create", "item.lifecycle.update",

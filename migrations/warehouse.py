@@ -138,8 +138,31 @@ def down_restock_receipt_fields(conn: sqlite3.Connection) -> None:
         raise RuntimeError("restock receipt schema missing")
 
 
+def up_internal_receive(conn: sqlite3.Connection) -> None:
+    from db import migrate_warehouse_internal_receive_columns
+
+    migrate_warehouse_internal_receive_columns(conn)
+
+
+def down_internal_receive(conn: sqlite3.Connection) -> None:
+    """Restamp-only rollback: retain the internal receipt facts and journal domain."""
+    tables = {
+        row[0] for row in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name='internal_receive_requests'"
+        )
+    }
+    if "internal_receive_requests" not in tables:
+        raise RuntimeError("internal receive schema missing")
+    sql = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type='table' AND name='document_write_keys'"
+    ).fetchone()[0]
+    if "internal_receive" not in sql:
+        raise RuntimeError("internal receive journal domain missing")
+
+
 WAREHOUSE_MIGRATIONS = [
     (7, "document line write contract", up_document_lines, down_document_lines),
     (8, "production measurement snapshots", up_production_snapshots, down_production_snapshots),
     (9, "restock receipt operator and batch", up_restock_receipt_fields, down_restock_receipt_fields),
+    (10, "internal ordinary receive isolation", up_internal_receive, down_internal_receive),
 ]

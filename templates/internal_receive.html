@@ -1,0 +1,47 @@
+{% extends "base.html" %}
+{% block title %}内部普通入库{% endblock %}
+{% block content %}
+<h2>内部普通入库</h2>
+<p class="muted">仅内部依据（非采购/调拨/盘点）；同仓同业务键重提复用原单，库存只加一次。预览不落账。</p>
+
+{% if error %}
+<p class="flash error" role="alert">{{ error.error }}：{{ error.message }}</p>
+{% endif %}
+
+<form method="post" action="{{ url_for('internal_receive.submit') }}">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <label>品项
+    <select name="item_id" required>
+      {% for it in items %}
+      <option value="{{ it['id'] }}" {% if result and result.item_id == it['id'] %}selected{% endif %}>
+        {{ it['sku'] }} · {{ it['name'] }} · 库存 {{ it['quantity'] }} {{ it['unit'] }}
+        {% if it['aux_unit'] %}（辅单位 {{ it['aux_unit'] }}，1 {{ it['unit'] }}={{ it['aux_rate'] }} {{ it['aux_unit'] }}）{% endif %}
+      </option>
+      {% endfor %}
+    </select>
+  </label>
+  <label>数量 <input name="quantity" type="number" step="any" min="0" required value="{{ result.input_quantity if result and result.input_quantity is not none else '' }}"></label>
+  <label>单位 <input name="unit" required placeholder="基础单位或已配置辅单位" value="{{ result.unit if result else '' }}"></label>
+  <label>内部单据号 doc_no <input name="doc_no" required maxlength="128" value="{{ result.doc_no if result else '' }}"></label>
+  <label>内部行号 line_no <input name="line_no" required maxlength="64" value="{{ result.line_no if result else '' }}"></label>
+  <label>批次 batch_code <input name="batch_code" required maxlength="128" value="{{ result.batch_code if result else '' }}"></label>
+  <label>用途 purpose <input name="purpose" required maxlength="255" value="{{ result.purpose if result else '' }}"></label>
+  <label>厂家批号 manufacturer_lot（无依据留空记 unknown） <input name="manufacturer_lot" maxlength="128" value="{{ result.manufacturer_lot if result and result.manufacturer_lot != 'unknown' else '' }}"></label>
+  <button type="submit">提交入库</button>
+  <button type="submit" formaction="{{ url_for('internal_receive.preview') }}">无副作用预览</button>
+</form>
+
+{% if result %}
+<h3>{% if result.preview %}预览结果（未落账）{% else %}入库结果{% endif %}</h3>
+<table>
+  <tr><th>单据</th><td>{{ result.doc_no }} / {{ result.line_no }}</td></tr>
+  <tr><th>品项</th><td>{{ result.item_id }} · {{ result.input_quantity }} {{ result.unit }} → {{ result.quantity }} {{ result.base_unit }}</td></tr>
+  <tr><th>系数</th><td>{{ result.factor }}</td></tr>
+  <tr><th>批次 / 批号 / 用途</th><td>{{ result.batch_code }} / {{ result.manufacturer_lot }} / {{ result.purpose }}</td></tr>
+  <tr><th>库存前后</th><td>{{ result.before_quantity }} → {{ result.after_quantity }}</td></tr>
+  <tr><th>操作者 / 渠道</th><td>{{ result.created_by or '—' }} / {{ result.channel or 'preview' }}</td></tr>
+  <tr><th>单号 / 流水</th><td>{{ result.id or '未落账' }} / {{ result.movement_id or '—' }}</td></tr>
+  <tr><th>状态</th><td>{{ result.status }}，replayed={{ result.replayed }}，applied={{ result.applied }}</td></tr>
+</table>
+{% endif %}
+{% endblock %}

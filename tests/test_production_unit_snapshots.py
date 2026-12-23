@@ -264,7 +264,11 @@ def test_migrate_restore_and_legacy_code_compatibility(logged_client, tmp_path):
     current = _seed_item(candidate_path, "现行原料", "罐", 20, 0)
     recipe = _seed_product_with_bom(candidate_path, "现行配方", [(current, 2)])
     _submit(client, recipe)
-    # v9 restock receipt (#71) only allows single-step restamp; walk 9→8→7.
+    # v10 internal receive (#109) and v9 restock receipt (#71) only allow
+    # single-step restamp; walk 10→9→8→7 without opening cross-level downgrade.
+    with pytest.raises(RuntimeError, match="unsupported warehouse downgrade"):
+        migration.downgrade(candidate_path, 8)
+    migration.downgrade(candidate_path, 9)
     migration.downgrade(candidate_path, 8)
     migration.downgrade(candidate_path, 7)
     with closing(sqlite3.connect(":memory:")) as attached:

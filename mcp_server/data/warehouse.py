@@ -142,6 +142,129 @@ def create_restock(
     return {"id": req_id, "movement_id": cur2.lastrowid}
 
 
+def create_internal_receive(
+    conn: sqlite3.Connection,
+    item_id: int,
+    quantity: float,
+    reason: str,
+    *,
+    doc_no: str,
+    line_no: str,
+    input_quantity: str,
+    factor: str,
+    batch_code: str,
+    manufacturer_lot: str,
+    created_by: int,
+    actor_username: str,
+    channel: str,
+    unit: str,
+    base_unit: str,
+    aux_rate_snapshot: str | None,
+) -> dict:
+    """Post an isolated internal ordinary receipt inside the caller transaction."""
+    import datetime
+    import json
+    from decimal import ROUND_HALF_EVEN, Decimal, localcontext
+
+    from mcp_server.infra.errors import ValidationError
+
+    if channel not in ("web", "mcp"):
+        raise ValidationError("invalid_channel")
+    item = conn.execute(
+        "SELECT quantity, unit, aux_unit, aux_rate, is_active FROM items WHERE id=?",
+        (item_id,),
+    ).fetchone()
+    if item is None:
+        raise ValidationError("item_not_found")
+    if not item["is_active"]:
+        raise ValidationError("item_inactive")
+    if item["unit"] != base_unit:
+        raise ValidationError("item_unit_changed")
+    if unit == base_unit:
+        if Decimal(factor) != Decimal(1):
+            raise ValidationError("invalid_factor")
+    else:
+        if unit != item["aux_unit"] or unit == base_unit:
+            raise ValidationError("invalid_unit")
+        rate = Decimal(str(item["aux_rate"])) if item["aux_rate"] else Decimal(0)
+        if rate <= 0 or aux_rate_snapshot is None or rate != Decimal(aux_rate_snapshot):
+            raise ValidationError("item_conversion_changed")
+        with localcontext() as context:
+            context.prec = max(34, len(input_quantity) + len(factor) + 8)
+            converted = (Decimal(input_quantity) * Decimal(factor)).quantize(
+                Decimal("0.01"), rounding=ROUND_HALF_EVEN,
+            )
+        if converted != Decimal(str(quantity)):
+            raise ValidationError("conversion_mismatch")
+    now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    before = float(item["quantity"])
+    after = before + float(quantity)
+    cur = conn.execute(
+        """INSERT INTO internal_receive_requests
+           (item_id, requested_quantity, reason, status, created_at, doc_no, line_no,
+            input_quantity, factor, batch_code, manufacturer_lot, created_by, channel,
+            unit, base_unit, movement_id, before_quantity, after_quantity)
+           VALUES (?, ?, ?, '入库', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)""",
+        (
+            item_id, quantity, reason, now, doc_no, line_no, input_quantity, factor,
+            batch_code, manufacturer_lot, created_by, channel, unit, base_unit,
+            before, after,
+        ),
+    )
+    req_id = int(cur.lastrowid)
+    conn.execute(
+        """INSERT INTO document_write_keys
+           (direction,doc_no,line_no,request_id,item_id,input_quantity,factor,
+            effective_quantity,reason,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)""",
+        ("internal_receive", doc_no, line_no, req_id, item_id, input_quantity, factor,
+         format(Decimal(str(quantity)), ".2f"), reason, now),
+    )
+    updated = conn.execute(
+        "UPDATE items SET quantity = quantity + ?, updated_at = ? WHERE id = ?",
+        (quantity, now, item_id),
+    )
+    if updated.rowcount != 1:
+        raise ValueError("item_stock_update_failed")
+    note = (
+        f"内部普通入库#{req_id} doc={doc_no} line={line_no} batch={batch_code} "
+        f"lot={manufacturer_lot} by={created_by} channel={channel}"
+    )
+    movement = conn.execute(
+        """INSERT INTO stock_movements (item_id, action, delta, note, created_at)
+           VALUES (?, '内部普通入库', ?, ?, ?)""",
+        (item_id, quantity, note, now),
+    )
+    movement_id = int(movement.lastrowid)
+    conn.execute(
+        "UPDATE internal_receive_requests SET movement_id=? WHERE id=?",
+        (movement_id, req_id),
+    )
+    detail = json.dumps({
+        "channel": channel,
+        "created_by": created_by,
+        "doc_no": doc_no,
+        "line_no": line_no,
+        "batch_code": batch_code,
+        "manufacturer_lot": manufacturer_lot,
+        "unit": unit,
+        "base_unit": base_unit,
+        "input_quantity": input_quantity,
+        "factor": factor,
+        "quantity": quantity,
+        "before_quantity": before,
+        "after_quantity": after,
+        "movement_id": movement_id,
+        "purpose": reason,
+    }, ensure_ascii=False, sort_keys=True)
+    conn.execute(
+        """INSERT INTO audit_log
+           (user_id, username, action, target_type, target_id, detail, created_at)
+           VALUES (?, ?, 'internal_receive.submit', 'internal_receive_request', ?, ?, ?)""",
+        (created_by, actor_username, req_id, detail, now),
+    )
+    return {"id": req_id, "movement_id": movement_id}
+
+
 def count_restock_movements(conn: sqlite3.Connection) -> int:
     """入库单总数（与 list_restock_movements 同一数据源）。"""
     row = conn.execute("SELECT COUNT(*) AS total FROM restock_requests").fetchone()
