@@ -9,6 +9,14 @@ responsibility, deployment, and owner red lines. Model selection follows only
 `~/.agents/skills/orca-model-routing/{SKILL.md,routing.json}`; the project model
 orchestration document has been retired by the Owner.
 
+## Lightweight change principle (owner decision)
+
+Prefer the everyday configuration in use and read it back before changing it.
+Fill real gaps with the smallest implementation and reuse existing capabilities.
+Do not add fields, mechanisms, migrations, or approval steps for hypothetical
+risks. Validate according to actual impact and reuse valid evidence from the same
+version. Preserve existing permissions and mandatory gates.
+
 ## Delivery lifecycle terminal state (global)
 
 The current GitHub release rules are in the opening section of
