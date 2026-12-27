@@ -181,7 +181,7 @@ def test_access_catalog_has_current_web_and_mcp_registrations(logged_client):
     assert result.status_code == 200
     data = result.json
     assert data["version"] == 1
-    assert len(data["mcp"]) == 55
+    assert len(data["mcp"]) == 56
     assert len(data["built_in_packages"]) == 14
     assert all(row["intent"] is not None for row in data["web"])
     for row in data["mcp"]:
@@ -196,4 +196,8 @@ def test_access_catalog_has_current_web_and_mcp_registrations(logged_client):
         assert all(row["intent"] == "platform" and "frozen gate" in row["exception"] for row in rows)
     names = [row["tool"] for row in data["mcp"]]
     assert "purchase_receive" in names
+    assert "internal_receive" in names
+    internal = next(row for row in data["mcp"] if row["tool"] == "internal_receive")
+    assert internal["codes"] == ["stock.internal_receive"]
+    assert internal["access"]["path"] == "/api/v1/internal-receive"
     assert not any("purchase_order" in name or "recipe" in name for name in names)

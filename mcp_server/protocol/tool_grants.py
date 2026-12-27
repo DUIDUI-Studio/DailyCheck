@@ -17,6 +17,7 @@ TOOL_GRANTS: dict[str, ToolGrant] = {
     'restock_create': ToolGrant(('stock.restock',), 'all'),
     'restock_list': ToolGrant(('stock.restock.view',), 'all'),
     'purchase_receive': ToolGrant(('stock.purchase_receive',), 'all'),
+    'internal_receive': ToolGrant(('stock.internal_receive',), 'all'),
     'item_forecast': ToolGrant(('forecast.view',), 'all'),
     'procurement_store': ToolGrant(('procurement.view',), 'all'),
     'procurement_hub': ToolGrant(('procurement.view',), 'all'),

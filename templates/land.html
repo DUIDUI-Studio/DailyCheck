@@ -13,6 +13,7 @@
    本页是移动端「更多」的唯一落点（<961px 侧边栏 display:none），因此每个模块
    必须列全该角色可见的**每一个**页面 —— 只链模块首屏会让 汇总/盘点/入库/出库
    这类二级页在移动端整页断链（v0.1 曾如此）。见 docs/2026-10-13-nav-modules.md §3。 #}
+{% set show_internal_receive = (not is_admin) and has_permission('stock.internal_receive') %}
 <div class="land-grid">
   <section class="land-card">
     <h3>总览</h3>
@@ -26,7 +27,7 @@
     </ul>
   </section>
 
-  {% if is_admin or is_storefront or is_distribution_center %}
+  {% if is_admin or is_storefront or is_distribution_center or show_internal_receive %}
   <section class="land-card">
     <h3>库存管理</h3>
     <p>{% if is_distribution_center and not is_admin %}外仓库存 / 出入库查询{% else %}库存查阅 / 盘点 / 入库 / 出库{% endif %}</p>
@@ -36,6 +37,9 @@
       <li><a href="{{ url_for('stocktake.stocktake_list') }}">库存盘点</a></li>
       <li><a href="{{ url_for('restock.restock_list') }}">入库记录</a></li>
       <li><a href="{{ url_for('outbound.outbound_list') }}">出库记录</a></li>
+      {% endif %}
+      {% if show_internal_receive %}
+      <li><a href="{{ url_for('internal_receive.form') }}">内部普通入库</a></li>
       {% endif %}
       {% if is_admin or is_distribution_center %}
       <li><a href="{{ url_for('wms.index') }}">外仓信息</a></li>

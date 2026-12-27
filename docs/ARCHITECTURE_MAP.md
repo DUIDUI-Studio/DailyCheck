@@ -12,8 +12,8 @@
 
 ## 0. 一览
 
-- 蓝图 29 个（已装配 27 / 未装配 2）
-- 路由 **233** 条（按鉴权强度：平台超管 70 · 登录 58 · 权限点 55 · 角色 29 · 配送中心 11 · 公开 6 · Agent 令牌 3 · 任一权限 1）
+- 蓝图 30 个（已装配 28 / 未装配 2）
+- 路由 **236** 条（按鉴权强度：平台超管 70 · 权限点 58 · 登录 58 · 角色 29 · 配送中心 11 · 公开 6 · Agent 令牌 3 · 任一权限 1）
 - 数据表 **77** 张，`WAREHOUSE_SCHEMA_VERSION = 9`
 - MCP 工具域 12 个
 - ⚠️ 静态解析到但矩阵未登记的路由 5 条（见 §5）
@@ -44,6 +44,7 @@
 | `procurement` | `procurement.py` | 4 | 在役 |
 | `admin_suppliers` | `admin_suppliers.py` | 3 | 在役 |
 | `agent_tokens` | `agent_tokens.py` | 3 | 在役 |
+| `internal_receive` | `internal_receive.py` | 3 | 在役 |
 | `notifications` | `notifications.py` | 3 | 在役 |
 | `bot_admin` | `bot_admin.py` | 2 | 在役 |
 | `dc_transfer` | `dc_transfer.py` | 2 | 在役 |
@@ -199,6 +200,14 @@
 |---|---|---|---|---|
 | `inbound_sources.index` | GET | `/admin/inbound-sources` | 平台超管 |  |
 | `inbound_sources.register` | POST | `/admin/inbound-sources/register` | 平台超管 |  |
+
+### `internal_receive`
+
+| endpoint | 方法 | 规则 | 鉴权 | 明细 |
+|---|---|---|---|---|
+| `internal_receive.form` | GET | `/internal-receive` | 权限点 | stock.internal_receive |
+| `internal_receive.preview` | POST | `/internal-receive/preview` | 权限点 | stock.internal_receive |
+| `internal_receive.submit` | POST | `/internal-receive/submit` | 权限点 | stock.internal_receive |
 
 ### `item_routing`
 
@@ -475,7 +484,7 @@
 | `canonical` | 13 |
 | `consumption` | 2 |
 | `forecast` | 1 |
-| `inbound` | 3 |
+| `inbound` | 4 |
 | `inventory` | 4 |
 | `item_lifecycle` | 8 |
 | `outbound` | 3 |

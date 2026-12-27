@@ -57,6 +57,7 @@ PERMISSION_CATALOG: dict[str, dict[str, str]] = {
     "stock.adjust":            {"category": "stock",  "risk": "sensitive", "description": "库存调整单提交 / 回滚 / 删除"},
     "stock.restock":           {"category": "stock",  "risk": "sensitive", "description": "补货申请提交 / 状态跃迁 / 删除"},
     "stock.purchase_receive":  {"category": "stock",  "risk": "sensitive", "description": "采购到货专属入账（MCP/Web 日常入库；不含通用补货）"},
+    "stock.internal_receive":  {"category": "stock",  "risk": "sensitive", "description": "按仓按渠道的内部普通入库提交（不含采购/调拨/盘点/通用补货）"},
     # procurement.* —— Gene 供应商采购单与来源登记（不含审批/支付）
     "procurement.po.manage":       {"category": "procurement", "risk": "sensitive", "description": "供应商采购单：创建/修订草稿/提交/作废"},
     "procurement.source.register": {"category": "procurement", "risk": "sensitive", "description": "采购来源登记（WMS 镜像与纸质凭证；不含更正/跳过核验）"},
@@ -464,6 +465,10 @@ ROUTE_MATRIX: dict[str, str] = {
     # require_role 守卫（比 report.view 严 —— staff 无份，不迁移到权限点）。
     "reports.health": f"{ROLE_PREFIX}manager",
     "reports.health_export": f"{ROLE_PREFIX}manager",
+    # ---- internal_receive（按仓按渠道的内部普通入库，默认关闭；独立于采购/通用补货）----
+    "internal_receive.form": perm("stock.internal_receive"),
+    "internal_receive.preview": perm("stock.internal_receive"),
+    "internal_receive.submit": perm("stock.internal_receive"),
     # ---- restock ----
     "restock.restock_list": LOGIN,
     "restock.restock_start": LOGIN,
