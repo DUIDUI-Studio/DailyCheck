@@ -11,8 +11,7 @@ from mcp_server.service.purchase_receive import receive_purchase as svc_receive_
 PURCHASE_RECEIVE_PATH = "/api/v1/restock/receive"
 INTERNAL_RECEIVE_PATH = "/api/v1/internal-receive"
 _INTERNAL_RECEIVE_FIELDS = frozenset({
-    "warehouse_code", "item_id", "quantity", "unit", "doc_no", "line_no",
-    "batch_code", "purpose", "manufacturer_lot", "preview",
+    "warehouse_code", "item_id", "quantity", "unit", "batch_code", "purpose", "preview",
 })
 _INTERNAL_OPERATOR_FIELDS = frozenset({
     "actor_id", "actor", "operator", "operator_id", "created_by", "user_id", "user",
@@ -85,11 +84,8 @@ def internal_receive_impl(args: dict, *, ctx=None) -> dict:
         item_id=args.get("item_id"),
         quantity=args.get("quantity"),
         unit=args.get("unit"),
-        doc_no=args.get("doc_no"),
-        line_no=args.get("line_no"),
         batch_code=args.get("batch_code"),
         purpose=args.get("purpose"),
-        manufacturer_lot=args.get("manufacturer_lot"),
         preview=args.get("preview", False),
     )
 

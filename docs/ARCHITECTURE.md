@@ -2504,11 +2504,11 @@ flowchart LR
     Stamp --> Skip
 ```
 
-- **`WAREHOUSE_SCHEMA_VERSION = 10`**，改了 ALTER 块必须 bump。v9 为 Gene 采购到货回执字段 `restock_requests.created_by` / `batch_code`；v10 将 `document_write_keys` 的方向约束扩展到 `internal_receive`，并新增独立 `internal_receive_requests` 表（`doc_no`/`line_no` 业务键、单位快照、批次/厂家批号、用途、渠道、操作人、流水与前后余额、审计引用；无状态/删除入口）。
+- **`WAREHOUSE_SCHEMA_VERSION = 9`**，改了 ALTER 块必须 bump。v9 为 Gene 采购到货回执字段 `restock_requests.created_by` / `batch_code`。
 - **新增 items 列只加到 `migrate_warehouse_db_columns()`，不加进 `WAREHOUSE_SCHEMA`**（tests 断言 WAREHOUSE_SCHEMA 不含 is_orderable）。
 - **`init_master_db()`** 用 `fcntl.flock` 保护 gunicorn 多 worker 并发 ALTER。
 - **所有绕过 `get_warehouse_db()` 直连 sqlite3 的代码（CLI / 测试 / MCP）必须先调 migrate**。
-- **P0-6（2026-10-10 起）**：master.db 显式迁移走 `flask migrate status|up|down`（`migrations/__init__.py` 注册表 + `migrations_runner.py`，PRAGMA user_version 门控，每步前 sqlite3 backup API 热备到 `backups/migrations/`）。`init_master_db()` 幂等 ALTER 降级为兜底；**新 schema 变更一律加迁移条目**。回归 `tests/test_migration_runner.py`（9 用例）。当前 master 注册表到 **v13**（配方对象授权，包含 v12 的动态角色授权与 v11 的单行履约纠正及待对账收货保护）；仓库有独立的 v10 注册表（v9 采购回执、v10 内部普通入库）。
+- **P0-6（2026-10-10 起）**：master.db 显式迁移走 `flask migrate status|up|down`（`migrations/__init__.py` 注册表 + `migrations_runner.py`，PRAGMA user_version 门控，每步前 sqlite3 backup API 热备到 `backups/migrations/`）。`init_master_db()` 幂等 ALTER 降级为兜底；**新 schema 变更一律加迁移条目**。回归 `tests/test_migration_runner.py`（9 用例）。当前 master 注册表到 **v13**（配方对象授权，包含 v12 的动态角色授权与 v11 的单行履约纠正及待对账收货保护）；仓库有独立的 v8 注册表。
 
 ---
 
@@ -2521,15 +2521,8 @@ master 从 v7 显式升级时，v8 送达回执表先落库，随后以包含该
 统一 wrapper 校验既有文件/warehouse表/future版，realpath相邻 flock 保护 SQLite API热备
 （integrity_check，backups/migrations）及两阶段升级：旧幂等baseline最多stamp6，再由注册项
 在 BEGIN IMMEDIATE 中添加doc_no/line_no/input_quantity/factor、部分唯一索引和永久journal，
-同事务stamp7。v7失败全回滚；旧baseline可能留部分DDL，可重试补齐。旧 v7 迁移重入只接受
-经词法核对（保留引号内字面值与标识符边界，仅忽略引号外空白、可选 `IF NOT EXISTS` 及
-SQLite 重命名产生的表名引号）的完整原版 v7 journal（`outbound`/`restock`）或完整 v10
-journal（增加 `internal_receive`），核对列、方向 CHECK、BINARY 排序、主键与请求唯一性并
-保留既有事实；v10 其他结构校验共用同一严格比较，畸形字面量或结构拒绝且不改表、不放宽
-约束。v10 升级中间名 `document_write_keys_v10` 若已占用则无损拒绝，不删除或覆盖既有
-对象/数据，原结构、数据与版本保持不变。v7 down安全拒绝，
+同事务stamp7。v7失败全回滚；旧baseline可能留部分DDL，可重试补齐。v7 down安全拒绝，
 首选保留schema/data的代码回退；备份恢复只在Prod协调停写与来源checkpoint后执行。
-仓库降版只允许单级 10→9→8→7 重标；跨级降版（如 10→8）继续拒绝。
 MCP warehouse_connection非只读路径在connect/yield前调wrapper，无需Web预热，mode=rw拒绝静默建空库；bot显式read_only路径不触发迁移，直接mode=ro打开已初始化仓库，保留查询零写入边界；
 master_connection不迁移warehouse。软链共享真实路径锁，绿副本独立迁移；到当前版本后跳过备份和 ALTER。
 
@@ -3182,7 +3175,7 @@ MCP 提交和撤回在 master 事务内复核 token 仓范围和绑定操作者�
 
 应用阶段仅提交依赖 MCP 进程的 `ORDER_CHANGES_ENABLED`（来自环境键 `DAILYCHECK_ORDER_CHANGES`）。生产受保护环境目前只把该键投影到 Web 单元，即使 Web 已启用，MCP 提交仍报 `change_rejected`，读、预览和撤回可按各自 ACL 执行。Peter 在已有发布入口单独授权并验证 MCP 单元的该键后，生产 MCP 提交方可使用。具体参数、隔离验收及 Web 决策资格见 [Gene 订单签发手册](runbooks/gene-order-ops-issuance.md)。
 
-写服务（`mcp_server/service/store_order_writes.py` / `purchase_receive.py` / `internal_receive.py`）拒绝 `read_only` 与 `allowed_warehouses is None` 的通配写；经典写 token 必须带 `agent_tokens.bound_actor_id`（活跃非管理员），调用方 `actor_id` 须与之一致（可省略则用绑定主体）；缺绑 / 停用 / 管理员 / 不一致一律拒写。绑定主体对目标仓持有对应权限点（审核全参与仓 `order.approve`；MCP 发货**仅**显式 `order.ship`；MCP 收货**仅**显式 `order.receive` 于收货仓，不走 Web manager/admin 硬编码；门店建单 `order.create`；调货 `transfer.create`；采购到货 `stock.purchase_receive`，且 `inbound_source_lines` 登记行必须仓/品项一致）。`purchase_receive` 强制 `doc_no`/`line_no`/`batch_code`，复用 `document_writes` 同事务入账并把 `created_by`/`batch_code` 落到 warehouse v9 的 `restock_requests`；源行缺失/不符或冲突载荷拒写且不多记库存。`internal_receive` 独立使用 `stock.internal_receive`、写路径 `/api/v1/internal-receive` 与 `internal_receive` 方向键域：身份由绑定非管理员操作者或 Web 会话服务端解析，不接收调用方操作人字段；显式仓/品项/正数量/单位/用途/内部批次/可选厂家批号（缺证据记 `unknown`）；新单核对当前启用品项与单位换算；先复核当前身份/租户/仓/渠道权限，同键请求按原始提交内容与持久快照核对并返回原回执（品项停用或换算/单位变更后仍可重放，不重新解释当前品项状态），同内容跨渠道重放只入账一次且预览/重试零增量，异内容（品项/数量/单位/批次/用途/批号）拒绝零增量；Web 日常侧栏与 `/land` 仅向授权非管理员展示内部普通入库入口，未授权与管理员不可见；记录渠道、操作人、业务键、流水/请求引用及前后余额与审计，失败整体回滚且无自动回填；预览只读无副作用，不提供状态/删除入口，旧通用补货/采购/调拨语义及状态删除路径不能改写内部入库单。既有门店只读策略令牌与报表凭据保持 `[]` 写路径且无绑定要求，不受影响。运营侧：仅订单主体绑 `order_ops`；获准入库主体绑 `gene_ops`（按人/仓）；须 `flask reseed-builtin-roles`；MCP 另发含 `/api/v1/store-orders` 与 `/api/v1/restock/receive` 写路径并绑定操作者的经典 agent token；管理步骤见 `docs/runbooks/gene-order-ops-issuance.md` 与 `docs/runbooks/gene-inbound-issuance.md`。签发表单 `POST /admin/agent-tokens/create`（`blueprints/agent_tokens.py`）在写入前校验 `bound_actor_id`：活跃非管理员可绑，缺失/停用/管理员身份拒绝；路由覆盖见 `tests/test_agent_tokens_route.py`（亦满足受影响选测对 `blueprints/agent_tokens.py` 的映射；I 规则 import 排序与路由同文件维护）。
+写服务（`mcp_server/service/store_order_writes.py` / `purchase_receive.py` / `internal_receive.py`）拒绝 `read_only` 与 `allowed_warehouses is None` 的通配写；经典写 token 必须带 `agent_tokens.bound_actor_id`（活跃非管理员），调用方 `actor_id` 须与之一致（可省略则用绑定主体）；缺绑 / 停用 / 管理员 / 不一致一律拒写。绑定主体对目标仓持有对应权限点（审核全参与仓 `order.approve`；MCP 发货**仅**显式 `order.ship`；MCP 收货**仅**显式 `order.receive` 于收货仓，不走 Web manager/admin 硬编码；门店建单 `order.create`；调货 `transfer.create`；采购到货 `stock.purchase_receive`，且 `inbound_source_lines` 登记行必须仓/品项一致）。`purchase_receive` 强制 `doc_no`/`line_no`/`batch_code`，复用 `document_writes` 同事务入账并把 `created_by`/`batch_code` 落到 warehouse v9 的 `restock_requests`；源行缺失/不符或冲突载荷拒写且不多记库存。`internal_receive` 独立使用 `stock.internal_receive` 与写路径 `/api/v1/internal-receive`：身份由绑定非管理员操作者或 Web 会话服务端解析，不接收调用方操作人字段；显式仓/品项/正数量/单位/批次/用途，核对当前启用品项与单位换算；复用既有普通入库事务写入 `restock_requests`（`created_by`/`batch_code`）、`items` 余额与 `stock_movements` 流水，不写单据行号/键域、不新增表或跨端防重，每次提交独立入账；预览只读无副作用；Web 日常侧栏与 `/land` 仅向授权非管理员展示入口，未授权与管理员不可见；失败整体回滚，不提供内部状态/删除或跨仓入口，旧通用补货/采购/调拨语义及状态删除路径保持不变。既有门店只读策略令牌与报表凭据保持 `[]` 写路径且无绑定要求，不受影响。运营侧：仅订单主体绑 `order_ops`；获准入库主体绑 `gene_ops`（按人/仓）；须 `flask reseed-builtin-roles`；MCP 另发含 `/api/v1/store-orders` 与 `/api/v1/restock/receive` 写路径并绑定操作者的经典 agent token；管理步骤见 `docs/runbooks/gene-order-ops-issuance.md` 与 `docs/runbooks/gene-inbound-issuance.md`。签发表单 `POST /admin/agent-tokens/create`（`blueprints/agent_tokens.py`）在写入前校验 `bound_actor_id`：活跃非管理员可绑，缺失/停用/管理员身份拒绝；路由覆盖见 `tests/test_agent_tokens_route.py`（亦满足受影响选测对 `blueprints/agent_tokens.py` 的映射；I 规则 import 排序与路由同文件维护）。
 
 | 项 | 契约 |
 |---|------|
@@ -3234,8 +3227,8 @@ reason后新增keyword-only doc_no/line_no/factor（默认1）。doc/line成对�
 前导零；doc_no为opaque字符串，`<source>:<external_doc_no>`是调用方约定，不强制前缀。
 Decimal局部context计算来源quantity×factor，仅一次2dp HALF_EVEN，拒绝非正/非有限/REAL丢分位。
 requested_quantity仍存基础有效量；新MCP保存规范化input_quantity/factor，历史/Web保持NULL/'1'。
-request表部分唯一索引（非NULL doc+line）及document_write_keys主键(direction,doc_no,line_no)
-共同保护（v10 方向含 `internal_receive`，独立 `internal_receive_requests`），同事务写request/journal/items/movement；journal跨物理删除永久保留、不回填reason。
+两request表部分唯一索引（非NULL doc+line）及document_write_keys主键(direction,doc_no,line_no)
+共同保护，同事务写request/journal/items/movement；journal跨物理删除永久保留、不回填reason。
 service BEGIN IMMEDIATE + busy_timeout=5000后读键/库存，出库条件UPDATE quantity>=量并核验rowcount；
 data不commit；UNIQUE异常rollback后新事务重查，其他完整性异常不吞。相同载荷replay返回原id，
 replayed=true/applied=false；变更item/原始量/factor即409，reason不覆盖。回滚重放不复活，删除后409。
@@ -4417,9 +4410,7 @@ app/lifespan、数据库 Bearer token 与 StreamableHTTP initialize/initialized/
 Issue #87 根目录 `test_mcp_document_writes.py` / `test_warehouse_document_migrations.py`
 覆盖旧位置调用、小数、HALF_EVEN与REAL精度边界、重放/冲突/删除后不复活、4写故障注入、
 提交后缓存故障、SQLite条件UPDATE、multiprocessing.Barrier+独立连接的create和Web/MCP撤销竞争；
-新库/旧v0/4/5/6/部分列/无Web预热首读首写、软链竞态、目标隔离、热备/恢复和down拒绝；
-旧 v7 迁移重入核对原版/新版完整 journal 相容、保留事实与方向/唯一性约束，并以合成反例
-拒绝引号内空白/伪 `IFNOTEXISTS` 字面量、畸形结构与已占用迁移中间名且保持原结构/数据/版本。
+新库/旧v0/4/5/6/部分列/无Web预热首读首写、软链竞态、目标隔离、热备/恢复和down拒绝。
 8项临时变异分别杀死journal唯一性、锁前库存读取、data提前commit、重复factor、HALF_UP、
 跳过MCP预迁移、提前stamp以及删除清journal。MCP小夹具也走真实完整仓库迁移。
 
@@ -4559,7 +4550,7 @@ flowchart TB
 `SHIPMENT_EXPORT_DOCKER_*` 导入时重绑独立端口/容器名，以及
 `docs/runbooks/shipment-export-web-mcp-parity.md` 正式配置口径。既有 `tests/test_store_ordering_dc_route.py` 发货导出用例仍覆盖 staff 阶梯与工作簿内容。
 
-**内部普通入库按仓按渠道（W2-261222-66B1CA5C）**：`tests/test_internal_receive.py` 覆盖独立权限默认关闭/不入内置包、Web 预览零副作用与辅/基础单位换算回读、跨渠道同键重放与异内容零增量、品项停用及换算/单位变更后按持久快照重放原回执且新单仍严查当前状态、授权 Web GET 与日常导航入口可见性（未授权/管理员不可见）、受管合成 token 经 `/api/mcp/` 路由级预览/提交/重放/冲突/撤权拒绝、warehouse v9↔v10 迁移往返保留去重事实并可重放、旧 v7 迁移重入兼容经严格核实的原版/新版完整 journal 且拒绝畸形 schema、降版按 10→9→8→7 单级重标并拒绝跨级、跨仓/跨租户/无权限/管理员/失效身份拒绝、输入校验、并发跨渠道单次入账、INTEGRITY 竞争对账与 busy 重试安全、事务异常整体回滚且无自动回填、旧通用补货键域隔离及状态/删除不影响内部单；`blueprints/internal_receive.py` + `templates/internal_receive.html`（`/internal-receive`、`/internal-receive/preview`、`/internal-receive/submit`）与 MCP `internal_receive` 共用 `mcp_server/service/internal_receive.py` 及 `document_writes.py`/`create_internal_receive` 单事务；warehouse schema v10 落 `internal_receive_requests` 与方向索引；工具登记/契约/架构图同步更新。
+**内部普通入库按仓按渠道（W2-261222-66B1CA5C）**：`tests/test_internal_receive.py` 覆盖独立权限默认关闭/不入内置包、Web 预览零副作用与辅/基础单位换算回读、服务端实名与批次/流水/余额落账、每次提交独立入账且无单据行号/跨端防重/新表、MCP 无单号行号预览/提交/重复提交、授权 Web GET 与日常导航入口可见性（未授权/管理员不可见）、受管合成 token 经 `/api/mcp/` 路由级预览/提交/重复提交/撤权拒绝、跨仓/跨租户/无权限/管理员/失效身份拒绝、输入校验、事务异常整体回滚且无自动回填、旧通用补货键域及状态/删除行为保持；`blueprints/internal_receive.py` + `templates/internal_receive.html`（`/internal-receive`、`/internal-receive/preview`、`/internal-receive/submit`）与 MCP `internal_receive` 共用 `mcp_server/service/internal_receive.py`，复用 `document_writes.py` 与 `create_restock` 既有普通入库单事务；warehouse schema 保持 v9，无新增表；工具登记/契约/架构图同步更新。
 
 **Gene 入库写工具矩阵（Issue #71）**：`tests/test_gene_inbound_mcp_writes.py` 覆盖 `purchase_receive`（来源登记核对、单位换算、源单行幂等、批次冲突、仓外/无权限/路径拒绝、`order_ops` 不得写）与 `store_order_receive`（部分收货、收齐、超量拒绝、同键重放、收货仓范围拒绝）；`order_ops` 保持 4 点，`gene_ops` 提供专属收货；warehouse schema v9 为 `restock_requests.created_by` / `batch_code`；master `inbound_source_lines` 为采购来源核对登记；正式 `external_mirror` 可由平台管理员经 `/admin/inbound-sources` 核实登记（含更正/跳过核验），亦可由持 `procurement.source.register` 的旁支（`gene_source` / `gene_procurement`）经 `/procurement/sources` 登记 `external_mirror` 与 `paper_voucher`（Gene 不得更正/跳过核验）；覆盖测试 `tests/test_inbound_sources_register.py`。内存单测夹具 `tests/mcp_server/test_data/test_warehouse.py` 的 `restock_requests` 须同步带齐单据列与 v9 回执列；`test_rbac_seed_idempotent` 的内置 `role_permissions` 合计为 102；同版隔离入口 `scripts/gene_inbound_isolate_up.py` 由 `tests/test_gene_inbound_isolate_up.py` 冒烟覆盖。对齐当前 main（#69/#70）后，因本单触碰 `app.py` 触发 `explicit_full`，须把仍按旧口径断言的订货用例改到现行行为：`test_B22` 对照项须先门店绑定；伪辅单位在 `add_cart_item` 即拒（`CartUnitError`）；企微拒绝提交通知用例接受「无法提交/未绑定」文案，不再只认「提交失败」。
 
@@ -4588,7 +4579,7 @@ clamp、非法类型的结构化错误、外部 `tools.json` 与运行时的分�
 ### 13.1 Schema 迁移
 
 - ✅ 任何新列**只**加到 `migrate_warehouse_db_columns()`，**不**进 `WAREHOUSE_SCHEMA`（tests 断言）
-- ✅ 改 ALTER 块必须 bump `WAREHOUSE_SCHEMA_VERSION`（当前 = 10）
+- ✅ 改 ALTER 块必须 bump `WAREHOUSE_SCHEMA_VERSION`（当前 = 9）
 - ✅ master.db 任何 schema 变更同步进 `init_master_db()`，否则 prod 首请求 `no such column`
 - ✅ `init_master_db()` 用 `fcntl.flock` 保护 gunicorn 多 worker
 

@@ -1,19 +1,15 @@
-"""按仓按渠道内部普通入库：权限、身份、换算、幂等、冲突、回滚和旧流程隔离。"""
+"""按仓按渠道内部普通入库：权限、身份、预览、换算、复用既有入库事务。"""
 from __future__ import annotations
 
 import asyncio
 import json
 import sqlite3
-import threading
-from concurrent.futures import ThreadPoolExecutor
-from decimal import Decimal, localcontext
 from pathlib import Path
 
 import pytest
 
-from mcp_server.infra.errors import ForbiddenError, NotFoundError, ValidationError, WriteError
+from mcp_server.infra.errors import ForbiddenError, NotFoundError, ValidationError
 from mcp_server.protocol.tools.inbound import internal_receive_impl
-from mcp_server.service import document_writes as documents
 from mcp_server.service import internal_receive as internal_service
 from mcp_server.service.auth import AuthContext
 from mcp_server.service.inbound import create_restock
@@ -28,7 +24,6 @@ WH_OTHER = "other_tenant"
 TABLE_NAMES = (
     "items",
     "restock_requests",
-    "internal_receive_requests",
     "document_write_keys",
     "stock_movements",
     "audit_log",
@@ -67,11 +62,8 @@ def _form(**overrides) -> dict:
         "item_id": "1",
         "quantity": "24",
         "unit": "个",
-        "doc_no": "internal:WEB-1",
-        "line_no": "01",
         "batch_code": "BATCH-1",
         "purpose": "内部整理入库",
-        "manufacturer_lot": "",
     }
     data.update({key: value for key, value in overrides.items() if value is not None})
     for key, value in overrides.items():
@@ -86,8 +78,6 @@ def _mcp_args(**overrides) -> dict:
         "item_id": 1,
         "quantity": 12,
         "unit": "个",
-        "doc_no": "internal:MCP-1",
-        "line_no": "1",
         "batch_code": "BATCH-M1",
         "purpose": "内部领用退回整理",
     }
@@ -250,178 +240,148 @@ def test_permission_is_default_off_and_not_in_builtin_packages():
 
 
 def test_web_preview_zero_side_effects_submit_aux_and_base_readback(env):
+    from db import WAREHOUSE_SCHEMA_VERSION
+
     path = env["paths"][WH_A]
     client = env["client"]
     _login(client, 2, 1)
 
     before = _state(path)
-    response = client.post("/internal-receive/preview", data=_form())
-    assert response.status_code == 200
-    assert "预览结果（未落账）" in response.get_data(as_text=True)
-    assert "replayed=False" in response.get_data(as_text=True)
+    preview = client.post("/internal-receive/preview", data=_form())
+    assert preview.status_code == 200
+    body = preview.get_data(as_text=True)
+    assert "预览结果（未落账）" in body
+    assert "24 个 → 2.0 箱" in body
+    assert "10.0 → 12.0" in body
     assert _state(path) == before
 
-    response = client.post("/internal-receive/submit", data=_form())
-    assert response.status_code == 200
-    assert "入库结果" in response.get_data(as_text=True)
+    submitted = client.post("/internal-receive/submit", data=_form())
+    assert submitted.status_code == 200
+    assert "入库结果" in submitted.get_data(as_text=True)
 
     conn = _db(path)
-    item = conn.execute("SELECT quantity FROM items WHERE id=1").fetchone()
-    assert item["quantity"] == 12.0
-    receipt = conn.execute("SELECT * FROM internal_receive_requests").fetchone()
-    assert receipt["id"] == 1
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == WAREHOUSE_SCHEMA_VERSION == 9
+    table_names = {
+        row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
+    }
+    assert "internal_receive_requests" not in table_names
+    assert conn.execute("SELECT quantity FROM items WHERE id=1").fetchone()[0] == 12.0
+    receipt = conn.execute("SELECT * FROM restock_requests WHERE id=1").fetchone()
     assert receipt["item_id"] == 1
     assert receipt["requested_quantity"] == 2.0
     assert receipt["input_quantity"] == "24"
-    assert receipt["factor"] == "0.08333333333333333333333333333333333"
-    assert Decimal(receipt["input_quantity"]) * Decimal(receipt["factor"]) == pytest.approx(
-        Decimal("2"), abs=Decimal("0.001"),
-    )
-    assert receipt["unit"] == "个"
-    assert receipt["base_unit"] == "箱"
+    assert float(receipt["factor"]) == pytest.approx(1 / 12)
+    assert receipt["doc_no"] is None and receipt["line_no"] is None
     assert receipt["batch_code"] == "BATCH-1"
-    assert receipt["manufacturer_lot"] == "unknown"
     assert receipt["reason"] == "内部整理入库"
     assert receipt["status"] == "入库"
     assert receipt["created_by"] == 2
-    assert receipt["channel"] == "web"
-    assert receipt["doc_no"] == "internal:WEB-1"
-    assert receipt["line_no"] == "01"
-    assert receipt["movement_id"] == 1
-    assert receipt["before_quantity"] == 10.0
-    assert receipt["after_quantity"] == 12.0
-
-    key = conn.execute("SELECT * FROM document_write_keys").fetchone()
-    assert key["direction"] == "internal_receive"
-    assert key["request_id"] == 1
-    assert key["item_id"] == 1
-    assert key["input_quantity"] == "24"
-    assert key["factor"] == receipt["factor"]
-    assert key["effective_quantity"] == "2.00"
-    assert key["reason"] == "内部整理入库"
-
-    movement = conn.execute("SELECT * FROM stock_movements").fetchone()
-    assert movement["id"] == 1
+    assert conn.execute("SELECT COUNT(*) FROM document_write_keys").fetchone()[0] == 0
+    movement = conn.execute("SELECT * FROM stock_movements WHERE id=1").fetchone()
     assert movement["item_id"] == 1
-    assert movement["action"] == "内部普通入库"
+    assert movement["action"] == "补货入库"
     assert movement["delta"] == 2.0
-    assert "doc=internal:WEB-1" in movement["note"]
-    assert "line=01" in movement["note"]
-    assert "batch=BATCH-1" in movement["note"]
-    assert "lot=unknown" in movement["note"]
-    assert "by=2" in movement["note"]
-    assert "channel=web" in movement["note"]
-
-    audit = conn.execute("SELECT * FROM audit_log").fetchone()
-    assert audit["user_id"] == 2
-    assert audit["username"] == "web_actor"
-    assert audit["action"] == "internal_receive.submit"
-    assert audit["target_type"] == "internal_receive_request"
-    assert audit["target_id"] == 1
-    detail = json.loads(audit["detail"])
-    assert detail["channel"] == "web"
-    assert detail["before_quantity"] == 10.0
-    assert detail["after_quantity"] == 12.0
-    assert detail["movement_id"] == 1
-    assert not any("cost" in key or "price" in key for key in detail)
-
-    settled = _state(path)
-    preview_again = client.post("/internal-receive/preview", data=_form())
-    assert preview_again.status_code == 200
-    body = preview_again.get_data(as_text=True)
-    assert "预览结果（未落账）" in body
-    assert "replayed=True" in body
-    assert "applied=False" in body
-    assert _state(path) == settled
+    assert "batch=BATCH-1" in movement["note"] and "by=2" in movement["note"]
     conn.close()
 
+    repeated = client.post("/internal-receive/submit", data=_form())
+    assert repeated.status_code == 200
+    conn = _db(path)
+    assert conn.execute("SELECT quantity FROM items WHERE id=1").fetchone()[0] == 14.0
+    assert conn.execute("SELECT COUNT(*) FROM restock_requests").fetchone()[0] == 2
+    assert conn.execute("SELECT COUNT(*) FROM stock_movements").fetchone()[0] == 2
+    assert conn.execute("SELECT COUNT(*) FROM document_write_keys").fetchone()[0] == 0
+    conn.close()
+
+    base_preview = client.post("/internal-receive/preview", data=_form(
+        quantity="3", unit="箱", batch_code="BATCH-2", purpose="基础单位入库",
+    ))
+    assert base_preview.status_code == 200
+    assert "3 箱 → 3.0 箱" in base_preview.get_data(as_text=True)
+    settled = _state(path)
     base = client.post("/internal-receive/submit", data=_form(
-        doc_no="internal:WEB-2", line_no="02", quantity="3", unit="箱",
-        batch_code="BATCH-2", purpose="基础单位入库", manufacturer_lot="LOT-9",
+        quantity="3", unit="箱", batch_code="BATCH-2", purpose="基础单位入库",
     ))
     assert base.status_code == 200
     conn = _db(path)
-    assert conn.execute("SELECT quantity FROM items WHERE id=1").fetchone()[0] == 15.0
-    second = conn.execute("SELECT * FROM internal_receive_requests WHERE id=2").fetchone()
-    assert second["requested_quantity"] == 3.0
-    assert second["unit"] == "箱" and second["base_unit"] == "箱"
-    assert second["factor"] == "1"
-    assert second["manufacturer_lot"] == "LOT-9"
-    assert second["before_quantity"] == 12.0 and second["after_quantity"] == 15.0
+    assert conn.execute("SELECT quantity FROM items WHERE id=1").fetchone()[0] == 17.0
+    third = conn.execute("SELECT * FROM restock_requests WHERE id=3").fetchone()
+    assert third["requested_quantity"] == 3.0
+    assert third["input_quantity"] == "3"
+    assert third["factor"] == "1"
+    assert third["batch_code"] == "BATCH-2"
+    assert third["created_by"] == 2
+    assert conn.execute("SELECT COUNT(*) FROM stock_movements").fetchone()[0] == 3
     conn.close()
+    assert len(_state(path)["restock_requests"]) == len(settled["restock_requests"]) + 1
 
 
-def test_cross_channel_replay_conflict_and_zero_delta(env):
+def test_mcp_preview_submit_and_repeat_are_separate_receipts(env):
     path = env["paths"][WH_A]
     client = env["client"]
     _login(client, 2, 1)
-    submitted = client.post("/internal-receive/submit", data=_form(
-        doc_no="internal:CROSS-1", line_no="1", quantity="2", unit="箱",
-        purpose="跨端共享用途", batch_code="BC-1", manufacturer_lot="",
+    web_first = client.post("/internal-receive/submit", data=_form(
+        batch_code="BATCH-M1", purpose="内部领用退回整理",
     ))
-    assert submitted.status_code == 200
+    assert web_first.status_code == 200
+    web_state = _state(path)
+    assert _db(path).execute("SELECT quantity FROM items WHERE id=1").fetchone()[0] == 12.0
 
-    ctx = _ctx()
-    same = internal_receive_impl(_mcp_args(
-        doc_no="internal:CROSS-1", line_no="1", quantity=2, unit="箱",
-        batch_code="BC-1", purpose="跨端共享用途",
-    ), ctx=ctx)
-    assert same["replayed"] is True and same["applied"] is False
-    assert same["id"] == 1 and same["movement_id"] == 1
-    assert same["created_by"] == 2 and same["channel"] == "web"
-    assert same["before_quantity"] == 10.0 and same["after_quantity"] == 12.0
-    assert same["manufacturer_lot"] == "unknown"
+    preview = internal_receive_impl(_mcp_args(preview=True), ctx=_ctx())
+    assert preview["preview"] is True and preview["applied"] is False
+    assert preview["id"] is None and preview["movement_id"] is None
+    assert preview["warehouse_code"] == WH_A
+    assert preview["unit"] == "个" and preview["base_unit"] == "箱"
+    assert preview["input_quantity"] == 12 and preview["quantity"] == 1.0
+    assert preview["factor"] == pytest.approx(1 / 12)
+    assert preview["channel"] == "mcp" and preview["created_by"] == 4
+    assert preview["before_quantity"] == 12.0 and preview["after_quantity"] == 13.0
+    assert _state(path) == web_state
 
-    preview = internal_receive_impl(_mcp_args(
-        doc_no="internal:CROSS-1", line_no="1", quantity=2, unit="箱",
-        batch_code="BC-1", purpose="跨端共享用途", preview=True,
-    ), ctx=ctx)
-    assert preview["preview"] is True and preview["replayed"] is True
-    assert preview["applied"] is False and preview["id"] == 1
-    assert preview["before_quantity"] == 10.0 and preview["after_quantity"] == 12.0
+    first = internal_receive_impl(_mcp_args(), ctx=_ctx())
+    assert first["applied"] is True and first["preview"] is False
+    assert first["id"] == 2 and first["movement_id"] == 2
+    assert first["warehouse_code"] == WH_A
+    assert first["quantity"] == 1.0 and first["input_quantity"] == 12
+    assert first["batch_code"] == "BATCH-M1"
+    assert first["purpose"] == "内部领用退回整理"
+    assert first["channel"] == "mcp" and first["created_by"] == 4
+    assert first["before_quantity"] == 12.0 and first["after_quantity"] == 13.0
+    assert first["status"] == "入库" and first["created_at"]
 
-    settled = _state(path)
-    conflicts = [
-        {"quantity": 3},
-        {"item_id": 2, "unit": "件"},
-        {"unit": "个", "quantity": 24},
-        {"batch_code": "BC-2"},
-        {"purpose": "另一个用途"},
-        {"manufacturer_lot": "LOT-X"},
-    ]
-    for change in conflicts:
-        args = _mcp_args(
-            doc_no="internal:CROSS-1", line_no="1", quantity=2, unit="箱",
-            batch_code="BC-1", purpose="跨端共享用途",
-        )
-        args.update(change)
-        with pytest.raises(WriteError) as exc:
-            internal_receive_impl(args, ctx=ctx)
-        assert exc.value.code == "document_conflict"
-    assert _state(path) == settled
+    second = internal_receive_impl(_mcp_args(), ctx=_ctx())
+    assert second["applied"] is True
+    assert second["id"] == 3 and second["movement_id"] == 3
+    assert second["created_by"] == 4 and second["channel"] == "mcp"
+    assert second["before_quantity"] == 13.0 and second["after_quantity"] == 14.0
 
     conn = _db(path)
-    assert conn.execute("SELECT quantity FROM items WHERE id=1").fetchone()[0] == 12.0
-    assert conn.execute("SELECT COUNT(*) FROM internal_receive_requests").fetchone()[0] == 1
-    assert conn.execute("SELECT COUNT(*) FROM stock_movements").fetchone()[0] == 1
-    assert conn.execute("SELECT COUNT(*) FROM audit_log").fetchone()[0] == 1
+    assert conn.execute("SELECT quantity FROM items WHERE id=1").fetchone()[0] == 14.0
+    rows = conn.execute("SELECT * FROM restock_requests ORDER BY id").fetchall()
+    assert [row["created_by"] for row in rows] == [2, 4, 4]
+    assert all(row["doc_no"] is None and row["line_no"] is None for row in rows)
+    assert conn.execute(
+        "SELECT COUNT(*) FROM document_write_keys"
+    ).fetchone()[0] == 0
+    movements = conn.execute("SELECT * FROM stock_movements ORDER BY id").fetchall()
+    assert [row["delta"] for row in movements] == [2.0, 1.0, 1.0]
+    assert all(row["action"] == "补货入库" for row in movements)
+    assert "by=4" in movements[1]["note"] and "batch=BATCH-M1" in movements[1]["note"]
     conn.close()
 
 
 def test_warehouse_isolation_and_authorization_scope_denials(env):
     ctx_both = _ctx(warehouses=(WH_A, WH_ISO))
-    first = internal_receive_impl(_mcp_args(
-        doc_no="internal:ISO-1", line_no="1", quantity=24,
-    ), ctx=ctx_both)
-    second = internal_receive_impl(_mcp_args(
-        warehouse_code=WH_ISO, doc_no="internal:ISO-1", line_no="1", quantity=24,
-    ), ctx=ctx_both)
+    first = internal_receive_impl(_mcp_args(quantity=24), ctx=ctx_both)
+    second = internal_receive_impl(
+        _mcp_args(warehouse_code=WH_ISO, quantity=24), ctx=ctx_both,
+    )
     assert first["applied"] is True and second["applied"] is True
     assert first["id"] == second["id"] == 1
     for code in (WH_A, WH_ISO):
         conn = _db(env["paths"][code])
         assert conn.execute("SELECT quantity FROM items WHERE id=1").fetchone()[0] == 12.0
-        assert conn.execute("SELECT COUNT(*) FROM internal_receive_requests").fetchone()[0] == 1
+        assert conn.execute("SELECT COUNT(*) FROM restock_requests").fetchone()[0] == 1
         conn.close()
 
     with pytest.raises(ForbiddenError) as exc:
@@ -435,9 +395,10 @@ def test_warehouse_isolation_and_authorization_scope_denials(env):
             permission_codes=frozenset({"stock.restock"}), managed=True, writes=(),
         ))
     assert exc.value.message == "forbidden_path"
-    managed_ok = internal_receive_impl(_mcp_args(
-        doc_no="internal:MANAGED-1", line_no="1", preview=True,
-    ), ctx=_ctx(permission_codes=frozenset({"stock.internal_receive"}), managed=True, writes=()))
+    managed_ok = internal_receive_impl(
+        _mcp_args(preview=True),
+        ctx=_ctx(permission_codes=frozenset({"stock.internal_receive"}), managed=True, writes=()),
+    )
     assert managed_ok["preview"] is True
 
     for ctx, message in (
@@ -462,15 +423,19 @@ def test_warehouse_isolation_and_authorization_scope_denials(env):
         internal_receive_impl(_mcp_args(warehouse_code=WH_OTHER), ctx=_ctx(warehouses=(WH_OTHER,)))
     assert exc.value.message == "forbidden_actor_permission"
 
-    with pytest.raises(ForbiddenError) as exc:
-        internal_receive_impl(_mcp_args(actor_id=4), ctx=_ctx())
-    assert exc.value.message == "forbidden_operator"
-    with pytest.raises(ValidationError) as exc:
-        internal_receive_impl(_mcp_args(unit_cost=1), ctx=_ctx())
-    assert exc.value.message == "unknown_field"
-    with pytest.raises(ValidationError) as exc:
-        internal_receive_impl(_mcp_args(extra="x"), ctx=_ctx())
-    assert exc.value.message == "unknown_field"
+    for spoof in ({"actor_id": 4}, {"created_by": 4}, {"operator": "4"}):
+        with pytest.raises(ForbiddenError) as exc:
+            internal_receive_impl(_mcp_args(**spoof), ctx=_ctx())
+        assert exc.value.message == "forbidden_operator"
+    for unknown in (
+        {"doc_no": "internal:X", "line_no": "1"},
+        {"manufacturer_lot": "LOT-1"},
+        {"unit_cost": 1},
+        {"extra": "x"},
+    ):
+        with pytest.raises(ValidationError) as exc:
+            internal_receive_impl(_mcp_args(**unknown), ctx=_ctx())
+        assert exc.value.message == "unknown_field"
 
     client = env["client"]
     _login(client, 2, 1)
@@ -480,24 +445,23 @@ def test_warehouse_isolation_and_authorization_scope_denials(env):
         _form(price="1"),
         _form(warehouse_code=WH_B),
         _form(extra_field="x"),
+        _form(doc_no="internal:X"),
     ):
+        rejected = client.post("/internal-receive/preview", data=payload)
+        assert rejected.status_code in (400, 403), payload
         rejected = client.post("/internal-receive/submit", data=payload)
-        assert rejected.status_code in (400, 403)
+        assert rejected.status_code in (400, 403), payload
     assert _state(env["paths"][WH_A]) == before
 
     service_master = _db(env["master_path"])
-    with pytest.raises(ForbiddenError):
-        internal_service.receive_internal_for_web(
-            service_master, warehouse_code=WH_B, actor_id=2, item_id=1, quantity=2,
-            unit="箱", doc_no="internal:X", line_no="1", batch_code="B", purpose="P",
-            preview=True, base_dir=env["paths"][WH_A].parents[0], db_dir=env["paths"][WH_A].parents[1],
-        )
-    with pytest.raises(ForbiddenError):
-        internal_service.receive_internal_for_web(
-            service_master, warehouse_code=WH_OTHER, actor_id=2, item_id=1, quantity=2,
-            unit="箱", doc_no="internal:X", line_no="1", batch_code="B", purpose="P",
-            preview=True, base_dir=env["paths"][WH_A].parents[0], db_dir=env["paths"][WH_A].parents[1],
-        )
+    for code in (WH_B, WH_OTHER):
+        with pytest.raises(ForbiddenError):
+            internal_service.receive_internal_for_web(
+                service_master, warehouse_code=code, actor_id=2, item_id=1, quantity=2,
+                unit="箱", batch_code="B", purpose="P", preview=True,
+                base_dir=env["paths"][WH_A].parents[0],
+                db_dir=env["paths"][WH_A].parents[1],
+            )
     service_master.close()
 
     _login(client, 5, 1)
@@ -505,7 +469,7 @@ def test_warehouse_isolation_and_authorization_scope_denials(env):
     assert client.post("/internal-receive/submit", data=_form()).status_code == 403
     _login(client, 1, 1)
     assert client.get("/internal-receive").status_code == 403
-    assert client.post("/internal-receive/submit", data=_form()).status_code == 403
+    assert client.post("/internal-receive/preview", data=_form()).status_code == 403
     with client.session_transaction() as session:
         session["user_id"] = 3
         session["warehouse_id"] = 1
@@ -527,18 +491,20 @@ def test_validation_rejections_keep_zero_delta(env):
         (_form(quantity="NaN"), 400),
         (_form(quantity="abc"), 400),
         (_form(unit="托"), 400),
-        (_form(doc_no=None), 400),
-        (_form(doc_no=""), 400),
-        (_form(line_no=None), 400),
-        (_form(line_no=""), 400),
+        (_form(unit=None), 400),
         (_form(batch_code=None), 400),
         (_form(batch_code=""), 400),
         (_form(purpose=None), 400),
         (_form(purpose=""), 400),
-        (_form(unit=None), 400),
+        (_form(doc_no="internal:X"), 400),
+        (_form(line_no="1"), 400),
+        (_form(manufacturer_lot="LOT-1"), 400),
     ]
     for data, status in invalid_cases:
         response = client.post("/internal-receive/submit", data=data)
+        assert response.status_code == status, (data, response.get_data(as_text=True))
+    for data, status in invalid_cases:
+        response = client.post("/internal-receive/preview", data=data)
         assert response.status_code == status, (data, response.get_data(as_text=True))
     assert _state(path) == before
 
@@ -546,128 +512,72 @@ def test_validation_rejections_keep_zero_delta(env):
     for args, error in (
         (_mcp_args(item_id=3), ValidationError),
         (_mcp_args(item_id=999), NotFoundError),
+        (_mcp_args(item_id=0), ValidationError),
         (_mcp_args(quantity=0), ValidationError),
+        (_mcp_args(quantity=-1), ValidationError),
+        (_mcp_args(quantity="2"), ValidationError),
+        (_mcp_args(quantity=True), ValidationError),
         (_mcp_args(unit="托"), ValidationError),
         (_mcp_args(unit=12), ValidationError),
-        (_mcp_args(doc_no=""), ValidationError),
-        (_mcp_args(line_no=""), ValidationError),
         (_mcp_args(batch_code=""), ValidationError),
+        (_mcp_args(batch_code=None), ValidationError),
         (_mcp_args(purpose=""), ValidationError),
-        (_mcp_args(manufacturer_lot=123), ValidationError),
+        (_mcp_args(purpose=None), ValidationError),
         (_mcp_args(preview="true"), ValidationError),
+        (_mcp_args(preview=1), ValidationError),
     ):
         with pytest.raises(error):
             internal_receive_impl(args, ctx=ctx)
     assert _state(path) == before
 
 
-def test_concurrent_cross_channel_replay_is_single_increment(env):
-    path = env["paths"][WH_A]
-    args = _mcp_args(doc_no="internal:CONC-1", line_no="1", quantity=2, unit="箱")
-    barrier = threading.Barrier(4)
-
-    def call():
-        barrier.wait()
-        return internal_receive_impl(dict(args), ctx=_ctx())
-
-    with ThreadPoolExecutor(max_workers=4) as pool:
-        results = list(pool.map(lambda _: call(), range(4)))
-    assert sum(1 for row in results if row["applied"]) == 1
-    assert sum(1 for row in results if row["replayed"]) == 3
-    assert {row["id"] for row in results} == {1}
-    assert {row["movement_id"] for row in results} == {1}
-    conn = _db(path)
-    assert conn.execute("SELECT quantity FROM items WHERE id=1").fetchone()[0] == 12.0
-    for table in ("internal_receive_requests", "document_write_keys", "stock_movements"):
-        assert conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] == 1
-    assert conn.execute(
-        "SELECT COUNT(*) FROM audit_log WHERE action='internal_receive.submit'"
-    ).fetchone()[0] == 1
-    conn.close()
-
-
-def test_integrity_race_reconciles_and_busy_is_retry_safe(env, monkeypatch):
-    path = env["paths"][WH_A]
-    args = _mcp_args(doc_no="internal:RACE-1", line_no="1", quantity=2, unit="箱")
-    first = internal_receive_impl(dict(args), ctx=_ctx())
-    assert first["applied"] is True
-
-    real_journal = documents.journal
-    calls = {"count": 0}
-
-    def race_journal(conn, direction, payload):
-        calls["count"] += 1
-        if calls["count"] == 1:
-            return None
-        return real_journal(conn, direction, payload)
-
-    monkeypatch.setattr(documents, "journal", race_journal)
-    raced = internal_receive_impl(dict(args), ctx=_ctx())
-    assert raced["replayed"] is True and raced["applied"] is False
-    assert raced["id"] == first["id"]
-    assert calls["count"] == 2
-
-    settled = _state(path)
-
-    def locked_journal(conn, direction, payload):
-        raise sqlite3.OperationalError("database is locked")
-
-    monkeypatch.setattr(documents, "journal", locked_journal)
-    with pytest.raises(WriteError) as exc:
-        internal_receive_impl(_mcp_args(doc_no="internal:LOCKED", line_no="1"), ctx=_ctx())
-    assert exc.value.code == "database_busy"
-    assert exc.value.http_status == 503
-    assert exc.value.details["retry_safe"] is True
-    assert _state(path) == settled
-
-
 def test_transaction_failure_rolls_back_all_rows_and_no_auto_backfill(env, monkeypatch):
     path = env["paths"][WH_A]
     before = _state(path)
-    real_writer = internal_service._create_internal
+    real_writer = internal_service._create_restock
 
     def fail_after_write(conn, *args, **kwargs):
         real_writer(conn, *args, **kwargs)
         raise RuntimeError("injected transaction failure")
 
-    monkeypatch.setattr(internal_service, "_create_internal", fail_after_write)
+    monkeypatch.setattr(internal_service, "_create_restock", fail_after_write)
     with pytest.raises(RuntimeError):
-        internal_receive_impl(_mcp_args(doc_no="internal:ROLLBACK-1", line_no="1"), ctx=_ctx())
+        internal_receive_impl(_mcp_args(), ctx=_ctx())
     assert _state(path) == before
 
-    monkeypatch.setattr(internal_service, "_create_internal", real_writer)
-    applied = internal_receive_impl(
-        _mcp_args(doc_no="internal:ROLLBACK-1", line_no="1"), ctx=_ctx(),
-    )
-    assert applied["applied"] is True and applied["replayed"] is False
-    assert applied["id"] == 1 and applied["movement_id"] == 1
+    monkeypatch.setattr(internal_service, "_create_restock", real_writer)
+    applied = internal_receive_impl(_mcp_args(), ctx=_ctx())
+    assert applied["applied"] is True and applied["id"] == 1
+    assert applied["movement_id"] == 1
+    assert applied["created_by"] == 4
 
 
-def test_old_generic_restock_key_isolation_status_delete_and_history(env):
+def test_old_generic_restock_behavior_unchanged(env):
     path = env["paths"][WH_A]
     client = env["client"]
     _login(client, 2, 1)
     assert client.post("/internal-receive/submit", data=_form(
-        doc_no="internal:OLD-1", line_no="1", quantity="2", unit="箱",
+        quantity="2", unit="箱", batch_code="BATCH-OLD", purpose="旧流程隔离",
     )).status_code == 200
 
-    admin = env["app"].test_client()
-    _login(admin, 1, 1)
-    assert admin.post("/restock/1/status", data={"status": "提交"}).status_code == 302
-    assert admin.post("/restock/1/delete").status_code == 302
-    after_old_routes = _state(path)
-    conn = _db(path)
-    assert conn.execute("SELECT quantity FROM items WHERE id=1").fetchone()[0] == 12.0
-    assert conn.execute(
-        "SELECT status FROM internal_receive_requests WHERE id=1"
-    ).fetchone()[0] == "入库"
-    conn.close()
+    endpoints = {
+        rule.endpoint for rule in env["app"].url_map.iter_rules()
+        if rule.endpoint.startswith("internal_receive.")
+    }
+    assert endpoints == {
+        "internal_receive.form", "internal_receive.preview", "internal_receive.submit",
+    }
 
-    legacy_ctx = _ctx(actor=None)
     legacy = create_restock(
-        1, 1.5, WH_A, legacy_ctx, "旧接口同键", doc_no="internal:OLD-2", line_no="1",
+        1, 1.5, WH_A, _ctx(actor=None), "旧接口同键",
+        doc_no="internal:OLD-2", line_no="1",
     )
-    assert legacy["applied"] is True
+    assert legacy["applied"] is True and legacy["id"] == 2
+    replay = create_restock(
+        1, 1.5, WH_A, _ctx(actor=None), "旧接口同键",
+        doc_no="internal:OLD-2", line_no="1",
+    )
+    assert replay["replayed"] is True and replay["id"] == 2
     conn = _db(path)
     assert conn.execute("SELECT quantity FROM items WHERE id=1").fetchone()[0] == 13.5
     assert conn.execute(
@@ -675,45 +585,38 @@ def test_old_generic_restock_key_isolation_status_delete_and_history(env):
     ).fetchone()[0] == 1
     conn.close()
 
-    same_internal_key = internal_receive_impl(_mcp_args(
-        doc_no="internal:OLD-2", line_no="1", quantity=1, unit="箱", purpose="内部独立键",
+    internal = internal_receive_impl(_mcp_args(
+        warehouse_code=WH_A, quantity=12, unit="个", batch_code="BATCH-OLD",
+        purpose="旧流程隔离",
     ), ctx=_ctx())
-    assert same_internal_key["applied"] is True
+    assert internal["applied"] is True and internal["id"] == 3
     conn = _db(path)
     assert conn.execute("SELECT quantity FROM items WHERE id=1").fetchone()[0] == 14.5
     assert conn.execute(
-        "SELECT COUNT(*) FROM document_write_keys WHERE direction='internal_receive'"
-    ).fetchone()[0] == 2
+        "SELECT COUNT(*) FROM document_write_keys WHERE direction='restock'"
+    ).fetchone()[0] == 1
+    assert conn.execute("SELECT COUNT(*) FROM document_write_keys").fetchone()[0] == 1
+    conn.close()
+
+    admin = env["app"].test_client()
+    _login(admin, 1, 1)
+    assert admin.post("/restock/2/status", data={"status": "入库"}).status_code == 302
+    assert admin.post("/restock/2/delete").status_code == 302
+    conn = _db(path)
+    assert conn.execute("SELECT quantity FROM items WHERE id=1").fetchone()[0] == 13.0
+    remaining = conn.execute("SELECT id FROM restock_requests ORDER BY id").fetchall()
+    assert [row["id"] for row in remaining] == [1, 3]
     assert conn.execute(
         "SELECT COUNT(*) FROM document_write_keys WHERE direction='restock'"
     ).fetchone()[0] == 1
+    movements = [tuple(row) for row in conn.execute(
+        "SELECT id, item_id, action, delta, note FROM stock_movements ORDER BY id"
+    )]
+    assert sum(row[2] == "补货入库" for row in movements) == 3, movements
+    assert conn.execute(
+        "SELECT COUNT(*) FROM stock_movements WHERE action='补货删除回滚'"
+    ).fetchone()[0] == 1
     conn.close()
-
-    assert admin.post("/restock/1/delete").status_code == 302
-    conn = _db(path)
-    assert conn.execute("SELECT quantity FROM items WHERE id=1").fetchone()[0] == 13.0
-    assert conn.execute("SELECT COUNT(*) FROM restock_requests").fetchone()[0] == 0
-    assert conn.execute(
-        "SELECT COUNT(*) FROM internal_receive_requests"
-    ).fetchone()[0] == 2
-    assert conn.execute(
-        "SELECT COUNT(*) FROM document_write_keys WHERE direction='internal_receive'"
-    ).fetchone()[0] == 2
-    assert conn.execute(
-        "SELECT COUNT(*) FROM stock_movements WHERE action='内部普通入库'"
-    ).fetchone()[0] == 2
-    assert conn.execute(
-        "SELECT COUNT(*) FROM audit_log WHERE action='internal_receive.submit'"
-    ).fetchone()[0] == 2
-    conn.close()
-    settled = _state(path)
-    replay = internal_receive_impl(_mcp_args(
-        doc_no="internal:OLD-1", line_no="1", quantity=2, unit="箱",
-        batch_code="BATCH-1", purpose="内部整理入库",
-    ), ctx=_ctx())
-    assert replay["replayed"] is True and replay["id"] == 1
-    assert _state(path) == settled
-    assert after_old_routes["internal_receive_requests"][0] == settled["internal_receive_requests"][0]
 
 
 def test_authorized_web_get_and_daily_navigation_visibility(env):
@@ -729,7 +632,8 @@ def test_authorized_web_get_and_daily_navigation_visibility(env):
     assert page.status_code == 200
     body = page.get_data(as_text=True)
     assert "内部普通入库" in body
-    assert 'action="/internal-receive/submit"' in body or "/internal-receive" in body
+    assert 'action="/internal-receive/submit"' in body
+    assert 'name="doc_no"' not in body and 'name="line_no"' not in body
 
     for route in ("/dashboard", "/land"):
         response = client.get(route)
@@ -744,12 +648,8 @@ def test_authorized_web_get_and_daily_navigation_visibility(env):
         html = client.get(route).get_data(as_text=True)
         assert 'href="/internal-receive"' not in html, route
         assert "内部普通入库" not in html
-    assert client.post(
-        "/internal-receive/preview", data=_form(doc_no="internal:NOAUTH"),
-    ).status_code == 403
-    assert client.post(
-        "/internal-receive/submit", data=_form(doc_no="internal:NOAUTH"),
-    ).status_code == 403
+    assert client.post("/internal-receive/preview", data=_form()).status_code == 403
+    assert client.post("/internal-receive/submit", data=_form()).status_code == 403
 
     _login(client, 1, 1)
     assert client.get("/internal-receive").status_code == 403
@@ -757,141 +657,7 @@ def test_authorized_web_get_and_daily_navigation_visibility(env):
         html = client.get(route).get_data(as_text=True)
         assert 'href="/internal-receive"' not in html, route
         assert "内部普通入库" not in html
-    assert client.post(
-        "/internal-receive/submit", data=_form(doc_no="internal:ADMIN-NO"),
-    ).status_code == 403
-
-
-def test_replay_uses_original_snapshot_when_item_inactive_or_conversion_changes(env):
-    path = env["paths"][WH_A]
-    client = env["client"]
-    _login(client, 2, 1)
-    form = _form(
-        doc_no="internal:REPLAY-1", line_no="1", quantity="24", unit="个",
-        batch_code="BATCH-R1", purpose="重放原始快照",
-    )
-    submitted = client.post("/internal-receive/submit", data=form)
-    assert submitted.status_code == 200
-    conn = _db(path)
-    receipt = conn.execute("SELECT * FROM internal_receive_requests").fetchone()
-    original_factor = receipt["factor"]
-    assert original_factor == "0.08333333333333333333333333333333333"
-    conn.execute("UPDATE items SET is_active=0 WHERE id=1")
-    conn.commit()
-    conn.close()
-
-    settled = _state(path)
-    args = _mcp_args(
-        doc_no="internal:REPLAY-1", line_no="1", quantity=24, unit="个",
-        batch_code="BATCH-R1", purpose="重放原始快照",
-    )
-
-    for route in ("/internal-receive/preview", "/internal-receive/submit"):
-        response = client.post(route, data=form)
-        assert response.status_code == 200, route
-        body = response.get_data(as_text=True)
-        assert "replayed=True" in body
-        assert "applied=False" in body
-        assert _state(path) == settled
-
-    replay = internal_receive_impl(dict(args), ctx=_ctx())
-    assert replay["replayed"] is True and replay["applied"] is False
-    assert replay["id"] == 1 and replay["movement_id"] == 1
-    assert replay["factor"] == pytest.approx(float(original_factor))
-    assert replay["before_quantity"] == 10.0 and replay["after_quantity"] == 12.0
-    assert replay["manufacturer_lot"] == "unknown"
-    assert _state(path) == settled
-
-    preview = internal_receive_impl({**args, "preview": True}, ctx=_ctx())
-    assert preview["preview"] is True and preview["replayed"] is True
-    assert preview["applied"] is False and preview["id"] == 1
-    assert _state(path) == settled
-
-    conflict_args = {**args, "quantity": 12}
-    with pytest.raises(WriteError) as exc:
-        internal_receive_impl(conflict_args, ctx=_ctx())
-    assert exc.value.code == "document_conflict"
-    with pytest.raises(WriteError) as exc:
-        internal_receive_impl({**conflict_args, "preview": True}, ctx=_ctx())
-    assert exc.value.code == "document_conflict"
-    for route in ("/internal-receive/preview", "/internal-receive/submit"):
-        response = client.post(route, data={**form, "quantity": "12"})
-        assert response.status_code == 409
-    assert _state(path) == settled
-
-    for ctx, message in (
-        (_ctx(actor=5), "forbidden_actor_permission"),
-        (_ctx(actor=1), "forbidden_admin_actor"),
-        (_ctx(warehouses=(WH_ISO,)), "forbidden_warehouse"),
-    ):
-        with pytest.raises(ForbiddenError) as exc:
-            internal_receive_impl(dict(args), ctx=ctx)
-        assert exc.value.message == message
-        with pytest.raises(ForbiddenError) as exc:
-            internal_receive_impl({**args, "preview": True}, ctx=ctx)
-        assert exc.value.message == message
-    assert _state(path) == settled
-
-    new_key = {**args, "doc_no": "internal:REPLAY-INACTIVE-NEW"}
-    with pytest.raises(ValidationError) as exc:
-        internal_receive_impl(new_key, ctx=_ctx())
-    assert exc.value.message == "item_inactive"
-    with pytest.raises(ValidationError) as exc:
-        internal_receive_impl({**new_key, "preview": True}, ctx=_ctx())
-    assert exc.value.message == "item_inactive"
-    response = client.post("/internal-receive/preview", data={**form, "doc_no": "internal:REPLAY-INACTIVE-NEW"})
-    assert response.status_code == 400
-    assert _state(path) == settled
-
-    conn = _db(path)
-    conn.execute("UPDATE items SET is_active=1, aux_rate=24 WHERE id=1")
-    conn.commit()
-    conn.close()
-    repriced_settled = _state(path)
-    replay_rate = internal_receive_impl(dict(args), ctx=_ctx())
-    assert replay_rate["replayed"] is True and replay_rate["id"] == 1
-    assert replay_rate["factor"] == pytest.approx(float(original_factor))
-    assert replay_rate["after_quantity"] == 12.0
-    assert _state(path) == repriced_settled
-
-    rate_form = {
-        **form, "doc_no": "internal:REPLAY-RATE-NEW", "line_no": "1",
-    }
-    assert client.post("/internal-receive/submit", data=rate_form).status_code == 200
-    conn = _db(path)
-    assert conn.execute("SELECT quantity FROM items WHERE id=1").fetchone()[0] == 13.0
-    rate_receipt = conn.execute(
-        "SELECT * FROM internal_receive_requests ORDER BY id DESC LIMIT 1"
-    ).fetchone()
-    assert rate_receipt["doc_no"] == "internal:REPLAY-RATE-NEW"
-    with localcontext() as context:
-        context.prec = 34
-        assert Decimal(rate_receipt["factor"]) == Decimal(1) / Decimal(24)
-    assert rate_receipt["after_quantity"] == 13.0
-    conn.execute("UPDATE items SET aux_unit='袋' WHERE id=1")
-    conn.commit()
-    conn.close()
-
-    unit_changed_settled = _state(path)
-    replay_unit = internal_receive_impl(dict(args), ctx=_ctx())
-    assert replay_unit["replayed"] is True and replay_unit["id"] == 1
-    assert replay_unit["factor"] == pytest.approx(float(original_factor))
-    assert replay_unit["after_quantity"] == 12.0
-    assert _state(path) == unit_changed_settled
-
-    bad_unit = _mcp_args(
-        doc_no="internal:REPLAY-BAD-UNIT", line_no="1", quantity=24, unit="个",
-        batch_code="BATCH-R1", purpose="新单严查当前单位",
-    )
-    with pytest.raises(ValidationError) as exc:
-        internal_receive_impl(bad_unit, ctx=_ctx())
-    assert exc.value.message == "invalid_unit"
-    response = client.post(
-        "/internal-receive/submit",
-        data={**form, "doc_no": "internal:REPLAY-BAD-UNIT"},
-    )
-    assert response.status_code == 400
-    assert _state(path) == unit_changed_settled
+    assert client.post("/internal-receive/submit", data=_form()).status_code == 403
 
 
 def test_managed_token_route_level_internal_receive(env, monkeypatch):
@@ -941,8 +707,7 @@ async def _exercise_managed_internal_receive(env, monkeypatch):
 
     args = {
         "warehouse_code": WH_A, "item_id": 1, "quantity": 24, "unit": "个",
-        "doc_no": "internal:TOKEN-1", "line_no": "1", "batch_code": "BATCH-T1",
-        "purpose": "受管凭证内部入库",
+        "batch_code": "BATCH-T1", "purpose": "受管凭证内部入库",
     }
     initial = _state(path)
     app = main._build_app()
@@ -967,42 +732,46 @@ async def _exercise_managed_internal_receive(env, monkeypatch):
         }, 2)
         preview_body = json.loads(preview["result"]["content"][0]["text"])
         assert preview_body["preview"] is True
-        assert preview_body["applied"] is False and preview_body["replayed"] is False
+        assert preview_body["applied"] is False
+        assert preview_body["id"] is None and preview_body["created_by"] == 4
         assert _state(path) == initial
 
         submitted = await rpc("tools/call", {
             "name": "internal_receive", "arguments": args,
         }, 3)
         body = json.loads(submitted["result"]["content"][0]["text"])
-        assert body["applied"] is True and body["replayed"] is False
+        assert body["applied"] is True
         assert body["id"] == 1 and body["movement_id"] == 1
         assert body["channel"] == "mcp" and body["created_by"] == 4
         assert body["before_quantity"] == 10.0 and body["after_quantity"] == 12.0
         settled = _state(path)
         assert settled != initial
 
-        for i, extra in enumerate(({}, {"preview": True}), start=4):
-            replay = await rpc("tools/call", {
-                "name": "internal_receive", "arguments": {**args, **extra},
+        for i, expected_id in ((4, 2), (5, 3)):
+            repeated = await rpc("tools/call", {
+                "name": "internal_receive", "arguments": args,
             }, i)
-            replay_body = json.loads(replay["result"]["content"][0]["text"])
-            assert replay_body["replayed"] is True and replay_body["applied"] is False
-            assert replay_body["id"] == 1 and replay_body["movement_id"] == 1
-            assert replay_body["after_quantity"] == 12.0
-            assert _state(path) == settled
-
-        conflict = await rpc("tools/call", {
-            "name": "internal_receive", "arguments": {**args, "quantity": 12},
-        }, 6)
-        conflict_body = json.loads(conflict["result"]["content"][0]["text"])
-        assert conflict_body.get("error") == "document_conflict"
-        assert _state(path) == settled
+            repeated_body = json.loads(repeated["result"]["content"][0]["text"])
+            assert repeated_body["applied"] is True
+            assert repeated_body["id"] == expected_id
+            assert repeated_body["created_by"] == 4 and repeated_body["channel"] == "mcp"
+        conn = _db(path)
+        assert conn.execute("SELECT quantity FROM items WHERE id=1").fetchone()[0] == 16.0
+        assert conn.execute("SELECT COUNT(*) FROM restock_requests").fetchone()[0] == 3
+        assert conn.execute("SELECT COUNT(*) FROM document_write_keys").fetchone()[0] == 0
+        conn.close()
+        settled = _state(path)
 
         spoof = await rpc("tools/call", {
             "name": "internal_receive", "arguments": {**args, "actor_id": 2},
-        }, 7)
+        }, 6)
         spoof_body = json.loads(spoof["result"]["content"][0]["text"])
         assert spoof_body.get("message") == "forbidden_operator"
+        no_key = await rpc("tools/call", {
+            "name": "internal_receive", "arguments": {**args, "doc_no": "internal:TOKEN"},
+        }, 7)
+        no_key_body = json.loads(no_key["result"]["content"][0]["text"])
+        assert no_key_body.get("message") == "unknown_field"
         assert _state(path) == settled
 
         actor_binding = master.execute(
@@ -1037,61 +806,3 @@ async def _exercise_managed_internal_receive(env, monkeypatch):
     assert raw not in " ".join(
         row[0] for row in master.execute("SELECT payload FROM access_changes")
     )
-
-
-def test_warehouse_v9_v10_roundtrip_preserves_dedup_facts_and_replay(env):
-    from db import warehouse_migrate as runner
-
-    path = env["paths"][WH_A]
-    args = _mcp_args(
-        doc_no="internal:MIGRATE-1", line_no="1", quantity=2, unit="箱",
-        batch_code="BATCH-MIG", purpose="迁移保留去重事实",
-    )
-    first = internal_receive_impl(dict(args), ctx=_ctx())
-    assert first["applied"] is True and first["id"] == 1
-    facts = _state(path)
-
-    def version():
-        conn = _db(path)
-        try:
-            return conn.execute("PRAGMA user_version").fetchone()[0]
-        finally:
-            conn.close()
-
-    assert version() == 10
-    runner.downgrade(path, 9)
-    assert version() == 9
-    assert _state(path) == facts
-    conn = _db(path)
-    assert conn.execute("SELECT * FROM internal_receive_requests").fetchone()["id"] == 1
-    assert conn.execute(
-        "SELECT direction FROM document_write_keys"
-    ).fetchone()[0] == "internal_receive"
-    conn.close()
-    replay_v9 = internal_receive_impl(dict(args), ctx=_ctx())
-    assert replay_v9["replayed"] is True and replay_v9["after_quantity"] == 12.0
-    assert _state(path) == facts
-
-    runner.upgrade(path)
-    assert version() == 10
-    assert _state(path) == facts
-    replay_v10 = internal_receive_impl(dict(args), ctx=_ctx())
-    assert replay_v10["replayed"] is True and replay_v10["id"] == 1
-    assert _state(path) == facts
-
-    runner.downgrade(path, 9)
-    assert version() == 9
-    assert _state(path) == facts
-    runner.upgrade(path)
-    assert version() == 10
-    assert _state(path) == facts
-    replay_final = internal_receive_impl(dict(args), ctx=_ctx())
-    assert replay_final["replayed"] is True and replay_final["applied"] is False
-    assert replay_final["movement_id"] == 1 and replay_final["after_quantity"] == 12.0
-    assert _state(path) == facts
-
-    with pytest.raises(WriteError) as exc:
-        internal_receive_impl({**args, "batch_code": "BATCH-OTHER"}, ctx=_ctx())
-    assert exc.value.code == "document_conflict"
-    assert _state(path) == facts
-    assert first["factor"] == replay_final["factor"] == 1

@@ -640,7 +640,7 @@
       },
       "bot_approved": false,
       "compatibility": "preserved-input-description-and-TextContent-JSON",
-      "description": "Internal ordinary warehouse receipt on an independent path, permission and business-key domain. Requires a bound non-admin operator with stock.internal_receive on the target warehouse, explicit unit, mandatory internal doc_no/line_no, batch_code and purpose. Same key with identical content replays the original receipt across Web/MCP without another stock increment; conflicting content rejects. preview=true is side-effect-free.",
+      "description": "Internal ordinary warehouse receipt on an independent path and permission. Requires a bound non-admin operator with stock.internal_receive on the target warehouse, explicit unit, batch_code and purpose. Reuses the existing ordinary inbound transaction with server-derived operator; each submission is a separate receipt. preview=true is side-effect-free.",
       "domain": "inbound",
       "external_subset": false,
       "handler": "mcp_server.protocol.tools.inbound:internal_receive_impl",
@@ -652,25 +652,8 @@
             "minLength": 1,
             "type": "string"
           },
-          "doc_no": {
-            "description": "Stable internal document identity",
-            "maxLength": 128,
-            "minLength": 1,
-            "type": "string"
-          },
           "item_id": {
             "type": "integer"
-          },
-          "line_no": {
-            "description": "Stable internal line identity",
-            "maxLength": 64,
-            "minLength": 1,
-            "type": "string"
-          },
-          "manufacturer_lot": {
-            "description": "Only when evidenced; omitted/blank records unknown",
-            "maxLength": 128,
-            "type": "string"
           },
           "preview": {
             "default": false,
@@ -700,8 +683,6 @@
           "item_id",
           "quantity",
           "unit",
-          "doc_no",
-          "line_no",
           "batch_code",
           "purpose"
         ],
@@ -746,9 +727,6 @@
                 "null"
               ]
             },
-            "doc_no": {
-              "type": "string"
-            },
             "factor": {
               "type": "number"
             },
@@ -763,12 +741,6 @@
             },
             "item_id": {
               "type": "integer"
-            },
-            "line_no": {
-              "type": "string"
-            },
-            "manufacturer_lot": {
-              "type": "string"
             },
             "movement_id": {
               "type": [
@@ -785,15 +757,6 @@
             "quantity": {
               "type": "number"
             },
-            "replayed": {
-              "type": "boolean"
-            },
-            "rolled_back": {
-              "type": [
-                "integer",
-                "null"
-              ]
-            },
             "status": {
               "type": "string"
             },
@@ -809,14 +772,11 @@
             "item_id",
             "quantity",
             "warehouse_code",
-            "doc_no",
-            "line_no",
             "input_quantity",
             "factor",
             "unit",
             "base_unit",
             "batch_code",
-            "manufacturer_lot",
             "purpose",
             "channel",
             "created_by",
@@ -825,8 +785,6 @@
             "after_quantity",
             "created_at",
             "status",
-            "rolled_back",
-            "replayed",
             "applied",
             "preview"
           ],

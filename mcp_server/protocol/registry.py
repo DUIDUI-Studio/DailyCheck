@@ -426,12 +426,11 @@ _REGISTRY_BASE = (
             name="internal_receive",
             title="Receive Internal Ordinary Inbound",
             description=(
-                "Internal ordinary warehouse receipt on an independent path, permission and "
-                "business-key domain. Requires a bound non-admin operator with "
-                "stock.internal_receive on the target warehouse, explicit unit, mandatory "
-                "internal doc_no/line_no, batch_code and purpose. Same key with identical "
-                "content replays the original receipt across Web/MCP without another stock "
-                "increment; conflicting content rejects. preview=true is side-effect-free."
+                "Internal ordinary warehouse receipt on an independent path and permission. "
+                "Requires a bound non-admin operator with stock.internal_receive on the "
+                "target warehouse, explicit unit, batch_code and purpose. Reuses the existing "
+                "ordinary inbound transaction with server-derived operator; each submission "
+                "is a separate receipt. preview=true is side-effect-free."
             ),
             inputSchema={
                 "type": "object",
@@ -443,25 +442,13 @@ _REGISTRY_BASE = (
                         "type": "string", "minLength": 1, "maxLength": 32,
                         "description": "Base unit or item aux_unit; server verifies conversion",
                     },
-                    "doc_no": {
-                        "type": "string", "minLength": 1, "maxLength": 128,
-                        "description": "Stable internal document identity",
-                    },
-                    "line_no": {
-                        "type": "string", "minLength": 1, "maxLength": 64,
-                        "description": "Stable internal line identity",
-                    },
                     "batch_code": {"type": "string", "minLength": 1, "maxLength": 128},
                     "purpose": {"type": "string", "minLength": 1, "maxLength": 255},
-                    "manufacturer_lot": {
-                        "type": "string", "maxLength": 128,
-                        "description": "Only when evidenced; omitted/blank records unknown",
-                    },
                     "preview": {"type": "boolean", "default": False},
                 },
                 "required": [
                     "warehouse_code", "item_id", "quantity", "unit",
-                    "doc_no", "line_no", "batch_code", "purpose",
+                    "batch_code", "purpose",
                 ],
                 "additionalProperties": False,
             },
@@ -473,14 +460,12 @@ _REGISTRY_BASE = (
         ),
         output_shape=obj(
             id={"type": ["integer", "null"]}, item_id=INTEGER, quantity=NUMBER,
-            warehouse_code=STRING, doc_no=STRING, line_no=STRING,
-            input_quantity=NUMBER, factor=NUMBER, unit=STRING, base_unit=STRING,
-            batch_code=STRING, manufacturer_lot=STRING, purpose=STRING,
+            warehouse_code=STRING, input_quantity=NUMBER, factor=NUMBER,
+            unit=STRING, base_unit=STRING, batch_code=STRING, purpose=STRING,
             channel={"type": ["string", "null"]}, created_by={"type": ["integer", "null"]},
             movement_id={"type": ["integer", "null"]}, before_quantity=NUMBER,
             after_quantity=NUMBER, created_at={"type": ["string", "null"]},
-            status=STRING, rolled_back={"type": ["integer", "null"]},
-            replayed=BOOLEAN, applied=BOOLEAN, preview=BOOLEAN,
+            status=STRING, applied=BOOLEAN, preview=BOOLEAN,
         ),
         external_subset=False, bot_approved=False,
         tests=("tests/test_mcp_registry.py::test_registered_tool_real_serialized_shape[internal_receive]",),

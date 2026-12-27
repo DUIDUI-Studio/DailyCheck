@@ -361,8 +361,7 @@ def test_registered_tool_real_serialized_shape(contract_env, name, monkeypatch):
         },
         'internal_receive': {
             'warehouse_code': 'wh_a', 'item_id': 1, 'quantity': 2, 'unit': '件',
-            'doc_no': 'internal:SYN-1', 'line_no': '1', 'batch_code': 'B1',
-            'purpose': '内部调拨前整理',
+            'batch_code': 'B1', 'purpose': '内部调拨前整理',
         },
     }
     lifecycle_payloads = {
@@ -437,13 +436,12 @@ def test_registered_tool_real_serialized_shape(contract_env, name, monkeypatch):
     }
     internal_payload = {
         'id': 1, 'item_id': 1, 'quantity': 2.0, 'warehouse_code': 'wh_a',
-        'doc_no': 'internal:SYN-1', 'line_no': '1', 'input_quantity': 2,
-        'factor': 1, 'unit': '件', 'base_unit': '件', 'batch_code': 'B1',
-        'manufacturer_lot': 'unknown', 'purpose': '内部调拨前整理',
+        'input_quantity': 2, 'factor': 1, 'unit': '件', 'base_unit': '件',
+        'batch_code': 'B1', 'purpose': '内部调拨前整理',
         'channel': 'mcp', 'created_by': 1, 'movement_id': 1,
         'before_quantity': 100.0, 'after_quantity': 102.0,
-        'created_at': '2026-12-22 10:00:00', 'status': '入库', 'rolled_back': None,
-        'replayed': False, 'applied': True, 'preview': False,
+        'created_at': '2026-12-22 10:00:00', 'status': '入库',
+        'applied': True, 'preview': False,
     }
     if name == 'store_order_shipment_export':
         import mcp_server.protocol.tools.store_order as store_order_tools

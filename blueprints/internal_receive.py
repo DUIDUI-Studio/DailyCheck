@@ -1,7 +1,7 @@
 """按仓按渠道的内部普通入库 Web 入口。
 
 身份/仓库只取登录会话；独立权限 stock.internal_receive 默认关闭；
-预览无副作用；提交复用 MCP 的同一事务服务与隔离业务键域。
+预览无副作用；提交复用 MCP 的同一服务与既有普通入库事务。
 """
 from __future__ import annotations
 
@@ -18,8 +18,8 @@ from permissions import require_permission
 bp = Blueprint("internal_receive", __name__)
 
 _FORM_FIELDS = frozenset({
-    "csrf_token", "warehouse_code", "item_id", "quantity", "unit", "doc_no",
-    "line_no", "batch_code", "purpose", "manufacturer_lot",
+    "csrf_token", "warehouse_code", "item_id", "quantity", "unit",
+    "batch_code", "purpose",
 })
 _FORBIDDEN_FIELDS = frozenset({
     "actor_id", "actor", "operator", "operator_id", "created_by", "user_id",
@@ -59,19 +59,13 @@ def _form_payload() -> dict:
         raise ValidationError("invalid_quantity") from None
     if not quantity.is_finite() or quantity <= 0:
         raise ValidationError("invalid_quantity")
-    lot = request.form.get("manufacturer_lot")
-    if lot is not None and lot.strip() == "":
-        lot = None
     return {
         "warehouse_code": code,
         "item_id": item_id,
         "quantity": quantity,
         "unit": request.form.get("unit"),
-        "doc_no": request.form.get("doc_no"),
-        "line_no": request.form.get("line_no"),
         "batch_code": request.form.get("batch_code"),
         "purpose": request.form.get("purpose"),
-        "manufacturer_lot": lot,
     }
 
 

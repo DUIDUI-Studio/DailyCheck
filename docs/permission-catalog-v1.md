@@ -11,7 +11,7 @@
 | MCP 清单 | 从运行时 `REGISTRY` 枚举 56 个工具、handler、path、模式、权限点、操作者约束、策略 action、字段掩码及测试引用。延续 19 项外部子集和 22 项 Bot 批准池。 |
 | 发货原件导出 | main 的 `store_order_shipment_export` 使用 `order.ship`，凭证必须覆盖发货仓，绑定操作者必须在该仓持有显式发货权。既有 Web 和 MCP 导出范围沿用。 |
 | 原单修正 | `correct_inulin_fulfillment` 和 `release_inulin_receipt` 为 Web-only，不可委派。只允许平台管理员在固定来源仓操作。POST 继续使用既有冻结审批，GET 继续走既有预览。 |
-| 内部普通入库 | 新增独立默认关闭 `stock.internal_receive`（不进入内置包），按仓/渠道在 Web、MCP 与操作者三种约束间显式配置；专用工具 `internal_receive` 与写路径 `/api/v1/internal-receive`，不扩授 `stock.restock`、采购/调拨/盘点/成本权限，不改旧单语义。 |
+| 内部普通入库 | 新增独立默认关闭 `stock.internal_receive`（不进入内置包），按仓/渠道在 Web、MCP 与操作者三种约束间显式配置；专用工具 `internal_receive` 与写路径 `/api/v1/internal-receive`，复用既有普通入库事务并提供无副作用预览，不新增表/防重机制；不扩授 `stock.restock`、采购/调拨/盘点/成本权限，不改旧单语义。 |
 | 动态组合 | 独立于内置包，使用 `roles` 和 `role_permissions`。绑定增加仓店、有效期、渠道和撤销记录。支持 Web 用户、MCP 操作账号和 MCP 凭证三种约束。 |
 
 ## 入口与维护
